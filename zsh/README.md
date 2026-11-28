@@ -38,6 +38,30 @@ On Apple Silicon, check the native and Rosetta shells separately when both
 are in use. In each interactive shell, run `/usr/bin/uname -m`,
 `print -r -- "$HOMEBREW_PREFIX"`, and `command -v brew`.
 
+## Developer tools and autosuggestions
+
+Interactive Zsh activates `mise` when it finds the executable on `PATH`,
+including Homebrew and `~/.local/bin` installations. mise updates the tool
+versions and environment for the current project as you change directories.
+To keep the existing `PATH` order, the shell defaults `MISE_ACTIVATE_SHIMS` to
+`false` and lets mise add the active tool directories directly. Set
+`MISE_ACTIVATE_SHIMS=true` in your startup environment if you use mise shims.
+
+At the first prompt, Zsh enables completions for `uv` and `uvx` independently
+when each executable is on `PATH`, including tools made available by mise at
+startup. It reuses completions already registered by Zsh or a package manager.
+On macOS, you can optionally install both tools with Homebrew.
+
+```zsh
+brew install mise uv
+```
+
+Where Antigen loads zsh-autosuggestions, it tries history first and falls back
+to shell completion. Suggestions are enabled for input up to 80 characters
+and retain the existing `fg=8` style.
+
+## Verification
+
 Run `python3 -B tests/verify_installers.py` from the checkout for the isolated
 installer tests. Set `DOTFILES_TEST_HOMEBREW_ZSH` to test a specific Homebrew
 Zsh executable. `DOTFILES_REQUIRE_PROBE=1` and `DOTFILES_REQUIRE_TMUX=1` make
