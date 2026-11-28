@@ -164,6 +164,10 @@ if [[ ${_SYSENV_OS} == "macos" ]]; then
 	antigen bundle gnu-utils
 fi
 
+if (( $+commands[ollama] )); then
+	antigen bundle ocodo/ollama_zsh_completion --branch=main
+fi
+
 if (( $+commands[docker] )); then
 	antigen bundle docker
 	antigen bundle akarzim/zsh-docker-aliases
