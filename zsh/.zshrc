@@ -135,6 +135,9 @@ antigen bundle screen
 antigen bundle zsh-users/zsh-syntax-highlighting
 
 if [[ ${_SYSENV_OS} != "cygwin" ]]; then
+	ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="fg=8"
+	ZSH_AUTOSUGGEST_STRATEGY=(history completion)
+	ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE=80
 	antigen bundle zsh-users/zsh-autosuggestions
 fi
 
@@ -212,12 +215,6 @@ if (( $+terminfo[colors] )) && (( $terminfo[colors] >= 256 )); then
 		popd
 	}
 fi
-#}}}
-
-# zsh-autosugesstions configuration {{{
-ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="fg=8"
-ZSH_AUTOSUGGEST_STRATEGY="history"
-ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE=20
 #}}}
 
 # Autocompletion configuration {{{
@@ -590,8 +587,43 @@ if (( $+commands[brew] )); then
 fi
 
 # mise configurations
-if [[ -s ~/.local/bin/mise ]]; then
-	eval "$(~/.local/bin/mise activate zsh)"
+if [[ -o interactive ]] && (( $+commands[mise] && ! $+functions[_mise_hook] )); then
+	() {
+		local mise_init
+		local activate_shims=${MISE_ACTIVATE_SHIMS-false}
+		if mise_init=$(MISE_ACTIVATE_SHIMS=$activate_shims command mise activate zsh 2>/dev/null); then
+			# Keep existing PATH precedence while mise adds the active tool directories.
+			typeset -gx MISE_ACTIVATE_SHIMS=$activate_shims
+			eval "$mise_init" || :
+		fi
+	}
+fi
+#}}}
+
+# uv and uvx completion {{{
+if [[ -o interactive ]]; then
+	function __dotfiles_uv_completions()
+	{
+		add-zsh-hook -d precmd __dotfiles_uv_completions
+		unfunction __dotfiles_uv_completions
+		(( $+functions[compdef] && $+_comps )) || return 0
+
+		local completion
+		# Keep completion generation offline and prevent installs through mise shims.
+		local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true
+		if (( $+commands[uv] && ! $+_comps[uv] )) &&
+				completion=$(command uv generate-shell-completion zsh 2>/dev/null); then
+			eval "$completion" 2>/dev/null || :
+		fi
+		if (( $+commands[uvx] && ! $+_comps[uvx] )) &&
+				completion=$(command uvx --generate-shell-completion zsh 2>/dev/null); then
+			eval "$completion" 2>/dev/null || :
+		fi
+	}
+
+	# Antigen may defer compinit and mise may update PATH at the first prompt.
+	autoload -Uz add-zsh-hook
+	add-zsh-hook precmd __dotfiles_uv_completions
 fi
 #}}}
 
