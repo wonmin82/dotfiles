@@ -103,7 +103,7 @@ endif
 " Make Vim recognize XTerm escape sequences for Page and Arrow
 " keys combined with modifiers such as Shift, Control, and Alt.
 " See http://www.reddit.com/r/vim/comments/1a29vk/_/c8tze8p
-if &term =~ '^screen'
+if &term =~ '^screen' || (&term ==# 'tmux-256color' && !empty($TMUX))
 	" Page keys http://sourceforge.net/p/tmux/tmux-code/ci/master/tree/FAQ
 	execute "set t_kP=\e[5;*~"
 	execute "set t_kN=\e[6;*~"

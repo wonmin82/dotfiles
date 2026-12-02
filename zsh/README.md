@@ -8,14 +8,103 @@ Interactive login and non-login shells initialize Homebrew for their running
 architecture. The standard prefix for that architecture takes priority, followed
 by the other prefix if its executable can provide the shell environment. The
 initializer runs once per shell. Non-interactive startup keeps the inherited
-Homebrew environment. The Linux and Synology install modes keep their existing
-keymap files and aliases.
+Homebrew environment.
 
-macOS Zsh first looks for the user's existing map in `.zkbd`, then uses the
-current `$TERM`'s terminfo when there is no matching map. If a terminal profile
-uses custom escape sequences, run `zkbd` in that terminal and keep its generated
-map. Check the actual bindings with `bindkey` in each terminal profile and in
-tmux. A keymap test for a `TERM` value exercises its terminfo capabilities.
+## tmux terminal types and color
+
+The macOS and Ubuntu installers use `common/.tmux.conf`. It sets `TERM` for
+new panes to `tmux-256color` on tmux 3.2 and later when `infocmp` can find its
+terminfo entry. On macOS, `/usr/bin/infocmp` must also find it so that software
+using the system database can read it. Older tmux, a missing lookup command,
+or a failed lookup leaves `screen-256color` in use. Synology and Cygwin use
+their platform configs with `screen-256color`.
+
+The Oh My Zsh plugin retains `ZSH_TMUX_FIXTERM` for its legacy compatibility
+path, including terminals with fewer than 256 colors when no config supplies a
+default. With `ZSH_TMUX_CONFIG` set to `~/.tmux.conf`, the plugin's wrapper loads
+that file after setting its fallback. Direct tmux startup loads the same file.
+The shared config is the final authority for the pane's `TERM` in both cases.
+
+The outer `TERM` describes the client terminal and is independent of the pane's
+`TERM`. The existing Ubuntu GNOME Terminal workaround applies only outside tmux.
+tmux uses the attached client's terminfo and its own feature detection
+for 24-bit color. iTerm2 can be detected by tmux. GNOME Terminal and other VTE
+terminals, PuTTY, and other emulators depend on the client version, terminal
+profile, and available terminfo. Clients that share a `TERM` can have different
+features. An unrecognized RGB capability leaves the client's existing color
+handling in effect. [tmux RGB FAQ](https://github.com/tmux/tmux/wiki/FAQ#how-do-i-use-rgb-colour)
+
+If you have confirmed that your terminal profile supports RGB and automatic
+detection misses it, use the client flag available in tmux 3.2 and later.
+Use `new-session` in place of `attach` when starting a session.
+
+```sh
+tmux -T RGB attach
+tmux display-message -p '#{client_termfeatures}'
+```
+
+Check the feature list from the attached client. Applications may also need
+their own True Color setting, such as Vim's `termguicolors`. On older tmux that
+supports `Tc`, an optional `terminal-overrides` entry with `Tc` is appropriate
+when the exact outer `TERM` uniquely identifies an RGB-capable profile for
+that server. Leave shared values such as `xterm-256color` to normal detection
+when RGB support varies. [tmux manual](https://github.com/tmux/tmux/blob/3.2a/tmux.1)
+
+### Compatibility and rollback
+
+For an application with a different terminfo database, a custom map for the
+older TERM, or a nested multiplexer that needs the compatibility type, append
+this line to `~/.tmux.conf`.
+
+```tmux
+set -g default-terminal screen-256color
+```
+
+Run `tmux source-file ~/.tmux.conf` and open a new pane to use the selected
+type. Existing processes and shells retain the TERM they started with. Without
+a config edit, `tmux set-option -g default-terminal screen-256color` also
+selects it for new panes until the next config load or server restart. You can
+restore the previous config from your installer backup and reload it to roll
+back the full change.
+
+When starting an interactive SSH connection inside tmux, the local pane's
+TERM becomes the remote terminal type if SSH allocates a PTY. A remote host
+can lack the local terminfo entry. In that case, use the compatibility type
+for that connection if the remote host supports it.
+
+```sh
+TERM=screen-256color ssh user@host
+```
+
+A remote tmux server still selects its own pane TERM from its config and
+local terminfo. The same distinction applies to nested tmux. Color support
+depends on the attached client at each layer.
+
+## Zsh keymaps
+
+Zsh first reads an exact match in `$ZDOTDIR/.zkbd/$TERM-<suffix>`. The suffix is
+the final component of `DISPLAY` when present, or Zsh's `$VENDOR-$OSTYPE`
+otherwise. Zsh's build can determine `OSTYPE`, so check it in the shell that
+will load the file. On macOS, a missing match uses the current TERM's terminfo.
+To record a profile's keys yourself, run `zkbd` in that terminal or pane and
+inspect the resulting bindings with `bindkey`.
+
+The bundled `screen-256color` and `xterm-256color` Darwin maps moved from
+`apple-darwin18.0` to `apple-darwin26.0` with the original key values. The
+`tmux-256color` maps cover `apple-darwin26.0`, `pc-linux-gnu`, and
+`ubuntu-linux-gnu`. They use the application-mode arrow sequences tmux emits.
+The Darwin tmux map includes the standard Insert sequence and leaves Menu unset.
+The Linux install aliases point `unknown-linux-gnu` to the corresponding Ubuntu
+maps. The generic Zsh installer copies these maps and creates the aliases with
+the existing `--dry-run`, `--skip-existing`, and `--backup` options. Use
+`--skip-existing` to retain conflicting user maps. Previously installed Darwin
+maps remain available to shells whose exact suffix matches them.
+
+The macOS installer uses `--macos`, which leaves `.zkbd` management to the
+user and uses the terminfo fallback when appropriate. GNU Screen, PuTTY, and
+other terminals keep their exact-match maps for the TERM they use. Test physical
+keys in the relevant terminal profile, since a terminfo lookup only describes
+the sequences in that database.
 
 ## Startup directory check
 

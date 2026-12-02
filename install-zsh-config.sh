@@ -30,7 +30,7 @@ fi
 script_dir="$(cd -- "$(dirname -- "$0")" && pwd -P)"
 source "$script_dir/lib/install-output.sh"
 os="$(uname -s)"
-terminals=(xterm-256color screen-256color)
+terminals=(xterm-256color screen-256color tmux-256color)
 entries=()
 change_shell=0
 if (( macos )); then
@@ -42,7 +42,7 @@ if (( macos )); then
     entries+=('file:iterm2.zsh:.zsh/iterm2.zsh')
 else
     for terminal in "${terminals[@]}"; do
-        for platform in ubuntu-linux-gnu pc-linux-gnu apple-darwin18.0; do
+        for platform in ubuntu-linux-gnu pc-linux-gnu apple-darwin26.0; do
             entries+=("file:.zkbd/$terminal-$platform:.zsh/.zkbd/$terminal-$platform")
         done
         entries+=("link:.zsh/.zkbd/$terminal-ubuntu-linux-gnu:.zsh/.zkbd/$terminal-unknown-linux-gnu")
