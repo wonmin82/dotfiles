@@ -113,7 +113,7 @@ set laststatus=2
 set nomore
 set matchpairs+=<:>
 set mouse=a
-if &term =~ '^screen'
+if &term =~ '^screen' || (&term ==# 'tmux-256color' && !empty($TMUX))
 	" tmux knows the extended mouse mode
 	set ttymouse=xterm2
 endif

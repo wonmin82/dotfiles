@@ -82,7 +82,7 @@ fi
 
 # TERM variable {{{
 # force TERM environment to xterm-256color when we are in gnome-terminal
-if [[ ${_SYSENV_DIST} == "ubuntu" ]]; then
+if [[ ${_SYSENV_DIST} == "ubuntu" && -z $TMUX ]]; then
 	if [[ $(ps -p $PPID o comm | grep gnome-terminal | wc -l) == 1 ]]; then
 		# we are in gnome-terminal.
 		# gnome-terminal does not set TERM to xterm-256color
@@ -102,6 +102,8 @@ ZSH_TMUX_AUTOSTART=false
 ZSH_TMUX_AUTOSTART_ONCE=false
 ZSH_TMUX_AUTOCONNECT=false
 ZSH_TMUX_AUTOQUIT=false
+# Keep the plugin's fallback for missing or custom configs. Its wrapper
+# sources ZSH_TMUX_CONFIG after setting its own default-terminal.
 ZSH_TMUX_FIXTERM=true
 
 export ZSH_TMUX_CONFIG="$HOME/.tmux.conf"
@@ -1033,8 +1035,8 @@ if [[ -z $LP_ENABLE_TITLE ]]; then
 		title_functions+=( title-set-xterm )
 	fi
 
-	# set screen title independently
-	if [[ $TERM == screen* ]]; then
+	# Send the multiplexer window name independently of the pane title.
+	if [[ -n $TMUX || $TERM == screen* ]]; then
 		title_functions+=( title-set-screen )
 	fi
 

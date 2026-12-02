@@ -134,9 +134,9 @@ fi
 # set prompt
 PS1='\[\033[01;32m\]\u@\h\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\$ '
 
-# If this is an xterm set the title to user@host:dir
+# Use the terminal title sequence for xterm-compatible terminals and multiplexers.
 case "$TERM" in
-	xterm*|rxvt*|screen*)
+	xterm*|rxvt*|screen*|tmux-256color)
 		PROMPT_COMMAND='echo -ne "\033]0;${USER}@${HOSTNAME}: ${PWD}\007"'
 		;;
 	*)
