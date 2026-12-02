@@ -356,6 +356,12 @@ zstyle ':completion:complete-history:*' completer _history
 }
 #}}}
 
+# Load iTerm2 profile management after completion initialization.
+if [[ -o interactive && ${_SYSENV_OS} == macos &&
+		-r "${ZDOTDIR-$HOME}/iterm2.zsh" ]]; then
+	source "${ZDOTDIR-$HOME}/iterm2.zsh"
+fi
+
 # Highlight style {{{
 # variables for zsh-syntax-highlighting
 ZSH_HIGHLIGHT_HIGHLIGHTERS_DIR=$ADOTDIR/bundles/zsh-users/zsh-syntax-highlighting/highlighters

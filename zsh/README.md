@@ -60,6 +60,69 @@ Where Antigen loads zsh-autosuggestions, it tries history first and falls back
 to shell completion. Suggestions are enabled for input up to 80 characters
 and retain the existing `fg=8` style.
 
+## iTerm2 profiles
+
+`itp` switches the profile of the iTerm2 session running your interactive
+macOS Zsh shell. By default it requests the profile's saved Rows and Columns
+after applying the profile. Set the default grid under
+**Settings → Profiles → Window → Settings for New Windows → Columns / Rows**.
+To allow resize requests, enable **A session may cause the window to resize**
+under **Settings → Profiles → Terminal** for the profiles you use.
+
+Use the official iTerm2 `it2` on `PATH`, with API access and support for
+`profile list --json`, `session list --json`, and explicit `--session` on
+profile apply and variable lookup. The bundled CLI in iTerm2 3.7.9 provides
+these commands. `jq` on `PATH` (available through Homebrew) decodes the
+CLI's JSON. Grid lookup uses macOS `defaults` and `plutil`.
+
+```zsh
+itp
+itp next
+itp prev
+itp Default
+itp Development
+itp "Large Screen"
+itp current
+itp list
+itp resize
+itp next --no-resize
+itp Development --no-resize
+itp --help
+```
+
+`itp` and `itp next` cycle forward in the order returned by `it2 profile list`.
+`itp prev` cycles backward. Both wrap at the ends. If the current profile is
+absent, they start at the first and last entries, respectively. A name selects
+an exact match. `itp current` prints the current name, `itp list` prints the
+available names, and `itp resize` requests the current profile's grid size.
+`--no-resize` switches profiles without looking up the grid size or requesting
+a resize. Zsh tab completion offers commands, options, and live profile names.
+
+After installing or updating the dotfiles, open a new interactive Zsh shell.
+For tmux, reload the installed configuration from an attached client.
+
+```zsh
+tmux source-file ~/.tmux.conf
+```
+
+The macOS tmux configuration enables `allow-passthrough on` on versions that
+support it. This also lets other terminal programs in visible panes pass
+sequences through tmux. `itp` matches the TTY of the client displaying its
+pane to an iTerm2 session and checks the pane's effective passthrough setting
+before requesting a resize. Keep that client attached and the pane visible
+until the command returns.
+
+SSH sessions, nested tmux, iTerm2 tmux control mode (`tmux -CC`), non-iTerm2
+terminals, and windows displayed by multiple tmux clients are unsupported.
+The CLI's profile output omits the grid settings, so `itp` reads the standard
+iTerm2 preferences domain and matches the profile by GUID. Dynamic Profiles
+and custom preference locations may require `--no-resize` if the grid is
+unavailable there.
+
+Full screen, split panes, display size limits, and iTerm2 settings can affect
+the resulting size. A successful resize request means the sequence was sent
+to the controlling terminal. The actual grid size can differ.
+
 ## Verification
 
 Run `python3 -B tests/verify_installers.py` from the checkout for the isolated

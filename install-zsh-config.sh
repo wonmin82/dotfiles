@@ -39,6 +39,7 @@ if (( macos )); then
         exit 1
     fi
     entries+=('file:homebrew.zsh:.zsh/homebrew.zsh' 'file:.zprofile.macos:.zsh/.zprofile')
+    entries+=('file:iterm2.zsh:.zsh/iterm2.zsh')
 else
     for terminal in "${terminals[@]}"; do
         for platform in ubuntu-linux-gnu pc-linux-gnu apple-darwin18.0; do
