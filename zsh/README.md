@@ -149,6 +149,102 @@ Where Antigen loads zsh-autosuggestions, it tries history first and falls back
 to shell completion. Suggestions are enabled for input up to 80 characters
 and retain the existing `fg=8` style.
 
+## Optional CLI tools
+
+Interactive Zsh gives Ctrl-R to Atuin when its history widget is available,
+then falls back to fzf's history widget, the existing hstr binding where
+installed, or Zsh's history search. Set `ATUIN_NOBIND=1` before startup to
+leave Ctrl-R with the fallback.
+
+| Shortcut | Function |
+| --- | --- |
+| Ctrl-R | History search |
+| Ctrl-T | fzf file search |
+| Ctrl-X followed by d | fzf directory search and navigation |
+| Alt-C | Existing fzf directory search and navigation |
+
+Press Ctrl-X, release Ctrl, then press lowercase `d`. Use this sequence if
+Option-C types `ç` in iTerm2. It works with the current Option key setting.
+The shell adds it to available Emacs and Vi maps when the sequence, its
+prefix and longer sequences leave room for it. It takes the place of
+compinit's stock `_list_expansions` binding when the key was free before
+Antigen ran. If `FZF_ALT_C_COMMAND` is
+explicitly empty, the directory shortcuts stay disabled. The terminal and
+any intermediate multiplexer must pass the sequence through to Zsh.
+
+The fzf integration requires a binary with `fzf --zsh`. Older standalone
+fzf versions can still be run directly, and the shell keeps its regular
+completion and history search when generated initialization fails. When available,
+`fd` or `fdfind` supplies hidden-aware search that excludes `.git` and keeps
+normal ignore rules. `bat` or `batcat` previews up to 300 lines of regular
+files in Ctrl-T. Explicit fzf search commands and preview options take
+precedence, including a global options file. Without fd or bat, fzf uses its
+own search and any user-configured preview. An fd search command falls back
+to `find` if fd is missing or exits with an error. [fzf documentation](https://github.com/junegunn/fzf#setting-up-shell-integration)
+
+`zoxide` adds `z` and `zi` when both names are free. `z` and directory
+tracking work on their own, while `zi` and interactive completion need a
+compatible fzf (zoxide currently requires fzf 0.51 or later). eza provides
+`ell`, `ela`, `elt` and `elta`. bat provides `bcat` and `bplain`. Existing
+commands and aliases take precedence over these shortcuts. The aliases and
+preview use the listing, paging and line-range options of current eza and
+bat versions. A zoxide initialization failure leaves regular directory
+navigation available. [zoxide documentation](https://github.com/ajeetdsouza/zoxide#installation)
+
+### Atuin and bat settings
+
+The installer copies missing defaults and reports preserved settings. For
+Atuin, an existing differing config keeps its own policy until you apply
+the recommended settings. A failed optional copy produces a warning while
+core Zsh installation continues. A failed explicit Atuin application is
+reported separately and exits with status 1 after core installation.
+
+Atuin uses an absolute `ATUIN_CONFIG_DIR` when set. The installer also
+recognizes the `ATUIN_HOME` layout and an existing `~/.atuin/config.toml` on
+Atuin 18.24 and later. The default install path for a fresh profile is
+`${XDG_CONFIG_HOME:-$HOME/.config}/atuin/config.toml`, which current Atuin
+also reads when the newer file is absent. To resolve an ambiguous profile,
+confirm the `client config` path from `atuin info` in the intended shell and
+set `ATUIN_CONFIG_DIR` to its parent, or edit the confirmed config manually.
+`atuin info` may open Atuin's runtime databases. The installer uses a version
+query to check the layout. For a custom `BAT_CONFIG_PATH` or `BAT_CONFIG_DIR`,
+apply the bat settings manually if desired. [Atuin configuration](https://docs.atuin.sh/latest/configuration/config/) · [bat configuration](https://github.com/sharkdp/bat#configuration-file)
+
+To apply the recommended file to an existing Atuin installation on macOS,
+run the Zsh installer from the checkout. Omit `--macos` for the generic
+install workflow.
+
+```sh
+./install-zsh-config.sh --macos --backup --apply-atuin-config --dry-run
+./install-zsh-config.sh --macos --backup --apply-atuin-config
+```
+
+`--apply-atuin-config` backs up a differing regular file, then replaces the
+whole TOML. `--backup` also backs up changed Zsh files. Use `--skip-existing`
+in place of `--backup` to preserve existing Zsh files while applying the
+Atuin config. The installer prints the Atuin backup path under
+`~/.dotfiles-zsh-backup.*`. To restore the previous
+settings, copy that backup over the config path reported by the installer
+with `cp -p -- /path/to/backup /path/to/config.toml`, then start a new shell.
+For a symlink or a config with custom paths or options you want to keep,
+back up the active file and merge the recommended keys from
+`common/.config/atuin/config.toml` in a TOML editor. The installer handles
+the config file only. A full replacement can change which database or
+credential paths Atuin uses if the old TOML specified custom locations.
+
+The supplied Atuin config uses local history with sync, update checks, the
+daemon, output capture and AI threads disabled. Enter returns the selected
+command to Zsh for review. The supplied configuration was checked on Atuin
+18.26.0. Older releases can ignore newer keys, and shell integration needs
+a working generated search widget. The filters cover common credential
+patterns in new Atuin records. Existing records and Zsh history keep their
+own state, and other credential formats can still be recorded.
+
+The shared Git config selects Delta, less, or cat at invocation time. Its
+interactive staging filter uses Delta's color-only mode when available and
+otherwise passes the patch through cat. Install optional packages separately
+using the package manager for your system.
+
 ## iTerm2 profiles
 
 `itp` switches the profile of the iTerm2 session running your interactive

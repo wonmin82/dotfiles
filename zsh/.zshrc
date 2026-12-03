@@ -190,6 +190,17 @@ else
 	antigen bundle nojhan/liquidprompt
 fi
 
+# Distinguish compinit's default Ctrl-X d from a key that was already in use.
+if [[ -o interactive ]] && (( $+commands[fzf] )); then
+	typeset -gA _dotfiles_fzf_previous_chords=()
+	() {
+		local keymap
+		for keymap in emacs viins vicmd; do
+			_dotfiles_fzf_previous_chords[$keymap]=$(bindkey -L -M "$keymap" '^Xd' 2>/dev/null)
+		done
+	}
+fi
+
 # Tell antigen that you're done.
 antigen apply
 #}}}
@@ -520,24 +531,15 @@ setopt bang_hist
 setopt extended_history
 #}}}
 
-# fzf shell integration {{{
-# Load key bindings and completion before hstr can override Ctrl-R.
-if [[ -o interactive ]] && (( $+commands[fzf] )); then
-	() {
-		local fzf_init
-		if fzf_init=$(command fzf --zsh 2>/dev/null); then
-			eval "$fzf_init"
-		fi
-	}
-fi
-#}}}
-
 # hstr configuration {{{
 if (( $+commands[hstr] )); then
 	alias hh=hstr                    # hh to be alias for hstr
 	setopt histignorespace           # skip cmds w/ leading space from history
 	export HSTR_CONFIG=hicolor,raw-history-view
-	bindkey -s "\C-r" "\C-a hstr -- \C-j"     # bind hstr to Ctrl-r (for Vi mode check doc)
+	# Keep fzf's history binding when this file is sourced again.
+	if (( ! $+commands[fzf] || ${_dotfiles_fzf_failed:-0} )) || ! zle -l fzf-history-widget >/dev/null 2>&1; then
+		bindkey -s "\C-r" "\C-a hstr -- \C-j"     # bind hstr to Ctrl-r (for Vi mode check doc)
+	fi
 
 	export HISTFILE
 fi
@@ -1060,4 +1062,9 @@ if [[ ${_SYSENV_DIST} == "ubuntu" && -f ~/.xsession-errors.old ]]; then
 	rm -f ~/.xsession-errors.old
 fi
 #}}}
+
+# Load optional CLI integrations after the plugins, shell keys and mise.
+if [[ -o interactive && -r "${ZDOTDIR-$HOME}/cli-tools.zsh" ]]; then
+	source "${ZDOTDIR-$HOME}/cli-tools.zsh"
+fi
 #  vim: set ft=zsh ts=4 sts=4 sw=4 tw=0 noet fdm=marker :

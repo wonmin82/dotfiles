@@ -1,0 +1,4 @@
+# Show line numbers, changes and the file header.
+--style="numbers,changes,header"
+--tabs=4
+--paging=auto
