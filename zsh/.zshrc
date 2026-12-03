@@ -190,6 +190,17 @@ else
 	antigen bundle nojhan/liquidprompt
 fi
 
+# Distinguish compinit's default Ctrl-X d from a key that was already in use.
+if [[ -o interactive ]] && (( $+commands[fzf] )); then
+	typeset -gA _dotfiles_fzf_previous_chords=()
+	() {
+		local keymap
+		for keymap in emacs viins vicmd; do
+			_dotfiles_fzf_previous_chords[$keymap]=$(bindkey -L -M "$keymap" '^Xd' 2>/dev/null)
+		done
+	}
+fi
+
 # Tell antigen that you're done.
 antigen apply
 #}}}
@@ -526,7 +537,7 @@ if (( $+commands[hstr] )); then
 	setopt histignorespace           # skip cmds w/ leading space from history
 	export HSTR_CONFIG=hicolor,raw-history-view
 	# Keep fzf's history binding when this file is sourced again.
-	if (( ! $+commands[fzf] || ! $+functions[fzf-history-widget] )); then
+	if (( ! $+commands[fzf] || ${_dotfiles_fzf_failed:-0} )) || ! zle -l fzf-history-widget >/dev/null 2>&1; then
 		bindkey -s "\C-r" "\C-a hstr -- \C-j"     # bind hstr to Ctrl-r (for Vi mode check doc)
 	fi
 
