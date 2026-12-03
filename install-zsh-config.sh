@@ -67,8 +67,22 @@ else
     fi
 fi
 
+# Use the XDG location that older and current Atuin releases both read.
+# Leave installations using Atuin's newer location or custom paths alone.
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+if [[ $config_home != /* ]]; then
+    config_home="$HOME/.config"
+fi
+if [[ -z ${ATUIN_CONFIG_DIR-} && -z ${ATUIN_HOME-} &&
+        ! -e "$HOME/.atuin/config.toml" && ! -L "$HOME/.atuin/config.toml" ]]; then
+    entries+=("default:../common/.config/atuin/config.toml:$config_home/atuin/config.toml")
+fi
+if [[ -z ${BAT_CONFIG_PATH-} && -z ${BAT_CONFIG_DIR-} ]]; then
+    entries+=("default:../common/.config/bat/config:$config_home/bat/config")
+fi
+
 # Install ZDOTDIR and its configuration before enabling its loader.
-entries+=('file:.zshrc:.zsh/.zshrc' 'file:.zshenv:.zshenv')
+entries+=('file:cli-tools.zsh:.zsh/cli-tools.zsh' 'file:.zshrc:.zsh/.zshrc' 'file:.zshenv:.zshenv')
 
 lock="$HOME/.dotfiles-zsh-install-lock"
 staged=''
@@ -106,9 +120,12 @@ for entry in "${entries[@]}"; do
     paths="${entry#*:}"
     source_file="$script_dir/zsh/${paths%%:*}"
     target="$HOME/${paths#*:}"
-    if [[ $kind == file && ! -f "$source_file" ]]; then
+    if [[ $kind != link && ! -f "$source_file" ]]; then
         printf 'Missing source file %s\n' "$source_file" >&2
         exit 1
+    fi
+    if [[ $kind == default ]]; then
+        continue
     fi
     if [[ $kind == link && -L "$target" ]]; then
         continue
@@ -131,11 +148,18 @@ for entry in "${entries[@]}"; do
     target="$HOME/$relative"
     action=NEW
     detail=''
+    if [[ $kind == default ]]; then
+        target="$relative"
+        if [[ -e "$target" || -L "$target" ]]; then
+            report_file SKIP "$target" 'existing config preserved' "$dry_run"
+            continue
+        fi
+    fi
     if (( macos && skip_existing )) && [[ $relative == .zshenv && -L "$target" ]]; then
         report_file SKIP "$target" 'existing symbolic link' "$dry_run"
         continue
     fi
-    if [[ $kind == file ]]; then
+    if [[ $kind != link ]]; then
         source_path="$script_dir/zsh/$source_path"
         if [[ -f "$target" ]] && cmp -s "$source_path" "$target"; then
             report_file SKIP "$target" 'already matches' "$dry_run"
@@ -180,11 +204,21 @@ for entry in "${entries[@]}"; do
 
     dir="$(dirname -- "$target")"
     mkdir -p -- "$dir"
-    if [[ $kind == file ]]; then
+    if [[ $kind != link ]]; then
         staged="$(mktemp "$dir/.dotfiles-zsh.XXXXXXXX")"
         cp -- "$source_path" "$staged"
         chmod 644 "$staged"
-        mv -f -- "$staged" "$target"
+        if [[ $kind == default ]]; then
+            mv -n -- "$staged" "$target"
+            if [[ -f "$staged" ]]; then
+                rm -f -- "$staged"
+                staged=''
+                report_file SKIP "$target" 'existing config preserved'
+                continue
+            fi
+        else
+            mv -f -- "$staged" "$target"
+        fi
         staged=''
     else
         ln -sfn -- "$source_path" "$target"

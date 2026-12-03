@@ -1,0 +1,38 @@
+# Privacy and synchronization
+auto_sync = false
+update_check = false
+secrets_filter = true
+
+# History search
+search_mode = "fuzzy"
+filter_mode = "global"
+workspaces = true
+store_failed = true
+
+# User interface
+style = "compact"
+inline_height = 15
+show_preview = true
+show_help = true
+enter_accept = false
+
+# Key bindings
+bind_ctrl_r = true
+bind_up_arrow = false
+bind_ai_resume = false
+
+# Exclude potentially sensitive commands from Atuin's own history.
+history_filter = [
+    '(?i)^\s*export\s+[^=]*(TOKEN|PASSWORD|SECRET|API_KEY)[^=]*=',
+    '(?i)--(password|token|api-key|secret)(=|\s+)',
+]
+
+[daemon]
+enabled = false
+autostart = false
+
+[output]
+enabled = false
+
+[threads]
+enabled = false

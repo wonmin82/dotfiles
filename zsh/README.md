@@ -149,6 +149,48 @@ Where Antigen loads zsh-autosuggestions, it tries history first and falls back
 to shell completion. Suggestions are enabled for input up to 80 characters
 and retain the existing `fg=8` style.
 
+## Optional CLI tools
+
+Interactive Zsh gives Ctrl-R to Atuin when its history widget is available,
+then falls back to fzf's history widget, the existing hstr binding where
+installed, or Zsh's history search. Set `ATUIN_NOBIND=1` before startup to
+leave Ctrl-R with the fallback. Ctrl-T and Alt-C remain fzf's file and
+directory bindings. The shell keeps its arrow keys and completion, including
+fzf's existing completion trigger.
+
+The fzf integration requires a binary with `fzf --zsh`. When available,
+`fd` or `fdfind` supplies hidden-aware search that excludes `.git` and keeps
+normal ignore rules. `bat` or `batcat` previews up to 300 lines of regular
+files in Ctrl-T. Explicit fzf search commands and preview options take
+precedence, including a global options file. Without fd or bat, fzf uses its
+own search and any user-configured preview. An inherited fd search command
+falls back to `find` if fd is no longer on `PATH`. [fzf documentation](https://github.com/junegunn/fzf#setting-up-shell-integration)
+
+`zoxide` adds `z` and `zi` when both names are free. `z` and directory
+tracking work on their own, while `zi` and interactive completion need a
+compatible fzf (zoxide currently requires fzf 0.51 or later). eza provides
+`ell`, `ela`, `elt` and `elta`. bat provides `bcat` and `bplain`. Existing
+commands and aliases take precedence over these shortcuts. [zoxide documentation](https://github.com/ajeetdsouza/zoxide#installation)
+
+The Zsh installer copies missing Atuin and bat settings into
+`${XDG_CONFIG_HOME:-$HOME/.config}`. It preserves existing app configs, even
+when updating managed shell files with backups. Atuin also honors the newer
+`~/.atuin/config.toml` location. For setups that use `ATUIN_HOME`,
+`ATUIN_CONFIG_DIR`, `BAT_CONFIG_PATH` or `BAT_CONFIG_DIR`, apply the relevant
+settings from `common/.config` to the custom config if desired. [Atuin configuration](https://docs.atuin.sh/latest/configuration/config/) · [bat configuration](https://github.com/sharkdp/bat#configuration-file)
+
+The supplied Atuin config uses local history with sync, update checks, the
+daemon, output capture and AI threads disabled. Enter returns the selected
+command to Zsh for review. The privacy filters apply to Atuin's own history
+and cover common credential patterns. Existing Zsh history retains its own
+settings and Atuin starts recording from normal shell use without importing
+previous commands.
+
+The shared Git config selects Delta, less, or cat at invocation time. Its
+interactive staging filter uses Delta's color-only mode when available and
+otherwise passes the patch through cat. Install optional packages separately
+using the package manager for your system.
+
 ## iTerm2 profiles
 
 `itp` switches the profile of the iTerm2 session running your interactive

@@ -1,1 +1,8 @@
 buildpkg/build/
+/.atuin/
+/.zsh_data/
+/.zsh_history
+/.local/share/atuin/
+/.local/share/zoxide/
+/common/.config/atuin/*
+!/common/.config/atuin/config.toml
