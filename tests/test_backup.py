@@ -45,7 +45,7 @@ class Backups(IsolatedTest):
             ['/bin/bash', '-c', f"printf '%s\\n' {original_q} {backup_q}"]
         ).stdout.splitlines()
         self.assertEqual(decoded, [str(outside), str(saved)])
-        self.assert_file_matches(outside, 'common/.config/bat/config')
+        self.assert_file_matches(outside, 'common/.config/bat/config', mode=0o640)
 
         previous = snapshot_tree(run)
         (self.home / '.gitconfig').write_text('another edit')

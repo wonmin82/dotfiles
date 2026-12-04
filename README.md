@@ -11,7 +11,7 @@ shell tools and plugins separately. Python is needed only to run tests.
 | Installer | Scope |
 | --- | --- |
 | `install-mac-config.sh` | Shared macOS configuration, Vim, and Zsh in a single run |
-| `install-ubuntu-config.sh` | User settings by default. Use `--system` on Ubuntu for system settings and the root pip/fontconfig copies |
+| `install-ubuntu-config.sh` | Ubuntu user settings by default. `--system` selects only system settings, including the root pip and fontconfig copies |
 | `install-cygwin-config.sh` | Bash, Readline, XWin, mintty, Git, and tmux on Cygwin |
 | `install-synology-config.sh` | Git, wget, curl, and the Synology tmux configuration on Synology DSM |
 | `install-vim-config.sh` | Vim loader, runtime, and initial local templates |
@@ -27,11 +27,8 @@ shell tools and plugins separately. Python is needed only to run tests.
 | `-v`, `--verbose` | Include sources, absolute targets, and decisions |
 | `-q`, `--quiet` | Hide routine output and retain warnings and errors. Incompatible with `--verbose` |
 | `--no-color` | Disable terminal colors. A set `NO_COLOR` variable has the same effect |
-| `--backup` | Compatibility alias for `--force` |
-| `--skip-existing` | Explicitly select the default policy. Incompatible with `--force` and `--backup` |
-| `--macos` | Zsh compatibility option that requires macOS |
 | `--change-shell` | Zsh only. Request a login shell change through `chsh`. The Zsh executable must be listed in `/etc/shells` |
-| `--system` | Ubuntu only. Require root privileges and include system settings |
+| `--system` | Ubuntu only. Install system settings only, with root privileges |
 
 ```sh
 ./install-mac-config.sh --force --dry-run
@@ -42,15 +39,18 @@ sudo ./install-ubuntu-config.sh --system --dry-run
 Zsh auto-detects macOS, Linux, Synology DSM, and Cygwin. Both the standalone Zsh
 installer and the macOS installer preserve the current login shell by default.
 Synology retains its login profile for accounts that start in a different shell.
-Ubuntu validates the sudo account and installs its user files under that account
-via `runuser`. Both Ubuntu scopes require Ubuntu as identified by `/etc/os-release`.
-The Synology installer requires Linux with the DSM marker. A sudo run validates
-both plans before backing up or applying either scope. Its user process checks
-again when it acquires its own lock. For a sudo dry-run, `runuser` performs
-read-only user checks. System writes use fixed paths under `/etc` and the root
-account's home. Use a trusted checkout and pass `--system` explicitly to include
-those files. `--force` stays within the selected scope. The two privilege scopes
-can fail independently after preflight and use separate backups.
+Ubuntu user installation requires a regular user. Ubuntu system installation
+requires root and uses fixed paths under `/etc` and the root account's home.
+Both scopes require Ubuntu. The Synology installer requires the DSM marker.
+Use a trusted checkout for privileged commands. To update both scopes, run:
+
+```sh
+./install-ubuntu-config.sh --force &&
+    sudo ./install-ubuntu-config.sh --system --force
+```
+
+Each command uses its own plan, lock and backups. A failure in the second
+command can leave the first command's changes installed.
 
 On macOS, both entry points leave `.zkbd` to the user and preserve an existing
 `~/.zshenv` symlink with a warning during default installation. Force refuses
@@ -65,38 +65,51 @@ keyboard maps and aliases. [Zsh startup and keyboard policy](zsh/README.md)
 | Initialize-only `~/.vimrc.local` and `~/.vim/coc-settings.json` | Create from the template if absent | Preserve existing paths |
 | Unmanaged data | Installer leaves these paths alone | Same policy |
 
-The regular-file policy uses mode `0644`, the installing account's UID, and its
-effective primary GID. Symbolic links are compared by their literal destination
-and ownership. A permission or ownership difference is handled like a content
-difference. History, credentials, databases, caches, plugins, user overrides, and
-earlier backups are outside the install plan. Reviewed, intentional changes to a
-managed file can be kept by running without `--force`. Review preserved loaders
-and runtimes for compatibility after an upgrade.
+New regular files use mode `0644`. For existing user files, content determines
+whether an update is needed. Replacement keeps safe existing permissions and
+group ownership, including a restrictive mode such as `0600`. The installer
+rejects managed files with foreign ownership, special mode bits or group/other
+write access. Ubuntu system files use root ownership, the root group and mode
+`0644`. Symlinks are compared by their literal destination.
 
-Zsh and the macOS installer manage the Atuin TOML and bat options. Atuin takes
-an absolute `ATUIN_CONFIG_DIR` first. Atuin 18.24 and newer also accepts
-`ATUIN_HOME`. Without an override, modern Atuin looks first at
-`~/.atuin/config.toml`. An existing XDG or default legacy config keeps the XDG
-layout. Older Atuin uses `${XDG_CONFIG_HOME:-$HOME/.config}/atuin/config.toml`.
-Without an executable, a fresh install uses the legacy location and a single
-existing layout is kept. Atuin is queried for its version only when the possible
-layouts differ. A missing, broken or stalled probe keeps the install bounded to
-three seconds for that query. Dry-run only permits a read-only sandboxed probe.
-If automatic resolution fails, default installation warns and skips Atuin.
-Force requires an active path. Use `ATUIN_CONFIG_DIR` to resolve uncertainty.
+Zsh and the macOS installer manage the Atuin TOML and bat options. Set an
+absolute `ATUIN_CONFIG_DIR` to select the directory containing `config.toml`.
+Atuin 18.24 and newer also supports `ATUIN_HOME`. The installer accepts that
+layout when no Atuin executable is present or when both layouts select the same
+path. With no overrides, it compares the legacy XDG location
+(`${XDG_CONFIG_HOME:-$HOME/.config}/atuin/config.toml`) and
+`~/.atuin/config.toml`. A fresh profile without Atuin uses the legacy path.
+An installed executable with an ambiguous layout calls for an explicit
+`ATUIN_CONFIG_DIR`. Default execution warns and skips unresolved Atuin settings.
+Force requires a resolved configuration. Path selection uses the same rules
+for dry-run and installation, with no application subprocesses.
+[Atuin configuration](https://docs.atuin.sh/latest/configuration/config/)
 
-bat checks `BAT_CONFIG_PATH`, then `BAT_CONFIG_DIR/config`, then
-`${XDG_CONFIG_HOME:-$HOME/.config}/bat/config`. Custom destinations must be
-absolute, with real parent directories and a regular, single-link file if the
-destination exists. External paths require an installer-owned directory
-protected from other writers. All entry points reserve the other installers'
-managed paths, Vim user templates, known data and credential locations,
-repository sources, backups, locks and staging paths. A conflicting or unsafe
-explicit path fails preflight in any mode. An arbitrary pathname cannot prove
-a file's intended purpose. Point overrides at files you intend to manage.
-Full Atuin TOML replacement can change the database, credential paths, and
-sync settings used by Atuin. The underlying data files stay in place.
-[Atuin configuration](https://docs.atuin.sh/latest/configuration/config/) · [bat configuration](https://github.com/sharkdp/bat#configuration-file)
+bat uses `BAT_CONFIG_PATH`, then `BAT_CONFIG_DIR/config`, then
+`${XDG_CONFIG_HOME:-$HOME/.config}/bat/config`. Choose absolute paths with real
+parent directories. Existing app configuration files must be regular and
+single-link. External directories must be installer-owned and protected from
+other writers. Declared destinations across installers, repository sources and
+installer backup, lock and staging paths are protected. With a custom override,
+you designate the file to manage. An incorrectly chosen path to an otherwise
+eligible file can be backed up and replaced by force. Preview the path before
+applying. Replacing the entire Atuin TOML can affect the database, credential
+paths and sync configuration selected at runtime.
+[bat configuration](https://github.com/sharkdp/bat#configuration-file)
+
+## Migrating installer commands
+
+| Previous command or feature | Current usage |
+| --- | --- |
+| `--backup` | Use `--force` |
+| `--skip-existing` | Run with the default options |
+| `--macos` | Run the Zsh installer with automatic platform detection |
+| `--apply-atuin-config` | Use `--force` and specify `ATUIN_CONFIG_DIR` if needed |
+| Combined Ubuntu installation using `--system` | Run user and system installation separately |
+| Atuin version discovery and Zsh startup diagnosis | Specify ambiguous Atuin paths explicitly and check Zsh from an active session |
+
+The removed CLI options return exit code 2. See the Zsh guide for the manual
+startup checks. [Zsh startup checks](zsh/README.md#startup-directory-check)
 
 ## Recovering files and locks
 
@@ -146,12 +159,13 @@ Use the file-level output and backup manifest for recovery.
 ./tests/run.sh --quick
 ./tests/run.sh
 ./tests/run.sh --native --verbose
+./tests/run.sh --ci
 python3 -B -m unittest discover -s tests -v
 ```
 
 See the test guide for dependencies, isolation, and skips. GitHub Actions runs
-Bash syntax checks, ShellCheck, and the suite in mandatory coverage mode on Ubuntu and macOS (Apple
-Silicon and Intel) for pushes to `main` and PRs targeting `main`. Ubuntu
+Bash syntax checks, ShellCheck, and the suite with required contract groups on Ubuntu and
+macOS (Apple Silicon and Intel) for pushes to `main` and PRs targeting `main`. Ubuntu
 privileged checks use a disposable container. Cygwin and Synology entry points
 are simulated in CI. [Test guide](tests/README.md)
 

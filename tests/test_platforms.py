@@ -72,7 +72,7 @@ class PlatformEntryPoints(IsolatedTest):
         for args in ((), ('-n',)):
             run = self.run_installer('ubuntu', '--system', *args, code=1)
             self.assertIn('requires root', self.run_installer('ubuntu', '-h').stdout)
-            self.assertIn('with sudo to include system', run.stderr)
+            self.assertIn('with sudo for system', run.stderr)
         self.assertEqual(before, snapshot_tree(self.home))
 
     def test_zsh_does_not_change_shell_implicitly_or_during_preview(self):
@@ -93,6 +93,15 @@ class PlatformEntryPoints(IsolatedTest):
         self.assertIn('invoked', result.stdout)
         self.assertIn('Could not change the login shell', result.stderr)
 
+    def test_classifier_uses_supplied_facts(self):
+        for kernel, variant, expected in (('Darwin', 'ubuntu', 'macos'), ('Linux', 'ubuntu', 'ubuntu'),
+                                          ('Linux', 'synology', 'synology'), ('Linux', '', 'linux'),
+                                          ('CYGWIN_NT-10.0', '', 'cygwin'), ('FreeBSD', '', 'other')):
+            with self.subTest(kernel=kernel, variant=variant):
+                result = self.run_command(['/bin/bash', '-c', 'source "$1"; classify_platform "$2" "$3"',
+                                           'classifier', str(ROOT / 'lib/install-platform.sh'), kernel, variant])
+                self.assertEqual(result.stdout.strip(), expected)
+
     def test_distribution_checks_do_not_use_host_markers(self):
         self.simulate_platform('Linux', distro='ubuntu')
         before = snapshot_tree(self.home)
@@ -112,13 +121,13 @@ class PlatformEntryPoints(IsolatedTest):
 
     def test_macos_keymaps_and_startup_link_policy_matches_all_entry_points(self):
         self.simulate_platform('Darwin')
-        for name, options in (('mac', ()), ('zsh', ()), ('zsh', ('--macos',))):
-            with self.subTest(name=name, options=options):
-                self.home = self.root / (name + str(len(options)) + ' isolated')
+        for name in ('mac', 'zsh'):
+            with self.subTest(name=name):
+                self.home = self.root / (name + ' isolated')
                 self.home.mkdir()
                 self.env['HOME'] = str(self.home)
                 before = snapshot_tree(self.home)
-                preview = self.run_installer(name, *options, '--force', '--dry-run')
+                preview = self.run_installer(name, '--force', '--dry-run')
                 self.assertNotIn('.zkbd', preview.stdout)
                 self.assertEqual(before, snapshot_tree(self.home))
 
@@ -126,19 +135,19 @@ class PlatformEntryPoints(IsolatedTest):
                 actual = self.work / 'user startup'
                 actual.write_text('export LOCAL_SHELL=1\n')
                 startup.symlink_to(actual)
-                preview = self.run_installer(name, *options, '--dry-run')
+                preview = self.run_installer(name, '--dry-run')
                 self.assertIn('existing startup symlink preserved', preview.stdout)
-                self.run_installer(name, *options)
+                self.run_installer(name)
                 self.assertEqual(startup.readlink(), actual)
                 self.assert_file_matches(self.home / '.zsh/.zshrc', 'zsh/.zshrc')
                 self.assertFalse((self.home / '.zsh/.zkbd').exists())
-                self.run_installer(name, *options, '--skip-existing')
+                self.run_installer(name)
                 before = snapshot_tree(self.home)
-                self.run_installer(name, *options, '--force', code=1)
+                self.run_installer(name, '--force', code=1)
                 self.assertEqual(before, snapshot_tree(self.home))
                 self.assertEqual(actual.read_text(), 'export LOCAL_SHELL=1\n')
                 actual.unlink()
-                self.run_installer(name, *options, '--skip-existing')
+                self.run_installer(name)
                 self.assertTrue(startup.is_symlink())
                 startup.unlink()
 
@@ -148,12 +157,12 @@ class PlatformEntryPoints(IsolatedTest):
                 user_map.write_text('my mapping')
                 (maps / 'xterm-256color-unknown-linux-gnu').symlink_to(user_map)
                 before = snapshot_tree(maps)
-                self.run_installer(name, *options, '--force')
+                self.run_installer(name, '--force')
                 self.assertEqual(before, snapshot_tree(maps))
                 zshrc = self.home / '.zsh/.zshrc'
                 zshrc.unlink()
                 zshrc.symlink_to(user_map)
-                self.run_installer(name, *options, code=1)
+                self.run_installer(name, code=1)
 
     def test_synology_login_profile_executes_only_available_zsh(self):
         profile = (ROOT / 'zsh/.profile.synology').read_text()

@@ -6,8 +6,7 @@ import subprocess
 from support import IsolatedTest, snapshot_tree
 
 INSTALLERS = ('mac', 'ubuntu', 'cygwin', 'synology', 'vim', 'zsh')
-OPTIONS = ('--help', '--force', '--dry-run', '--verbose', '--quiet', '--no-color',
-           '--backup', '--skip-existing')
+OPTIONS = ('--help', '--force', '--dry-run', '--verbose', '--quiet', '--no-color')
 
 
 class InstallerCLI(IsolatedTest):
@@ -24,7 +23,7 @@ class InstallerCLI(IsolatedTest):
                         self.assertIn(option, result.stdout)
                 for flags in (('--unknown',), ('--apply-atuin-config',),
                               ('--help', '--unknown'), ('-v', '-q'),
-                              ('--skip-existing', '-f'), ('--backup', '--skip-existing')):
+                              ('--skip-existing',), ('--backup',), ('--macos',)):
                     result = self.run_installer(name, *flags, code=2)
                     self.assertEqual(result.stdout, '')
                     self.assertIn('[ERROR]', result.stderr)
@@ -39,20 +38,18 @@ class InstallerCLI(IsolatedTest):
                 self.run_installer(name, '--system', code=2)
             if name != 'zsh':
                 self.run_installer(name, '--change-shell', code=2)
-        self.simulate_platform('Linux')
-        self.run_installer('zsh', '--macos', '--dry-run', code=1)
 
-    def test_aliases_option_order_and_non_terminal_output(self):
+    def test_option_order_and_non_terminal_output(self):
         self.copy_checkout()
         (self.home / '.vimrc').write_text('preserve')
         before = snapshot_tree(self.home)
         first = self.run_installer('vim', '-f', '-n', '-v')
-        second = self.run_installer('vim', '--verbose', '--dry-run', '--backup', '--no-color')
+        second = self.run_installer('vim', '--verbose', '--dry-run', '--force', '--no-color')
         self.assertEqual(first.stdout, second.stdout)
         self.assertIn('[DRY-RUN] [OVERWRITE]', first.stdout)
         self.assertIn(str(self.home), first.stdout)
         self.assertNotIn('\x1b[', first.stdout + first.stderr)
-        self.assertIn('[SKIP]', self.run_installer('vim', '-n', '--skip-existing').stdout)
+        self.assertIn('[SKIP]', self.run_installer('vim', '-n').stdout)
         self.assertEqual('', self.run_installer('vim', '--dry-run', '-q').stdout)
         self.assertEqual(before, snapshot_tree(self.home))
 

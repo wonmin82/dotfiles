@@ -2,8 +2,7 @@
 
 Run `./install-zsh-config.sh` to install the settings for the detected platform.
 The default preserves existing files. `--force` backs up and replaces differing
-managed files, including Atuin and bat. `--backup` is an alias for `--force`.
-Preview the result with `--dry-run`. The legacy `--macos` flag requires macOS.
+managed files, including Atuin and bat. Preview the result with `--dry-run`.
 The standalone installer changes the login shell only with `--change-shell`.
 The macOS installer includes Zsh in its combined plan without changing the
 login shell. Synology retains its profile-based login initialization.
@@ -100,12 +99,12 @@ The bundled `screen-256color` and `xterm-256color` Darwin maps moved from
 The Darwin tmux map includes the standard Insert sequence and leaves Menu unset.
 The Linux install aliases point `unknown-linux-gnu` to the corresponding Ubuntu
 maps. The generic Zsh installer copies these maps and creates the aliases with
-the existing `--dry-run`, `--skip-existing`, and `--backup` options. Use
-`--skip-existing` to retain conflicting user maps. Previously installed Darwin
+the usual installation policy. Default execution retains conflicting user maps.
+Previously installed Darwin
 maps remain available to shells whose exact suffix matches them.
 
 On macOS, both the standalone and combined installers leave `.zkbd` management
-to the user, including with `--force` or the compatibility `--macos` flag.
+to the user, including with `--force`.
 The runtime uses the terminfo fallback when appropriate. GNU Screen, PuTTY, and
 other terminals keep their exact-match maps for the TERM they use. Test physical
 keys in the relevant terminal profile, since a terminfo lookup only describes
@@ -113,24 +112,18 @@ the sequences in that database.
 
 ## Startup directory check
 
-On macOS the installer uses a time-limited, read-only Zsh startup probe when
-the host sandbox supports it. The three-second probe uses Zsh from `PATH`,
-falling back to `/bin/zsh`. It evaluates early startup, including the global
-zshenv, with later profile and interactive files omitted. Network and persistent
-writes are blocked by the sandbox. The probe also cleans up its process group. `--dry-run` reports the current result and the expected result
-after installation. The prediction uses the managed `.zshenv` default if that
-file will be installed, or the current startup result if it will be preserved.
-User hooks and full login or interactive startup can affect the final result.
+The installer warns if the current `ZDOTDIR` points away from the managed
+layout. The default managed `.zshenv` selects `~/.zsh`. To verify the startup
+directory and RCS state, run these commands in the Zsh session you actually use:
 
-A different startup directory, disabled startup files, or an unavailable probe
-leaves the installed files in `~/.zsh` and reports how to check the affected
-shell. Run `print -r -- "${ZDOTDIR-$HOME}"` there and reconcile its startup
-files with the installed paths. A symlinked `~/.zshenv` is preserved with a warning in the macOS default and
-explicit skip-existing modes. Force rejects that link. When the sandbox or
-bounded supervisor is unavailable, the installer reports that startup could
-not be safely verified and uses the plan for its prediction. Incompatible
-destination types, missing sources, lock failures and file I/O errors stop the
-installation with an error.
+```zsh
+print -r -- "${ZDOTDIR-$HOME}"
+print -r -- "$options[rcs]"
+```
+
+Startup diagnosis is now manual. In macOS default mode, an existing
+`~/.zshenv` symlink is preserved with a warning. Force rejects it before any
+writes. Review effective startup paths if you use custom startup files.
 
 On Apple Silicon, check the native and Rosetta shells separately when both
 are in use. In each interactive shell, run `/usr/bin/uname -m`,
@@ -205,7 +198,7 @@ navigation available. [zoxide documentation](https://github.com/ajeetdsouza/zoxi
 Installers preserve existing configurations by default and back up differing
 configurations when applying `--force`. See the root installation guide for path
 precedence, absolute environment overrides, and restoration using the backup
-manifest. [Root installation guide](../README.md)
+manifest. Set `ATUIN_CONFIG_DIR` when a fresh or moved Atuin layout is ambiguous. [Root installation guide](../README.md)
 
 ```sh
 ./install-zsh-config.sh --force --dry-run

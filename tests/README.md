@@ -8,7 +8,7 @@ ShellCheck run separately in CI.
 | --- | --- |
 | `./tests/run.sh --quick` | CLI, file policy, backups, application paths, concurrency, and failure contracts |
 | `./tests/run.sh` | Quick suite, all six simulated entry points, and available native regressions |
-| `./tests/run.sh --ci --verbose` | Require the applicable tests recorded in `required-tests.txt` and fail unexpected skips |
+| `./tests/run.sh --ci --verbose` | Require applicable test groups and fail unexpected skips |
 | `./tests/run.sh --native` | Native installer checks and available Vim, Zsh, and tmux runtime regressions |
 | `./tests/run.sh --verbose` | Report individual tests and skip reasons |
 | `python3 -B -m unittest discover -s tests -v` | Standard discovery for the complete suite |
@@ -30,10 +30,10 @@ coverage. Their installer contracts are also tested with simulated platform
 identification.
 
 
-Platform simulations use disposable checkouts with controlled release and DSM
-marker files. The native macOS startup checks exercise the sandbox. Run those
-checks outside a surrounding sandbox that prevents invoking the native sandbox.
-On CI, `--ci` verifies discovered test IDs and fails if any applicable test is
-missing, skipped, or fails. The only allowed CI skips are the native tests for
-other operating systems. When adding mandatory tests, record their IDs in
-`required-tests.txt` so their future discovery is checked too.
+Platform simulations inject controlled facts into the test process and use the
+production classifier. Native runs read the host facts. CI requires a passing
+test in each core contract group and the applicable native installer checks. It
+fails on discovery errors, missing groups, and unexpected skips. The allowed
+CI skips are native tests for other operating systems. Discovery detects
+missing groups and the named native checks. Deleting one ordinary test from
+an existing group does not trigger a separate registry check.

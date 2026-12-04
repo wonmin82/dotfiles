@@ -37,13 +37,15 @@ antigen() {
                         .replace('/usr/local', str(self.work / 'intel'))
                         .replace('/usr/bin/uname -m', 'uname -m'))
 
-    def test_noninteractive_zdotdir_and_side_effect_free_diagnostic(self):
+    def test_zdotdir_guidance_never_runs_startup_hooks(self):
         for startup in (self.home / '.zshenv.path', self.work / '.zshenv'):
             startup.write_text('print executed > "$HOME/ran-startup"\n')
         self.env['ZDOTDIR'] = str(self.work)
         before = snapshot_tree(self.root)
         preview = self.run_installer('zsh', '--dry-run')
         self.assertIn('ZDOTDIR is set', preview.stderr)
+        self.assertEqual(before, snapshot_tree(self.root))
+        self.run_installer('zsh')
         self.assertEqual(before, snapshot_tree(self.root))
         result = self.run_command([self.zsh, '-dc', 'print -r -- "$ZDOTDIR"'])
         self.assertEqual(result.stdout.strip(), str(self.work))

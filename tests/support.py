@@ -68,6 +68,7 @@ class IsolatedTest(unittest.TestCase):
         for tool in ('sudo', 'chsh', 'curl', 'wget', 'git', 'ssh'):
             self.mock_command(tool, "printf '%s\\n' 'Unexpected external operation' >&2\nexit 99")
         self.checkout = ROOT
+        self.platform_facts = None
 
     def mock_command(self, name, body):
         path = self.bin / name
@@ -77,21 +78,9 @@ class IsolatedTest(unittest.TestCase):
         return path
 
     def simulate_platform(self, kernel, *, distro='linux'):
-        if kernel == 'Linux':
-            checkout = self.copy_checkout()
-            release = self.fixtures / 'os-release'
-            release.write_text(f'ID="{distro}"\n')
-            marker = self.fixtures / 'synoinfo.conf'
-            if distro == 'synology':
-                marker.touch()
-                self.mock_command('getent', 'printf "%s\\n" "user:x:1:1::/home/user:/bin/sh"')
-            else:
-                marker.unlink(missing_ok=True)
-            original = (ROOT / 'lib/install-platform.sh').read_text()
-            (checkout / 'lib/install-platform.sh').write_text(
-                original.replace('/etc/os-release', shlex.quote(str(release)))
-                .replace('/etc/synoinfo.conf', shlex.quote(str(marker)))
-            )
+        self.platform_facts = (kernel, distro)
+        if distro == 'synology':
+            self.mock_command('getent', 'printf "%s\\n" "user:x:1:1::/home/user:/bin/sh"')
         real = shutil.which('uname', path=os.defpath)
         self.mock_command('uname', f"""
 if [[ $# == 0 || ${{1-}} == -s ]]; then
@@ -133,7 +122,19 @@ fi
         )
 
     def installer_command(self, name, *args):
-        return ['/bin/bash', str(self.checkout / f'install-{name}-config.sh'), *args]
+        script = self.checkout / f'install-{name}-config.sh'
+        if self.platform_facts is None:
+            return ['/bin/bash', str(script), *args]
+        # Substitute only the fact-gathering function, in this test process.
+        fixture = """
+source "$1"
+shift
+fixture_kernel=$1 fixture_variant=$2
+shift 2
+platform_facts() { printf '%s %s\n' "$fixture_kernel" "$fixture_variant"; }
+main "$@"
+"""
+        return ['/bin/bash', '-c', fixture, script.name, str(script), *self.platform_facts, *args]
 
     def run_installer(self, name, *args, code=0):
         return self.run_command(self.installer_command(name, *args), code=code)
@@ -149,10 +150,10 @@ fi
             shutil.copytree(ROOT / name, self.checkout / name)
         return self.checkout
 
-    def assert_file_matches(self, path, relative_source):
+    def assert_file_matches(self, path, relative_source, *, mode=0o644):
         self.assertFalse(path.is_symlink(), path)
         self.assertEqual(path.read_bytes(), (ROOT / relative_source).read_bytes())
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
         self.assertEqual((path.stat().st_uid, path.stat().st_gid), (os.getuid(), os.getgid()))
 
     def backup_runs(self):

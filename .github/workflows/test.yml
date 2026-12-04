@@ -54,5 +54,5 @@ jobs:
             command -v "$tool"
           done
 
-      - name: Run tests and enforce mandatory coverage
+      - name: Run tests and enforce required coverage groups
         run: ./tests/run.sh --ci --verbose

@@ -39,7 +39,7 @@ class InstallEngine(IsolatedTest):
             target.parent.mkdir(exist_ok=True)
             target.write_text('my own text')
         before = snapshot_tree(self.home)
-        self.run_installer('vim', '--skip-existing')
+        self.run_installer('vim')
         self.assertEqual(before, snapshot_tree(self.home))
         self.run_installer('vim', '--force')
         for target in targets:
@@ -48,25 +48,38 @@ class InstallEngine(IsolatedTest):
         for relative in ('.vimrc.local', '.vim/coc-settings.json', '.vim/coc.vim', '.vim_data/session'):
             self.assertEqual((self.home / relative).read_text(), 'my own text')
 
-    def test_identical_content_with_different_mode_has_backup(self):
+    def test_force_preserves_safe_mode_and_skips_equal_contents(self):
         target = self.home / '.vimrc'
         target.write_bytes((ROOT / 'vim/.vimrc').read_bytes())
         target.chmod(0o600)
-        self.run_installer('vim')
-        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        identity = target.stat().st_ino
         self.run_installer('vim', '--force')
-        self.assert_file_matches(target, 'vim/.vimrc')
+        self.assertEqual(target.stat().st_ino, identity)
+        self.assertEqual(self.backup_runs(), [])
+        target.write_text('user config')
+        self.run_installer('vim', '--force')
+        self.assertEqual(target.read_bytes(), (ROOT / 'vim/.vimrc').read_bytes())
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
         backup = self.backup_runs()[0] / 'home/.vimrc'
         self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(backup.read_bytes(), target.read_bytes())
+        self.assertEqual(backup.read_text(), 'user config')
+
+    def test_rejects_unsafe_user_mode_without_replacing(self):
+        target = self.home / '.vimrc'
+        target.write_text('unsafe mode')
+        target.chmod(0o666)
+        before = snapshot_tree(self.home)
+        for flags in ((), ('--force',), ('--dry-run', '--force')):
+            self.assertIn('Unsafe owner or permissions', self.run_installer('vim', *flags, code=1).stderr)
+            self.assertEqual(snapshot_tree(self.home), before)
 
     def test_missing_required_source_preflight(self):
         checkout = self.copy_checkout()
-        (checkout / 'vim/config/options.vim').unlink()
+        (checkout / 'vim/.vimrc').unlink()
         before = snapshot_tree(self.home)
         for flags in ((), ('-n', '-f')):
             result = self.run_installer('vim', *flags, code=1)
-            self.assertIn('required Vim source', result.stderr)
+            self.assertIn('Missing or unreadable source', result.stderr)
             self.assertEqual(before, snapshot_tree(self.home))
         self.assertFalse(self.lock().exists())
 
