@@ -34,12 +34,9 @@ plan_ubuntu_system() {
 
 # The caller receives counts on stdout and ordinary child output on descriptor 3.
 ubuntu_user_phase() {
-    # shellcheck disable=SC2329  # Called by the shared EXIT trap.
-    installer_report() {
-        printf '%d %d %d %d %d %d\n' "$new_files" "$updated_files" "$skipped_files" "$backups" "$warnings" "$errors" >&4
-    }
     exec 4>&1 1>&3
     installer_init ubuntu 'Installing Ubuntu user configuration' "$@"
+    report_fd=4
     (( EUID != 0 && ! system_scope )) || return 1
     installer_setup && require_platform ubuntu && plan_ubuntu_user && installer_execute
 }
@@ -53,6 +50,8 @@ install_before_files() {
     if (( verbose )); then args+=(--verbose); fi
     if (( quiet )); then args+=(--quiet); fi
 
+    # Positional parameters are expanded by the unprivileged child Bash.
+    # shellcheck disable=SC2016
     counts=$(runuser -u "$ubuntu_user" -- env -i \
         PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$account_home" \
         /bin/bash -c 'source "$1"; shift; ubuntu_user_phase "$@"' \

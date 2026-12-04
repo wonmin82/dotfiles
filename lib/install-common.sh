@@ -56,7 +56,7 @@ installer_init() {
     sections=() kinds=() sources=() targets=() scopes=() modes=()
     actions=() reasons=() stamps=() backup_files=()
     stage_dir='' stage_file='' lock='' lock_identity=''
-    user_backup_run='' system_backup_run='' ubuntu_user=''
+    user_backup_run='' system_backup_run='' ubuntu_user='' report_fd=''
     system_backup_root=/var/backups/dotfiles
     stat_style=gnu
 }
@@ -100,11 +100,7 @@ installer_cleanup() {
             if (( status == 0 )); then status=1; fi
         fi
     fi
-    if declare -F installer_report >/dev/null; then
-        installer_report "$status"
-    else
-        install_summary "$status"
-    fi
+    install_summary "$status"
     exit "$status"
 }
 
