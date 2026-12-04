@@ -1,20 +1,24 @@
 # Vim configuration
 
 `.vimrc` loads the platform and data paths first, then dein and the modules in
-`config/`. General options, appearance, filetypes, mappings, search, sessions,
-Git, completion and formatting have separate files. `autoload/dotvim/format.vim`
+`runtime/config/`. General options, appearance, filetypes, mappings, search, sessions,
+Git, completion and formatting have separate files. `runtime/autoload/dotvim/format.vim`
 implements the clang-format commands. Vim data stays in `~/.vim_data`, including
 the existing session, Unite, NeoMRU, swap, undo, snippet and Coc directories.
 
 ## Installation and recovery
 
-Run `./install-vim-config.sh` from the checkout. The installer publishes the
-managed runtime under `~/.vim/dotvim` before the `~/.vimrc` loader. It checks the loader, formatter defaults and
-runtime directories, then discovers Vimscript in `config/`, `config/clang-format/`,
-`autoload/dotvim/`, and `autoload/xolox/`. Hidden files and conventional backup
-files stay outside the runtime plan. The default preserves existing files and installs missing ones. Use `--force`
-to back up and replace differing managed files, or `--force --dry-run` to
-preview an upgrade. Backups are under
+Run `./install-vim-config.sh` from the checkout. The [Vim manifest](../manifests/vim.sh)
+deploys `runtime/` under `~/.vim/dotvim` before installing the `~/.vimrc` loader.
+Add new runtime files to `runtime/`, including any nested directories they
+need. Keep fixtures, documentation and temporary files outside the deployment
+tree. For direct use from the checkout, run `vim -u /path/to/dotfiles/vim/.vimrc`
+to load the adjacent runtime.
+
+The default preserves existing files and installs missing ones. Use
+`--dry-run --verbose` to inspect the selected files, and add `--force` to
+preview an upgrade. Force backs up and replaces differing managed files.
+Backups are under
 `~/.dotfiles-backup/`, with paths in the run's `manifest.txt`. Review any
 preserved files that may depend on an older version of the runtime. Headless
 Vim tests check that the shipped modules load together.

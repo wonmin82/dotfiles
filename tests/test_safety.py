@@ -51,6 +51,13 @@ exec /usr/bin/mktemp "$@"
 
         (self.bin / 'mktemp').unlink()
         (self.bin / 'mktemp').symlink_to('/usr/bin/mktemp')
+        self.mock_command('cp', 'exit 7')
+        self.assertIn('Cannot stage', self.run_installer('cygwin', code=1).stderr)
+        self.assertFalse(list(self.home.glob('.dotfiles-stage.*')))
+        self.assertFalse(self.lock().exists())
+        (self.bin / 'cp').unlink()
+        (self.bin / 'cp').symlink_to('/bin/cp')
+
         target = self.home / '.bashrc'
         target.write_text('keep this original')
         self.mock_command('mv', 'exit 7')

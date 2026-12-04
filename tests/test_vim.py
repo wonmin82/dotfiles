@@ -1,6 +1,6 @@
 import re
 
-from support import IsolatedTest
+from support import IsolatedTest, ROOT
 
 
 class VimRegression(IsolatedTest):
@@ -11,7 +11,7 @@ class VimRegression(IsolatedTest):
         self.local = self.home / '.vimrc.local'
         self.local.write_text("let g:local_profile_seen = 'local'\nlet g:dotvim_auto_install_plugins = 0\n")
 
-    def run_vim(self, commands):
+    def run_vim(self, commands, *, vimrc=None):
         fixture = self.fixtures / 'assertions.vim'
         fixture.write_text(commands + '''
 if !empty(v:errors)
@@ -26,7 +26,7 @@ qall!
         try:
             self.run_command([
                 self.vim, '-N', '-es', '-i', 'NONE', '-n', '-U', 'NONE',
-                '-u', str(self.home / '.vimrc'), f'-V1{trace}', '-S', str(fixture),
+                '-u', str(vimrc or self.home / '.vimrc'), f'-V1{trace}', '-S', str(fixture),
             ])
         except AssertionError as error:
             diagnostics = '\n'.join(path.read_text() for path in (error_file, trace) if path.exists())
@@ -44,6 +44,17 @@ call assert_equal(0, g:dotvim_coc_enabled)
 call assert_equal(2, exists(':ClangFormat'))
 call assert_equal(expand('~/.vim_data/session'), $SESSIONPATH)
 ''')
+
+    def test_checkout_vimrc_loads_the_checkout_runtime(self):
+        loader = self.work / 'checkout vimrc'
+        loader.symlink_to(ROOT / 'vim/.vimrc')
+        self.env['EXPECTED_RUNTIME'] = str(ROOT / 'vim/runtime')
+        self.run_vim('''
+call assert_equal($EXPECTED_RUNTIME, g:dotvim_root)
+call assert_equal('local', g:local_profile_seen)
+call assert_equal(2, exists(':ClangFormat'))
+call assert_equal('g@', dotvim#format#start_operator())
+''', vimrc=loader)
 
     def test_available_plugin_manager_loads_without_fetching_plugins(self):
         autoload = self.home / '.vim_data/bundle/dein.vim/autoload'

@@ -1,9 +1,11 @@
 collect_declared_targets() {
-    local root_home=''
+    local scope root_home=''
     if [[ $platform == ubuntu ]]; then root_home=$(root_account_home) || return 1; fi
-    plan_ubuntu_user catalog && plan_ubuntu_system catalog "$root_home" &&
-        plan_cygwin_user catalog && plan_synology_user catalog && plan_vim catalog &&
-        declare_zsh_files catalog
+    declared_targets=()
+    for scope in ubuntu cygwin synology macos zsh; do
+        collect_targets catalog "$scope" || return 1
+    done
+    collect_targets catalog ubuntu-system "$root_home"
 }
 
 validate_app_file() {
@@ -22,7 +24,7 @@ validate_app_file() {
 }
 
 plan_app_file() {
-    validate_app_file "$2" && declare_target plan 'Application configuration' app "$1" "$2"
+    validate_app_file "$2" && plan_entry 'Application configuration' app "$repo_dir/$1" "$2"
 }
 
 # Use the legacy location when both layouts select it. The presence of an
@@ -51,6 +53,7 @@ atuin_config_path() {
 }
 
 plan_app_configs() {
+    local atuin_source=$1 bat_source=$2
     local xdg=${XDG_CONFIG_HOME:-$HOME/.config} atuin bat custom_home='' candidate
     if [[ ${ATUIN_CONFIG_DIR+x} && $ATUIN_CONFIG_DIR != /* ]]; then
         install_log ERROR 'ATUIN_CONFIG_DIR must be a non-empty absolute directory.'
@@ -92,7 +95,8 @@ plan_app_configs() {
         if ! inspect_target app "$custom_home"; then install_log ERROR "$file_error"; return 1; fi
     fi
     if atuin=$(atuin_config_path "$xdg/atuin/config.toml" "$HOME/.atuin/config.toml" "$custom_home"); then
-        plan_app_file common/.config/atuin/config.toml "$atuin" || return 1
+        plan_app_file "$atuin_source" "$atuin" || return 1
+        atuin_target=$atuin
     else
         if (( force )); then
             install_log ERROR 'Cannot determine a safe Atuin configuration path. Set ATUIN_CONFIG_DIR explicitly.'
@@ -112,5 +116,5 @@ plan_app_configs() {
         install_log ERROR "bat configuration overlaps ATUIN_HOME: $bat"
         return 1
     fi
-    declare_target plan 'Application configuration' app common/.config/bat/config "$bat"
+    plan_entry 'Application configuration' app "$repo_dir/$bat_source" "$bat"
 }

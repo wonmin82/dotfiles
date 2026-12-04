@@ -37,6 +37,7 @@ system_result=$(run_system --force)
 cmp /etc/fonts/local.conf /src/ubuntu/local.conf
 cmp /etc/apt/apt.conf.d/99retries /src/ubuntu/apt.conf.d/99retries
 cmp /root/.config/pip/pip.conf /src/common/.config/pip/pip.conf
+cmp /root/.config/fontconfig/fonts.conf /src/ubuntu/fonts.conf
 [[ $(stat -c '%u:%g %a' /etc/fonts/local.conf) == '0:0 644' ]]
 [[ $(stat -c '%u:%g %a' /var/backups/dotfiles) == '0:0 700' ]]
 [[ -d $user_home/.inputrc ]]

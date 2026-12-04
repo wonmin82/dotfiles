@@ -4,6 +4,8 @@ source "$repo_dir/lib/install-output.sh"
 source "$repo_dir/lib/install-files.sh"
 # shellcheck source=lib/install-platform.sh
 source "$repo_dir/lib/install-platform.sh"
+# shellcheck source=lib/install-manifests.sh
+source "$repo_dir/lib/install-manifests.sh"
 
 installer_help() {
     printf 'Usage: %s [options]\n\n%s\n\n' "${0##*/}" "$title"
@@ -51,7 +53,7 @@ installer_init() {
     sections=() kinds=() sources=() targets=() declared_targets=()
     actions=() reasons=() stamps=() backup_files=()
     stage_dir='' stage_file='' lock='' lock_identity=''
-    backup_run=''
+    backup_run='' atuin_target=''
     readonly system_backup_root=/var/backups/dotfiles
     stat_style=gnu
 }
@@ -127,7 +129,7 @@ installer_execute() {
             install_log WARN "Preserving existing startup symlink: ${targets[index]}"
         fi
         if [[ ${actions[index]} == OVERWRITE &&
-            ${sources[index]} == "$repo_dir/common/.config/atuin/config.toml" ]]; then
+            ${targets[index]} == "$atuin_target" ]]; then
             install_log WARN 'Replacing the Atuin configuration may change its database location, credential paths, and sync policy.'
         fi
         if (( dry_run )); then
@@ -160,89 +162,4 @@ installer_execute() {
         done
     fi
     if [[ -n $finish ]]; then "$finish" || return 1; fi
-}
-
-plan_common_user() {
-    local collection=$1 file
-    for file in .gitconfig .tmux.conf .curlrc .wgetrc .config/flake8 .config/pip/pip.conf; do
-        declare_user_file "$collection" 'Common configuration' "common/$file" "$file" || return 1
-    done
-}
-
-# These plan functions also supply the reserved home destinations for app overrides.
-plan_cygwin_user() {
-    local collection=$1 file
-    for file in .bash_profile .bashrc .inputrc .startxwinrc .minttyrc .gitconfig .tmux.conf; do
-        declare_user_file "$collection" 'Cygwin configuration' "cygwin/$file" "$file" || return 1
-    done
-}
-
-plan_synology_user() {
-    local collection=$1 file
-    for file in .gitconfig .wgetrc .curlrc; do
-        declare_user_file "$collection" 'Synology configuration' "common/$file" "$file" || return 1
-    done
-    declare_user_file "$collection" 'Synology configuration' synology/.tmux.conf .tmux.conf
-}
-
-plan_ubuntu_user() {
-    local collection=$1 section='Ubuntu user configuration' file
-    plan_common_user "$collection" || return 1
-    for file in .bash_aliases .inputrc .clang-format .axelrc; do
-        declare_user_file "$collection" "$section" "ubuntu/$file" "$file" || return 1
-    done
-    declare_user_file "$collection" "$section" ubuntu/keyringrc.cfg .config/python_keyring/keyringrc.cfg &&
-        declare_user_file "$collection" "$section" ubuntu/fonts.conf .config/fontconfig/fonts.conf
-}
-
-plan_vim() {
-    local collection=$1 LC_ALL=C section='Vim configuration' file directory count
-    declare_target "$collection" "$section" initial vim/.vimrc.local "$HOME/.vimrc.local" &&
-        declare_target "$collection" "$section" initial vim/coc-settings.json "$HOME/.vim/coc-settings.json" || return 1
-
-    if [[ $collection == plan ]]; then
-        if [[ -L $repo_dir/vim || -L $repo_dir/vim/autoload ]]; then
-            install_log ERROR 'Vim source directories must be real directories.'
-            return 1
-        fi
-        if [[ ! -f $repo_dir/vim/config/clang-format/legacy.vim ]]; then
-            install_log ERROR 'Missing required Vim formatter defaults.'
-            return 1
-        fi
-    fi
-    for directory in config config/clang-format autoload/dotvim autoload/xolox; do
-        if [[ ! -d $repo_dir/vim/$directory || -L $repo_dir/vim/$directory ]]; then
-            [[ $collection == plan ]] || continue
-            install_log ERROR "Missing or unsafe Vim runtime directory: $repo_dir/vim/$directory"
-            return 1
-        fi
-        count=0
-        for file in "$repo_dir/vim/$directory/"*.vim; do
-            [[ -e $file || -L $file ]] || continue
-            case ${file##*/} in
-                *.bak.vim|*.tmp.vim|*~.vim) continue ;;
-            esac
-            declare_user_file "$collection" "$section" "vim/${file#"$repo_dir/vim/"}" ".vim/dotvim/${file#"$repo_dir/vim/"}" || return 1
-            count=$((count + 1))
-        done
-        if [[ $collection == plan ]] && (( ! count )); then
-            install_log ERROR "No Vim runtime files found in $repo_dir/vim/$directory."
-            return 1
-        fi
-    done
-    declare_user_file "$collection" "$section" vim/coc.vim .vim/dotvim/coc.vim &&
-        declare_user_file "$collection" "$section" vim/.vimrc .vimrc
-}
-
-
-plan_ubuntu_system() {
-    local collection=$1 home=$2 section='Ubuntu system configuration' file
-    if [[ -n $home ]]; then
-        declare_target "$collection" "$section" file common/.config/pip/pip.conf "$home/.config/pip/pip.conf" &&
-            declare_target "$collection" "$section" file ubuntu/fonts.conf "$home/.config/fontconfig/fonts.conf" || return 1
-    fi
-    declare_target "$collection" "$section" file ubuntu/local.conf /etc/fonts/local.conf || return 1
-    for file in preferences.d/{ppa,runit,docker,llvm} apt.conf.d/{99dpkg-options,99retries}; do
-        declare_target "$collection" "$section" file "ubuntu/$file" "/etc/apt/$file" || return 1
-    done
 }

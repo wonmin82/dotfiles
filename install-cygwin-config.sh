@@ -13,7 +13,7 @@ source "$repo_dir/lib/install-common.sh"
 main() {
     installer_init cygwin 'Installing Cygwin configuration' "$@"
     installer_setup && require_platform cygwin || return 1
-    plan_cygwin_user plan && installer_execute ''
+    collect_targets plan cygwin && installer_execute ''
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

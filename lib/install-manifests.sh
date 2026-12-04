@@ -1,0 +1,201 @@
+# Select an installer scope for either the live plan or the destination catalog.
+collect_targets() {
+    local manifest_collection=$1 manifest_scope=$2 manifest_platform=$platform manifest_home=$HOME
+    case $manifest_scope in
+        macos)
+            manifest_platform=macos
+            load_manifest common 'Common configuration' &&
+                load_manifest vim 'Vim configuration' &&
+                load_manifest zsh 'Zsh configuration'
+            ;;
+        ubuntu)
+            load_manifest common 'Common configuration' &&
+                load_manifest ubuntu 'Ubuntu user configuration'
+            ;;
+        ubuntu-system)
+            manifest_home=$3
+            local section='Ubuntu system configuration'
+            if [[ -n $manifest_home ]]; then
+                load_manifest common "$section" && load_manifest ubuntu "$section" || return 1
+            fi
+            load_manifest ubuntu-system "$section"
+            ;;
+        cygwin) load_manifest cygwin 'Cygwin configuration' ;;
+        synology)
+            load_manifest common 'Synology configuration' && load_manifest synology 'Synology configuration'
+            ;;
+        vim) load_manifest vim 'Vim configuration' ;;
+        zsh)
+            # The catalog already visits the macOS variant in the macOS scope.
+            if [[ $manifest_collection == catalog ]]; then manifest_platform=linux; fi
+            load_manifest zsh 'Zsh configuration'
+            ;;
+    esac
+}
+
+load_manifest() {
+    # Manifest loop variables stay local to this sourcing context.
+    # shellcheck disable=SC2034
+    local manifest_name=$1 manifest_section=$2 manifest_failed=0 config transfer_configs terminal mapping
+    local script="$repo_dir/manifests/$manifest_name.sh"
+    if ! inspect_source "$script" file; then install_log ERROR "$file_error"; return 1; fi
+    # A declaration records failure even if a later command in the manifest succeeds.
+    # Manifest files are also linted directly.
+    # shellcheck source=/dev/null
+    source "$script" || manifest_failed=1
+    (( ! manifest_failed ))
+}
+
+manifest_error() {
+    manifest_failed=1
+    install_log ERROR "manifests/$manifest_name.sh: $*"
+    return 1
+}
+
+file() { manifest_entry file "$@"; }
+initial() { manifest_entry initial "$@"; }
+link() { manifest_entry link "$@"; }
+system_file() { manifest_entry system_file "$@"; }
+
+manifest_entry() {
+    (( ! manifest_failed )) || return 1
+    local kind=$1
+    shift
+    if [[ $kind == file ]]; then
+        case $#:${3-} in
+            2:|3:macos-loader|3:synology-login) ;;
+            *) manifest_error 'Expected file SOURCE DESTINATION [macos-loader|synology-login].'; return 1 ;;
+        esac
+    elif (( $# != 2 )); then
+        manifest_error "Expected $kind SOURCE DESTINATION."
+        return 1
+    fi
+    local source=$1 destination=$2 policy=${3-}
+    if ! absolute_path "/$source"; then
+        manifest_error "Invalid repository-relative source or link target: $source"
+        return 1
+    fi
+    if [[ $kind == system_file ]]; then
+        if [[ $manifest_name != ubuntu-system || $destination != /etc/* ]] || ! absolute_path "$destination" ||
+            { [[ $manifest_collection == plan ]] && (( ! system_scope )); }; then
+            manifest_error "System file requires the Ubuntu system manifest and a destination under /etc: $destination"
+            return 1
+        fi
+        kind=file
+    else
+        if ! absolute_path "/$destination"; then
+            manifest_error "Invalid HOME-relative destination: $destination"
+            return 1
+        fi
+        destination="$manifest_home/$destination"
+    fi
+
+    if [[ $kind == link ]]; then
+        source="$manifest_home/$source"
+        if [[ $source == "$destination" || $source == "$destination/"* ]]; then
+            manifest_error "Link target must be outside the link destination: $source"
+            return 1
+        fi
+    else
+        source="$repo_dir/$source"
+    fi
+
+    if [[ -n $policy && $manifest_name != zsh ]]; then
+        manifest_error "The $policy policy requires the Zsh manifest."
+        return 1
+    fi
+    if [[ $manifest_collection == catalog ]]; then
+        # Reserve alternative destinations regardless of their current state.
+        declared_targets+=("$destination")
+        return 0
+    fi
+
+    if [[ $kind == link ]] && ! validate_destination_path "$source"; then
+        manifest_failed=1
+        return 1
+    fi
+    case $policy in
+        macos-loader)
+            if [[ $manifest_platform == macos ]]; then kind=loader; fi
+            ;;
+        synology-login)
+            local install_profile=0
+            if ! plan_shell_change; then manifest_failed=1; return 1; fi
+            (( install_profile )) || return 0
+            ;;
+    esac
+    if ! plan_entry "$manifest_section" "$kind" "$source" "$destination"; then
+        manifest_failed=1
+        return 1
+    fi
+}
+
+app_files() {
+    (( ! manifest_failed )) || return 1
+    if (( $# != 2 )) || ! absolute_path "/${1-}" || ! absolute_path "/${2-}"; then
+        manifest_error 'Expected app_files ATUIN_SOURCE BAT_SOURCE with repository-relative paths.'
+        return 1
+    fi
+    if [[ $manifest_collection == plan ]] && ! plan_app_configs "$1" "$2"; then
+        manifest_failed=1
+        return 1
+    fi
+}
+
+require_source() {
+    (( ! manifest_failed )) || return 1
+    if (( $# != 1 )) || ! absolute_path "/${1-}"; then
+        manifest_error 'Expected require_source with one repository-relative file path.'
+        return 1
+    fi
+    if [[ $manifest_collection == plan ]] && ! inspect_source "$repo_dir/$1" file; then
+        manifest_error "$file_error"
+        return 1
+    fi
+}
+
+tree() {
+    (( ! manifest_failed )) || return 1
+    if (( $# != 2 )) || ! absolute_path "/${1-}" || ! absolute_path "/${2-}"; then
+        manifest_error 'Expected tree SOURCE_DIR DESTINATION_DIR with repository- and HOME-relative paths.'
+        return 1
+    fi
+    local source=$1 destination=$2 root="$repo_dir/$1" entries relative path
+    if ! inspect_source "$root" tree; then manifest_error "$file_error"; return 1; fi
+    if [[ $manifest_collection == plan ]] && ! validate_destination_path "$manifest_home/$destination"; then
+        manifest_failed=1
+        return 1
+    fi
+
+    # Check the full traversal, including entries excluded from deployment.
+    # Use newline sorting only after each NUL-delimited name has been validated.
+    if ! entries=$(
+        set -o pipefail
+        export LC_ALL=C
+        command find -P "$root" -print0 | while IFS= read -r -d '' path; do
+            [[ $path != "$root" ]] || continue
+            relative=${path#"$root/"}
+            if ! absolute_path "/$relative"; then
+                install_log ERROR "Unsupported path in deployment tree: $(printf '%q' "$path")"
+                exit 1
+            fi
+            if [[ -L $path || ( ! -d $path && ! -f $path ) ]]; then
+                install_log ERROR "Unexpected symbolic link or unsupported file type in deployment tree: $path"
+                exit 1
+            fi
+            [[ -f $path ]] || continue
+            case /$relative in
+                (*/.*|*/README|*/README.*|*/AGENTS.md|*/docs/*|*/tests/*|*/fixtures/*) continue ;;
+                (*~|*~.vim|*.bak|*.bak.vim|*.tmp|*.tmp.vim) continue ;;
+            esac
+            printf '%s\n' "$relative"
+        done | command sort
+    ); then
+        manifest_error "Could not scan deployment tree: $root"
+        return 1
+    fi
+    if [[ -z $entries ]]; then manifest_error "Empty deployment tree: $root"; return 1; fi
+    while IFS= read -r relative; do
+        manifest_entry file "$source/$relative" "$destination/$relative" || return 1
+    done <<< "$entries"
+}

@@ -43,10 +43,10 @@ jobs:
 
       - name: Check Bash syntax and lint installers and their libraries
         run: |
-          for script in install-*-config.sh lib/*.sh tests/*.sh; do
-            /bin/bash -n "$script"
+          for script in install-*-config.sh lib/*.sh manifests/*.sh tests/*.sh; do
+            /bin/bash -n "$script" || exit 1
           done
-          shellcheck -x install-*-config.sh tests/*.sh
+          shellcheck -x install-*-config.sh manifests/*.sh tests/*.sh
 
       - name: Check mandatory test tools
         run: |

@@ -14,7 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = (
     'awk', 'bash', 'cat', 'chgrp', 'chmod', 'cmp', 'cp', 'cut', 'date', 'dirname',
-    'env', 'getent', 'grep', 'head', 'id', 'infocmp', 'ln', 'mkdir', 'mkfifo',
+    'env', 'find', 'getent', 'grep', 'head', 'id', 'infocmp', 'ln', 'mkdir', 'mkfifo',
     'mktemp', 'mv', 'ps', 'readlink', 'rm', 'rmdir', 'sed', 'sh', 'sleep', 'sort',
     'stat', 'stty', 'tail', 'touch', 'tr', 'uname', 'wc', 'which', 'whoami',
 )
@@ -146,7 +146,7 @@ main "$@"
         self.checkout.mkdir()
         for path in ROOT.glob('install-*-config.sh'):
             shutil.copy2(path, self.checkout)
-        for name in ('lib', 'vim', 'zsh', 'common', 'ubuntu', 'cygwin', 'synology'):
+        for name in ('lib', 'manifests', 'vim', 'zsh', 'common', 'ubuntu', 'cygwin', 'synology'):
             shutil.copytree(ROOT / name, self.checkout / name)
         return self.checkout
 

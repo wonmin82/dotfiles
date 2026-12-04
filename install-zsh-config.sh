@@ -15,7 +15,7 @@ source "$repo_dir/lib/install-zsh-support.sh"
 main() {
     installer_init zsh 'Installing Zsh configuration' "$@"
     installer_setup && require_platform zsh || return 1
-    plan_zsh && installer_execute finish_zsh
+    collect_targets plan zsh && installer_execute finish_zsh
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi
