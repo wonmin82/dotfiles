@@ -131,25 +131,48 @@ rejects managed files with foreign ownership, special mode bits or group/other
 write access. Ubuntu system files use root ownership, the root group and mode
 `0644`. Symlinks are compared by their literal destination.
 
-Zsh and the macOS installer manage the Atuin TOML and bat options. Set an
-absolute `ATUIN_CONFIG_DIR` to select the directory containing `config.toml`.
-Atuin 18.24 and newer also supports `ATUIN_HOME`. The installer accepts that
-layout when no Atuin executable is present or when both layouts select the same
-path. With no overrides, it compares the legacy XDG location
-(`${XDG_CONFIG_HOME:-$HOME/.config}/atuin/config.toml`) and
-`~/.atuin/config.toml`. A fresh profile without Atuin uses the legacy path.
-An installed executable with an ambiguous layout calls for an explicit
-`ATUIN_CONFIG_DIR`. Default execution warns and skips unresolved Atuin settings.
-Force requires a resolved configuration. Path selection uses the same rules
-for dry-run and installation, with no application subprocesses.
-[Atuin configuration](https://docs.atuin.sh/latest/configuration/config/)
+The Zsh and macOS installers manage the Atuin TOML and bat options. Set
+`ATUIN_CONFIG_DIR` to an absolute directory to select its `config.toml` for any
+Atuin version. This also skips executable lookup and ignores `ATUIN_HOME`.
+Otherwise, the installer applies the following rules.
+
+| Atuin release family | Configuration path |
+| --- | --- |
+| Before 18.24 | `${XDG_CONFIG_HOME:-$HOME/.config}/atuin/config.toml` (legacy). `ATUIN_HOME` is ignored for selection. |
+| 18.24 and later | `$ATUIN_HOME/config.toml` if set, then `~/.atuin/config.toml` if it exists, then legacy if the legacy file or `~/.config/atuin/config.toml` exists. Otherwise, use `~/.atuin/config.toml`. |
+| Executable absent | `$ATUIN_HOME/config.toml` if set. Otherwise, use legacy when `~/.atuin/config.toml` is absent and use modern when only `~/.atuin/config.toml` is present. A modern file alongside either legacy file is ambiguous. These checks count dangling symlinks as present. |
+| Executable found, version unknown | Use the path if the pre-18.24 and 18.24+ rules agree. Otherwise, the path is ambiguous. |
+
+The 18.24+ rules include prereleases in the 18.24 family and future major
+versions. If `XDG_CONFIG_HOME` differs from the default and only the default
+legacy file exists, the 18.24+ rules still select the current XDG legacy path.
+The 18.24+ existence checks follow Atuin and treat dangling symlinks as missing.
+The installer rejects symlinks at the actual installation target. [Atuin configuration paths](https://github.com/atuinsh/atuin/blob/v18.24.0/crates/atuin-common/src/dirs.rs)
+
+The installer may run the PATH executable with `atuin --version` once while
+planning, including during dry-run. It accepts version output with optional
+prerelease and build suffixes and a parenthesized Git SHA or `NO_GIT`. A failed
+or unrecognized response uses the unknown-version rules. As root, the installer
+uses those rules for an installed executable without running it. This is the
+only application subprocess. Dry-run assumes a trusted `PATH` and normal Atuin
+behavior. It performs no installer writes, backups, locks, or login-shell changes
+and does not sandbox the executable's side effects.
+
+An invalid applicable environment override or unsafe installation target stops
+installation before any changes.
+If the rules leave the path ambiguous, set an absolute
+`ATUIN_CONFIG_DIR` to resolve it. Default execution warns and skips Atuin while
+continuing with other targets. Force stops on ambiguity. Dry-run applies the
+same checks in both modes. Existing settings are preserved by default, and
+force verifies backups before replacing differing files.
 
 bat uses `BAT_CONFIG_PATH`, then `BAT_CONFIG_DIR/config`, then
-`${XDG_CONFIG_HOME:-$HOME/.config}/bat/config`. When selected, each of the four
-Atuin and bat overrides must be non-empty and absolute. An invalid selected
-override stops installation before any changes. Unset overrides are skipped in
-priority order, and lower-priority overrides are ignored when a higher-priority
-one is selected. An unset or empty `XDG_CONFIG_HOME` still uses `$HOME/.config`.
+`${XDG_CONFIG_HOME:-$HOME/.config}/bat/config`. Applicable Atuin and bat overrides
+must be non-empty and absolute. An unset or empty `XDG_CONFIG_HOME` uses
+`$HOME/.config`. An unsafe XDG path is rejected unless both apps have explicit
+configuration paths. The installer checks bat for overlap with potential Atuin
+paths even when Atuin is skipped, including a valid `ATUIN_HOME` under legacy
+Atuin unless `ATUIN_CONFIG_DIR` is set.
 
 Choose paths with real parent directories. Existing app configuration files
 must be regular and single-link. External directories must be installer-owned
@@ -170,7 +193,7 @@ the database, credential paths and sync configuration selected at runtime.
 | `--macos` | Run the Zsh installer with automatic platform detection |
 | `--apply-atuin-config` | Use `--force` and specify `ATUIN_CONFIG_DIR` if needed |
 | Combined Ubuntu installation using `--system` | Run user and system installation separately |
-| Atuin version discovery and Zsh startup diagnosis | Specify ambiguous Atuin paths explicitly and check Zsh from an active session |
+| Zsh startup diagnosis | Check Zsh from an active session |
 
 The removed CLI options return exit code 2. See the Zsh guide for the manual
 startup checks. [Zsh startup checks](zsh/README.md#startup-directory-check)

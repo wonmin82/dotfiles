@@ -208,9 +208,11 @@ navigation available. [zoxide documentation](https://github.com/ajeetdsouza/zoxi
 ### Atuin and bat settings
 
 Installers preserve existing configurations by default and back up differing
-configurations when applying `--force`. See the root installation guide for path
-precedence, absolute environment overrides, and restoration using the backup
-manifest. Set `ATUIN_CONFIG_DIR` when a fresh or moved Atuin layout is ambiguous. [Root installation guide](../README.md)
+configurations when applying `--force`. The installer selects the Atuin
+configuration path using the installed release family. If the path cannot be
+determined, set `ATUIN_CONFIG_DIR` to an absolute directory. The root installation
+guide covers path precedence, environment overrides, and restoration using the
+backup manifest. [Root installation guide](../README.md)
 
 ```sh
 ./install-zsh-config.sh --force --dry-run
