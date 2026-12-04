@@ -34,11 +34,6 @@ file_log() {
 
 install_summary() {
     local status=$1
-    if [[ -n $report_fd ]]; then
-        printf '%d %d %d %d %d %d\n' \
-            "$new_files" "$updated_files" "$skipped_files" "$backups" "$warnings" "$errors" >&"$report_fd"
-        return
-    fi
     if (( status != 0 && errors == 0 )); then
         install_log ERROR "Installation stopped with exit code $status."
     fi

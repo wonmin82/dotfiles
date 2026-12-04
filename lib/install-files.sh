@@ -20,7 +20,7 @@ absolute_path() {
 # Walk from the root before inspecting a descendant. Keep the deepest existing
 # parent for preflight writability checks and require trusted system ancestors.
 inspect_parents() {
-    local path=$1 scope=$2 rest component parent=''
+    local path=$1 rest component parent=''
     rest=${path#/}
     existing_parent=/
     while [[ $rest == */* ]]; do
@@ -36,7 +36,7 @@ inspect_parents() {
             file_error="Cannot traverse directory: $parent"
             return 1
         fi
-        if [[ $scope == system ]] &&
+        if (( system_scope )) &&
             { ! read_metadata "$parent" || [[ $meta_uid != 0 ]] || (( (8#$meta_mode & 022) != 0 )); }; then
             file_error="System directory must be root-owned and protected from other writers: $parent"
             return 1
@@ -46,8 +46,8 @@ inspect_parents() {
 }
 
 inspect_target() {
-    local kind=$1 target=$2 scope=$3
-    inspect_parents "$target" "$scope" || return 1
+    local kind=$1 target=$2
+    inspect_parents "$target" || return 1
     target_state=missing
     target_stamp=''
     if [[ -L $target ]]; then
@@ -71,6 +71,13 @@ inspect_target() {
             file_error="Application configuration must be a single-link regular file: $target"
             return 1
         fi
+        if [[ $kind != initial && ! ( $kind == loader && $target_state == link ) ]]; then
+            if [[ $meta_uid != "$EUID" ]] ||
+                { [[ $target_state == file ]] && (( (8#$meta_mode & 07022) != 0 )); }; then
+                file_error="Unsafe owner or permissions on managed target: $target"
+                return 1
+            fi
+        fi
         target_stamp="$target_state $metadata"
     fi
 }
@@ -91,33 +98,41 @@ paths_overlap() (
     for ancestor in "$path" "$other"; do
         local peer=$other
         [[ $ancestor != "$other" ]] || peer=$path
-        while [[ -n $ancestor ]]; do
+        while [[ $ancestor == /* && $ancestor != / ]]; do
             if [[ $ancestor -ef $peer ]]; then return 0; fi
             ancestor=${ancestor%/*}
         done
     done
+    # Paths with the same remaining components can share a physical parent.
+    while [[ $path == /* && $other == /* && ${path##*/} == "${other##*/}" ]]; do
+        path=${path%/*} other=${other%/*}
+        if [[ -n $path && -n $other && $path -ef $other ]]; then return 0; fi
+    done
     return 1
 )
 
-reject_reserved_destination() {
-    if paths_overlap "$reserved_candidate" "$1"; then
-        install_log ERROR "Application configuration overlaps a protected path: $reserved_candidate ($1)"
+internal_path() (
+    local path="$1/"
+    shopt -s nocasematch
+    [[ $path == */.dotfiles-backup/* || $path == */.dotfiles-install-*/* ||
+        $path == */.dotfiles-stage.*/* || $path == */.dotfiles-mac-backup.*/* ||
+        $path == */.dotfiles-zsh-backup.*/* || $path == */.dotvim-backup.*/* ||
+        $path == */.dotfiles-mac-install-lock/* || $path == */.dotfiles-zsh-install-lock/* ||
+        $path == */.dotvim-install-lock/* ]]
+)
+
+validate_destination_path() {
+    local target=$1
+    if ! absolute_path "$target" || internal_path "$target" ||
+        paths_overlap "$target" "$repo_dir" || paths_overlap "$target" "$system_backup_root"; then
+        install_log ERROR "Unsafe installation target: $target"
         return 1
     fi
 }
 
 plan_entry() {
-    local section=$1 kind=$2 source=$3 target=$4 scope=$5 mode=${6:-644} index
-    if [[ -n ${reserved_candidate-} ]]; then
-        reject_reserved_destination "$target"
-        return
-    fi
-    if ! absolute_path "$target" || [[ $target == "$repo_dir" || $target == "$repo_dir/"* ||
-            $target == "$user_backup_root" || $target == "$user_backup_root/"* ||
-            $target == "$system_backup_root" || $target == "$system_backup_root/"* ]]; then
-        install_log ERROR "Unsafe installation target: $target"
-        return 1
-    fi
+    local section=$1 kind=$2 source=$3 target=$4 index
+    validate_destination_path "$target" || return 1
     for ((index = 0; index < plan_size; index++)); do
         if [[ $kind == app || ${kinds[index]} == app ]] && paths_overlap "$target" "${targets[index]}" ||
             [[ $target == "${targets[index]}" || $target == "${targets[index]}/"* ||
@@ -127,47 +142,56 @@ plan_entry() {
         fi
     done
     sections[plan_size]=$section kinds[plan_size]=$kind sources[plan_size]=$source
-    targets[plan_size]=$target scopes[plan_size]=$scope modes[plan_size]=$mode
+    targets[plan_size]=$target
     plan_size=$((plan_size + 1))
 }
 
-plan_file() { plan_entry "$1" file "$repo_dir/$2" "$3" user; }
-plan_user_file() { plan_file "$1" "$2" "$HOME/$3"; }
-plan_initial_file() { plan_entry "$1" initial "$repo_dir/$2" "$HOME/$3" user; }
-plan_symlink() { plan_entry "$1" link "$2" "$HOME/$3" user; }
-plan_system_file() { plan_entry "$1" file "$repo_dir/$2" "$3" system; }
+# All scopes use the same declarations. Catalog collection records only
+# destinations, including those shared by several installers.
+declare_target() {
+    local collection=$1 section=$2 kind=$3 source=$4 target=$5
+    if [[ $collection == catalog ]]; then
+        declared_targets+=("$target")
+    elif [[ $kind == link ]]; then
+        plan_entry "$section" "$kind" "$source" "$target"
+    else
+        plan_entry "$section" "$kind" "$repo_dir/$source" "$target"
+    fi
+}
+
+declare_user_file() { declare_target "$1" "$2" file "$3" "$HOME/$4"; }
 
 matches_file() {
-    local kind=$1 source=$2 target=$3 mode=$4 result
-    [[ $target_state != missing && $meta_uid == "$install_uid" && $meta_gid == "$install_gid" ]] || return 1
+    local kind=$1 source=$2 target=$3 result
+    [[ $target_state != missing ]] || return 1
+    if (( system_scope )) && [[ $meta_gid != "$install_gid" || $meta_mode != 644 ]]; then return 1; fi
     if [[ $kind == link ]]; then
         [[ $target_state == link ]] || return 1
         read_link_target "$target" || return 2
         [[ $link_target == "$source" ]]
         return
     fi
-    [[ $target_state == file && $meta_mode == "$mode" ]] || return 1
+    [[ $target_state == file ]] || return 1
     if cmp -s -- "$source" "$target"; then return 0; else result=$?; fi
     return "$result"
 }
 
 inspect_entry() {
-    local index=$1 kind source target scope mode decision=NEW detail='missing'
+    local index=$1 kind source target decision=NEW detail='missing'
     kind=${kinds[index]} source=${sources[index]} target=${targets[index]}
-    scope=${scopes[index]} mode=${modes[index]}
     if [[ $kind != link ]]; then
         if [[ ! -f $source || -L $source || ! -r $source ]]; then
             file_error="Missing or unreadable source: $source"
             return 1
         fi
     fi
-    inspect_target "$kind" "$target" "$scope" || return 1
+    inspect_target "$kind" "$target" || return 1
     if [[ $target_state != missing ]]; then
         if [[ $kind == initial ]]; then
             decision=SKIP detail='user-managed'
         elif [[ $kind == loader && $target_state == link ]]; then
             decision=SKIP detail='existing startup symlink preserved'
-        elif matches_file "$kind" "$source" "$target" "$mode"; then
+        elif matches_file "$kind" "$source" "$target"; then
             decision=SKIP detail='already matches'
         elif [[ $? != 1 ]]; then
             file_error="Cannot compare managed file: $target"
@@ -179,8 +203,8 @@ inspect_entry() {
         fi
     fi
     if [[ $decision != SKIP ]]; then
-        if [[ $scope == user && $target != "$HOME/"* ]] &&
-            { ! read_metadata "$existing_parent" || [[ $meta_uid != "$install_uid" ]] ||
+        if (( ! system_scope )) && [[ $target != "$HOME/"* ]] &&
+            { ! read_metadata "$existing_parent" || [[ $meta_uid != "$EUID" ]] ||
                 (( (8#$meta_mode & 022) != 0 )); }; then
             file_error="External target requires an installer-owned directory protected from other writers: $target"
             return 1
@@ -201,38 +225,29 @@ refresh_plan() {
             return 1
         fi
     done
-    validate_backup_roots
-}
-
-validate_backup_roots() {
-    local index scope root checked_user=0 checked_system=0
     for ((index = 0; index < plan_size; index++)); do
-        [[ ${actions[index]} == OVERWRITE ]] || continue
-        scope=${scopes[index]}
-        if [[ $scope == system ]]; then
-            (( checked_system == 0 )) || continue
-            checked_system=1 root=$system_backup_root
-        else
-            (( checked_user == 0 )) || continue
-            checked_user=1 root=$user_backup_root
-        fi
-        if ! inspect_parents "$root" "$scope"; then
-            install_log ERROR "$file_error"
-            return 1
-        fi
-        if [[ -L $root || ( -e $root && ! -d $root ) ]] ||
-            { [[ -d $root ]] && { ! read_metadata "$root" ||
-                [[ $meta_uid != "$install_uid" || $meta_mode != 700 || ! -w $root || ! -x $root ]]; }; } ||
-            { [[ ! -d $root ]] && [[ ! -w $existing_parent ]]; }; then
-            install_log ERROR "Backup directory must be writable, installer-owned, and mode 0700: $root"
-            return 1
+        if [[ ${actions[index]} == OVERWRITE ]]; then
+            validate_backup_root || { install_log ERROR "$file_error"; return 1; }
+            break
         fi
     done
 }
 
+validate_backup_root() {
+    local root=$backup_root
+    inspect_parents "$root" || return 1
+    file_error="Backup directory must be writable, installer-owned, and mode 0700: $root"
+    if [[ -e $root || -L $root ]]; then
+        [[ -d $root && ! -L $root && -w $root && -x $root ]] && read_metadata "$root" &&
+            [[ $meta_uid == "$EUID" && $meta_mode == 700 ]]
+    else
+        [[ -w $existing_parent ]]
+    fi
+}
+
 verify_original() {
     local index=$1 target=${targets[$1]}
-    inspect_target "${kinds[index]}" "$target" "${scopes[index]}" || return 1
+    inspect_target "${kinds[index]}" "$target" || return 1
     if [[ $target_stamp != "${stamps[index]}" ]]; then
         file_error="Target changed after planning: $target"
         return 1
@@ -258,44 +273,33 @@ verify_backup() {
 }
 
 open_backup() {
-    local root=$1 scope=$2
-    inspect_parents "$root" "$scope" || return 1
+    local root=$backup_root
+    validate_backup_root || return 1
     file_error="Cannot create a private backup directory under $root"
     if [[ ! -d $root ]]; then
         (umask 077; mkdir -p -- "$root") || return 1
     fi
     [[ ! -L $root ]] && read_metadata "$root" &&
-        [[ $meta_mode == 700 && $meta_uid == "$install_uid" ]] || return 1
+        [[ $meta_mode == 700 && $meta_uid == "$EUID" ]] || return 1
     backup_run=$(mktemp -d "$root/run.XXXXXXXX") || return 1
     (umask 077; printf 'type\toriginal (shell quoted)\tbackup (shell quoted)\n' > "$backup_run/manifest.txt") || return 1
     install_log INFO "Backup directory: $backup_run (see manifest.txt for recovery paths)"
 }
 
 backup_entry() {
-    local index=$1 target=${targets[$1]} scope=${scopes[$1]} relative
-    local run copy original_type
+    local index=$1 target=${targets[$1]} relative copy original_type
     [[ ${actions[index]} == OVERWRITE ]] || return 0
     verify_original "$index" || return 1
     original_type=$target_state
-    if [[ $scope == system ]]; then
-        if [[ -z $system_backup_run ]]; then
-            open_backup "$system_backup_root" system || return 1
-            system_backup_run=$backup_run
-        fi
-        relative="system${target}" run=$system_backup_run
+    if [[ -z $backup_run ]]; then open_backup || return 1; fi
+    if (( system_scope )); then
+        relative="system${target}"
+    elif [[ $target == "$HOME/"* ]]; then
+        relative="home/${target#"$HOME"/}"
     else
-        if [[ -z $user_backup_run ]]; then
-            open_backup "$user_backup_root" user || return 1
-            user_backup_run=$backup_run
-        fi
-        run=$user_backup_run
-        if [[ $target == "$HOME/"* ]]; then
-            relative="home/${target#"$HOME"/}"
-        else
-            relative="external/$index/${target##*/}"
-        fi
+        relative="external/$index/${target##*/}"
     fi
-    copy="$run/$relative"
+    copy="$backup_run/$relative"
     file_error="Cannot back up $target to $copy"
     backup_files[index]=$copy
     if ! (umask 077; mkdir -p -- "${copy%/*}" && cp -pP -- "$target" "$copy") ||
@@ -305,8 +309,8 @@ backup_entry() {
         fi
         return 1
     fi
-    file_error="Cannot record backup in $run/manifest.txt"
-    printf '%s\t%q\t%q\n' "$original_type" "$target" "$copy" >> "$run/manifest.txt" || return 1
+    file_error="Cannot record backup in $backup_run/manifest.txt"
+    printf '%s\t%q\t%q\n' "$original_type" "$target" "$copy" >> "$backup_run/manifest.txt" || return 1
     backups=$((backups + 1))
     file_log BACKUP "$target" "$copy"
 }
@@ -319,13 +323,17 @@ clear_stage() {
 
 publish_entry() {
     local index=$1 target=${targets[$1]} source=${sources[$1]} kind=${kinds[$1]}
-    local scope=${scopes[$1]} action=${actions[$1]} dir mode=${modes[$1]}
+    local action=${actions[$1]} dir mode=644 group=$install_gid
     dir=${target%/*}
     [[ -n $dir ]] || dir=/
     verify_original "$index" || return 1
+    if (( ! system_scope )) && [[ $action == OVERWRITE ]]; then
+        group=$meta_gid
+        if [[ $target_state == file && $kind != link ]]; then mode=$meta_mode; fi
+    fi
     file_error="Cannot stage $target"
     (umask 022; mkdir -p -- "$dir") || return 1
-    inspect_parents "$target" "$scope" || return 1
+    inspect_parents "$target" || return 1
     stage_dir=$(mktemp -d "$dir/.dotfiles-stage.XXXXXXXX") || return 1
     stage_file="$stage_dir/${target##*/}"
     if [[ $kind == link ]]; then
@@ -334,7 +342,7 @@ publish_entry() {
         cp -- "$source" "$stage_file" && chmod "$mode" "$stage_file" || return 1
     fi
     read_metadata "$stage_file" || return 1
-    if [[ $meta_gid != "$install_gid" ]]; then chgrp -h "$install_gid" "$stage_file" || return 1; fi
+    if [[ $meta_gid != "$group" ]]; then chgrp -h "$group" "$stage_file" || return 1; fi
 
     verify_original "$index" || return 1
     if [[ $action == NEW ]]; then
@@ -360,5 +368,7 @@ publish_entry() {
     file_error="Cannot remove temporary files for $target"
     clear_stage || return 1
     file_error="Installed file did not pass verification: $target"
-    inspect_target "$kind" "$target" "$scope" && matches_file "$kind" "$source" "$target" "$mode"
+    inspect_target "$kind" "$target" && [[ $meta_gid == "$group" ]] &&
+        { [[ $kind == link ]] || [[ $meta_mode == "$mode" ]]; } &&
+        matches_file "$kind" "$source" "$target"
 }
