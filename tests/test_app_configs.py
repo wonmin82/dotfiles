@@ -173,8 +173,8 @@ exit {code}
 
     def test_version_formats_select_release_families(self):
         cases = {
-            self.legacy: ('17.99.0', '18.23.0', '18.23.1-beta.1', '018.008.009'),
-            self.modern: (
+            'legacy': ('17.99.0', '18.23.0', '18.23.1-beta.1', '018.008.009'),
+            'modern': (
                 '18.24.0-alpha.1', '18.24.0', '18.25.0-beta.1', '18.25.0-rc.1',
                 '18.25.0+build.123', '18.25.0-beta.1+build.123', '18.25.0 (a1b2c3d)',
                 '18.25.0 (NO_GIT)', '18.25.0-beta.1 (A1B2C3D)',
@@ -182,7 +182,7 @@ exit {code}
                 '18.25.0 (' + 'abcdef0123456789' * 4 + ')',
                 '19.0.0', '20.0.0-alpha.1', '000000018.000000024.000000000',
             ),
-            None: (
+            'unknown': (
                 '', '18.24', '18.24.x', '18.24.0-rc..1', '18.24.0+build.',
                 '18.24.0 extra', '18.24.0 (not-a-sha)', '18.24.0\nother text',
                 '18.24.0\natuin 18.24.0', '18.24.0\n ', r'18.\000024.0',
@@ -190,12 +190,22 @@ exit {code}
                 '18.24.18446744073709551616',
             ),
         }
+        classify = '''
+set -euo pipefail
+source "$1"
+atuin_config_layout "$2"
+'''
         before = snapshot_tree(self.home)
-        for path, versions in cases.items():
+        for layout, versions in cases.items():
             for version in versions:
                 with self.subTest(version=version):
                     self.mock_atuin_version(f'atuin {version}')
-                    self.assert_atuin_plan(self.run_installer('zsh', '-n', '-v'), path)
+                    result = self.run_command([
+                        '/bin/bash', '-c', classify, 'classify-atuin-version',
+                        str(self.checkout / 'lib/install-app-config.sh'), str(self.bin / 'atuin'),
+                    ])
+                    self.assertEqual(result.stdout, f'{layout}\n')
+                    self.assertEqual(result.stderr, '')
                     self.assert_version_calls(1)
         self.assertEqual(before, snapshot_tree(self.home))
 
