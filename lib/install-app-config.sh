@@ -1,11 +1,17 @@
 collect_declared_targets() {
-    local scope root_home=''
-    if [[ $platform == ubuntu ]]; then root_home=$(root_account_home) || return 1; fi
+    local scope variant root_home=''
+    if [[ $platform == ubuntu ]] && ! root_home=$(root_account_home); then
+        install_log ERROR 'Cannot resolve the root account home for the Ubuntu system destinations.'
+        return 1
+    fi
     declared_targets=()
-    for scope in ubuntu cygwin synology macos zsh; do
-        collect_targets catalog "$scope" || return 1
+    for scope in ubuntu cygwin synology macos; do
+        collect_targets catalog "$scope" "$scope" || return 1
     done
-    collect_targets catalog ubuntu-system "$root_home"
+    for variant in "${zsh_platforms[@]}"; do
+        collect_targets catalog zsh "$variant" || return 1
+    done
+    collect_targets catalog ubuntu-system ubuntu "$root_home"
 }
 
 validate_app_file() {
@@ -83,7 +89,12 @@ plan_app_configs() {
         bat="$xdg/bat/config"
     fi
 
-    collect_declared_targets && validate_app_file "$bat" || return 1
+    if ! collect_declared_targets; then
+        declared_targets=()
+        install_log ERROR "Cannot complete destination conflict checks for the $manifest_scope installation because its catalog could not be built."
+        return 1
+    fi
+    validate_app_file "$bat" || return 1
     if [[ ! ${ATUIN_CONFIG_DIR+x} && ${ATUIN_HOME+x} ]]; then
         if ! absolute_path "${ATUIN_HOME%/}"; then
             install_log ERROR 'ATUIN_HOME must be a non-empty absolute directory.'

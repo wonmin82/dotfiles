@@ -9,8 +9,11 @@ The [Zsh manifest](../manifests/zsh.sh) serves both the standalone and macOS
 installers. Add managed files and keyboard aliases explicitly to keep each
 platform's scope visible. The manifest selects the macOS startup-loader policy,
 keeps the Synology login profile conditional, and installs `~/.zshenv` last.
-The installer resolves Atuin and bat paths and checks them against the catalog
-of declared destinations.
+The installer checks Atuin and bat against the catalog of all supported Zsh
+variants and other installers, including Vim. Zsh can proceed when a required
+Vim file is missing and its destination is still reserved. An unreadable or
+unsafe Vim tree stops Zsh preflight because the other destinations cannot be
+enumerated safely.
 
 The standalone installer changes the login shell only with `--change-shell`.
 The macOS installer includes Zsh in its combined plan without changing the

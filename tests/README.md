@@ -38,7 +38,10 @@ image and the local Docker socket. It starts a disposable container with
 networking disabled and a read-only checkout mount. The Ubuntu CI job prepares
 the image. Cygwin and Synology require their native environments for native
 coverage. Their installer contracts are also tested with simulated platform
-identification.
+identification, using the host's tools. The tree tests exercise NUL-delimited
+`find` output, byte ordering with `LC_ALL=C`, paths with spaces and non-ASCII
+characters, symlinks, unsupported file types, and failures from both `find`
+and `sort`. On Cygwin, keep its tools ahead of Windows tools on `PATH`.
 
 Platform simulations inject controlled facts into the test process and use the
 production classifier. Native runs read the host facts. CI requires a passing

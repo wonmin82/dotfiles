@@ -26,36 +26,139 @@ class ManifestDeclarations(IsolatedTest):
         self.assertIn('overlaps a declared destination', result.stderr)
         self.assertEqual(before, snapshot_tree(self.root))
 
-    def test_catalog_expands_runtime_and_reserves_platform_alternatives_without_probes(self):
-        checkout = self.copy_checkout()
-        added = checkout / 'vim/runtime/after/plugin/example.vim'
-        added.parent.mkdir(parents=True)
-        added.write_text('" New runtime file\n')
+    def catalog(self, platform='synology'):
         before = snapshot_tree(self.root)
         result = self.run_command(['/bin/bash', '-c', """
 set -euo pipefail
 source "$1"
 installer_init zsh 'Catalog fixture' --change-shell
 installer_setup
-platform=synology
+platform=$2
+manifest_collection=plan manifest_scope=zsh manifest_platform=$platform
+root_account_home() { printf '%s\\n' "$HOME/root fixture"; }
 plan_app_configs() { echo 'unexpected app planning' >&2; return 77; }
 plan_shell_change() { echo 'unexpected shell planning' >&2; return 78; }
 collect_declared_targets
 (( plan_size == 0 ))
+[[ $platform == "$2" && $manifest_collection == plan && $manifest_scope == zsh && $manifest_platform == "$2" ]]
+[[ $- == *e* ]]
 printf '%s\\n' "${declared_targets[@]}"
-""", 'catalog', str(checkout / 'install-zsh-config.sh')])
+""", 'catalog', str(self.checkout / 'install-zsh-config.sh'), platform])
+        self.assertEqual(before, snapshot_tree(self.root))
+        return result.stdout.splitlines()
+
+    def test_catalog_expands_runtime_and_reserves_platform_alternatives_without_probes(self):
+        checkout = self.copy_checkout()
+        added = checkout / 'vim/runtime/after/plugin/example.vim'
+        added.parent.mkdir(parents=True)
+        added.write_text('" New runtime file\n')
         expected = (
             '.profile', '.zshenv', '.zsh/.zprofile', '.zsh/.zkbd/xterm-256color-unknown-linux-gnu',
             '.vimrc.local', '.vim/coc-settings.json', '.vim/dotvim/after/plugin/example.vim',
         )
-        paths = set(result.stdout.splitlines())
+        paths = set(self.catalog())
         self.assertTrue({str(self.home / relative) for relative in expected} <= paths)
         self.assertIn('/etc/apt/apt.conf.d/99retries', paths)
-        self.assertEqual(before, snapshot_tree(self.root))
+        ubuntu_paths = set(self.catalog('ubuntu'))
+        self.assertEqual(ubuntu_paths - paths, {
+            str(self.home / 'root fixture/.config/pip/pip.conf'),
+            str(self.home / 'root fixture/.config/fontconfig/fonts.conf'),
+        })
 
         self.simulate_platform('Linux')
         self.env['ATUIN_CONFIG_DIR'] = str(self.home / '.vim/dotvim/after/plugin/example.vim')
         self.assertIn('overlaps a declared destination', self.run_installer('zsh', '-n', code=1).stderr)
+
+    def test_catalog_covers_each_zsh_platform_and_standalone_macos_scope(self):
+        platforms = ('macos', 'ubuntu', 'linux', 'synology', 'cygwin')
+        for platform in platforms:
+            self.append('zsh', f'''
+if [[ $manifest_scope == zsh && $manifest_platform == {platform} ]]; then
+    file zsh/cli-tools.zsh .zsh/{platform}/config.toml
+    file zsh/cli-tools.zsh .zsh/shared
+fi
+''')
+        paths = self.catalog('macos')
+        for platform in platforms:
+            self.assertIn(str(self.home / f'.zsh/{platform}/config.toml'), paths)
+        self.assertEqual(paths.count(str(self.home / '.zsh/shared')), 1)
+
+        self.simulate_platform('Darwin')
+        self.run_installer('zsh')
+        self.assert_file_matches(self.home / '.zsh/macos/config.toml', 'zsh/cli-tools.zsh')
+        self.assert_file_matches(self.home / '.zsh/shared', 'zsh/cli-tools.zsh')
+        before = snapshot_tree(self.root)
+        for platform in platforms[1:]:
+            directory = self.home / '.zsh' / platform
+            self.assertFalse(directory.exists())
+            for variable, value in (('ATUIN_CONFIG_DIR', directory), ('BAT_CONFIG_PATH', directory / 'config.toml')):
+                with self.subTest(platform=platform, variable=variable):
+                    self.env[variable] = str(value)
+                    result = self.run_installer('zsh', '--force', '--dry-run', code=1)
+                    self.assertIn('overlaps a declared destination', result.stderr)
+                    del self.env[variable]
+        self.assertEqual(before, snapshot_tree(self.root))
+
+    def test_zsh_reserves_missing_vim_and_other_static_sources(self):
+        checkout = self.copy_checkout()
+        for source in ('vim/runtime/config/paths.vim', 'ubuntu/.bash_aliases'):
+            (checkout / source).unlink()
+        self.simulate_platform('Linux')
+        self.run_installer('zsh')
+        self.assertTrue((self.home / '.zshenv').is_file())
+        self.assertFalse((self.home / '.vimrc').exists())
+        before = snapshot_tree(self.root)
+        for relative in ('.vim/dotvim/config/paths.vim', '.bash_aliases'):
+            self.env['BAT_CONFIG_PATH'] = str(self.home / relative)
+            result = self.run_installer('zsh', '--force', code=1)
+            self.assertIn('overlaps a declared destination', result.stderr)
+        self.assertEqual(before, snapshot_tree(self.root))
+
+    def test_required_vim_sources_fail_before_install_even_with_existing_runtime(self):
+        source = self.copy_checkout() / 'vim/runtime'
+        self.run_installer('vim')
+        for relative in ('config/paths.vim', 'config/options.vim', 'config/clang-format/legacy.vim',
+                         'autoload/dotvim/format.vim', 'autoload/dotvim/session.vim',
+                         'autoload/xolox/session.vim', 'coc.vim'):
+            with self.subTest(relative=relative):
+                original = source / relative
+                original.rename(self.fixtures / 'held')
+                self.assertTrue((self.home / '.vim/dotvim' / relative).is_file())
+                before = snapshot_tree(self.root)
+                errors = [self.run_installer('vim', '--force', *flags, code=1).stderr
+                          for flags in ((), ('--dry-run',))]
+                self.assertEqual(errors[0], errors[1])
+                self.assertIn(str(original), errors[0])
+                self.assertEqual(before, snapshot_tree(self.root))
+                self.assertFalse(self.lock().exists())
+                self.assertEqual(self.backup_runs(), [])
+                (self.fixtures / 'held').rename(original)
+
+    def test_editor_and_patch_artifacts_are_absent_from_plan_and_catalog(self):
+        checkout = self.copy_checkout()
+        tree = checkout / 'vim/runtime'
+        ignored = ('config/options.vim.orig', 'config/options.vim.rej', 'config/#options.vim#',
+                   'config/options.vim~', 'config/options.vim.bak', 'config/options.vim.tmp',
+                   'config/options.tmp.vim', 'config/.options.vim.swp', 'config/.options.vim.swo',
+                   'docs/example.txt', 'tests/example.vim', 'fixtures/example.vim', '.DS_Store')
+        flags = ('--dry-run', '--verbose')
+        original = self.run_installer('vim', *flags).stdout
+        original_catalog = self.catalog()
+        for relative in ignored:
+            path = tree / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        self.assertEqual(original, self.run_installer('vim', *flags).stdout)
+        self.assertEqual(original_catalog, self.catalog())
+        nested = tree / 'after/plugin/추가 file.data'
+        nested.parent.mkdir(parents=True)
+        nested.write_text('deployable resource')
+        installed = self.home / '.vim/dotvim' / nested.relative_to(tree)
+        self.assertIn(str(installed), self.catalog())
+        self.run_installer('vim')
+        self.assertEqual(installed.read_bytes(), nested.read_bytes())
+        for relative in ignored:
+            self.assertFalse((self.home / '.vim/dotvim' / relative).exists())
 
     def test_invalid_declarations_fail_before_writes_even_with_following_entries(self):
         checkout = self.copy_checkout()
@@ -71,6 +174,7 @@ printf '%s\\n' "${declared_targets[@]}"
             ('link self self', 'Link target must be outside'),
             ('system_file vim/.vimrc /etc/example', 'requires the Ubuntu system manifest'),
             ('tree vim/runtime', 'Expected tree'),
+            ('require_source vim/.vimrc /etc/example', 'Expected require_source'),
             ('file vim/missing missing', 'Missing or unreadable source'),
             ('file ../private escaped', 'Invalid repository-relative source'),
             ('file outside/private escaped', 'Missing or unsafe source directory'),
@@ -115,6 +219,8 @@ printf '%s\\n' "${declared_targets[@]}"
         (source / 'docs').mkdir()
         for relative, create, message in (
             ('docs/.unexpected', lambda path: path.symlink_to(self.fixtures), 'Unexpected symbolic link'),
+            ('options.vim.orig', lambda path: path.symlink_to(self.fixtures), 'Unexpected symbolic link'),
+            ('docs/ignored.vim.rej', os.mkfifo, 'unsupported file type'),
             ('outside.vim', lambda path: path.symlink_to(self.fixtures / 'external'), 'Unexpected symbolic link'),
             ('special.vim', os.mkfifo, 'unsupported file type'),
             ('line\nbreak.vim', lambda path: path.touch(), 'Unsupported path'),
@@ -127,13 +233,41 @@ printf '%s\\n' "${declared_targets[@]}"
                 self.assertEqual(before, snapshot_tree(self.home))
                 path.unlink()
 
-    def test_failed_traversal_does_not_publish_a_partial_tree(self):
-        self.mock_command('find', '/usr/bin/find "$@"\nexit 23')
+    def assert_catalog_failure(self, reason):
+        self.simulate_platform('Linux')
         before = snapshot_tree(self.root)
-        result = self.run_installer('vim', '--force', code=1)
-        self.assertIn('Could not scan deployment tree', result.stderr)
+        errors = [self.run_installer('zsh', '--force', *flags, code=1).stderr
+                  for flags in ((), ('--dry-run',))]
+        self.assertEqual(errors[0], errors[1])
+        self.assertIn('manifests/vim.sh', errors[0])
+        self.assertIn(reason, errors[0])
+        self.assertIn('Cannot complete destination conflict checks for the zsh installation', errors[0])
         self.assertEqual(before, snapshot_tree(self.root))
+        self.assertEqual(self.backup_runs(), [])
         self.assertFalse(self.lock().exists())
+
+    def test_failed_traversal_does_not_use_a_partial_tree_or_catalog(self):
+        self.mock_command('mkdir', 'touch "$HOME/attempted-write"; exit 77')
+        for tool in ('find', 'sort'):
+            with self.subTest(tool=tool):
+                original = (self.bin / tool).resolve()
+                self.mock_command(tool, f'{original} "$@"\nexit 23')
+                before = snapshot_tree(self.root)
+                result = self.run_installer('vim', '--force', code=1)
+                self.assertIn('Could not scan deployment tree', result.stderr)
+                self.assertEqual(before, snapshot_tree(self.root))
+                self.assert_catalog_failure('Could not scan deployment tree')
+                (self.bin / tool).unlink()
+                (self.bin / tool).symlink_to(original)
+
+    def test_catalog_aborts_if_vim_tree_cannot_be_safely_enumerated(self):
+        tree = self.copy_checkout() / 'vim/runtime'
+        link = tree / 'backup.vim.orig'
+        link.symlink_to(self.fixtures, target_is_directory=True)
+        self.assert_catalog_failure(f'Unexpected symbolic link or unsupported file type in deployment tree: {link}')
+        link.unlink()
+        tree.rename(self.fixtures / 'runtime')
+        self.assert_catalog_failure(f'Missing or unreadable source: {tree}')
 
     def test_duplicate_and_ancestor_conflicts_with_expanded_targets(self):
         checkout = self.copy_checkout()

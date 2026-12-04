@@ -15,6 +15,13 @@ need. Keep fixtures, documentation and temporary files outside the deployment
 tree. For direct use from the checkout, run `vim -u /path/to/dotfiles/vim/.vimrc`
 to load the adjacent runtime.
 
+Vim preflight requires the modules loaded by `.vimrc` and the bundled
+formatter, session and completion support listed in the manifest. Keep the
+startup requirements in sync when changing the loader. Missing required
+sources stop the Vim plan even if an older copy exists in the destination.
+Their declared paths remain reserved in the catalog. The deployment tree
+discovers additional resources, including version-specific formatter profiles.
+
 The default preserves existing files and installs missing ones. Use
 `--dry-run --verbose` to inspect the selected files, and add `--force` to
 preview an upgrade. Force backs up and replaces differing managed files.

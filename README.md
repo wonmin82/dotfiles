@@ -62,10 +62,12 @@ keyboard maps and aliases. [Zsh startup and keyboard policy](zsh/README.md)
 The Bash files under `manifests/` define which files each installer manages.
 The engine loads them to build the selected installation plan and to collect
 static destinations across installers for application-path conflict checks.
-The catalog includes alternative platform destinations without resolving app
-paths or querying the login shell. The selected plan resolves Atuin and bat
-with the existing application helper and checks them against that catalog and
-one another.
+The plan evaluates the selected platform and checks its installation sources.
+The catalog evaluates macOS, Ubuntu, Linux, Synology DSM and Cygwin variants
+of standalone Zsh as well as the other installer scopes. It derives and
+validates destinations, reserves declared static paths even if their sources
+are missing, and requires every deployment tree to be enumerated safely.
+Atuin and bat resolution and login-shell checks run only for the selected plan.
 
 | Manifest | Scope |
 | --- | --- |
@@ -80,6 +82,9 @@ one another.
 Place a new setting in the repository, then add a declaration to the manifest
 for its scope. Quote paths with spaces. File sources are relative to the
 checkout and user destinations are relative to the home selected by the engine.
+Use `manifest_platform` for platform-specific declarations, for example
+`if [[ $manifest_platform == synology ]]; then ...; fi`. The catalog supplies
+the platform being evaluated independently of the host platform.
 
 | Declaration | Use |
 | --- | --- |
@@ -91,13 +96,16 @@ checkout and user destinations are relative to the home selected by the engine.
 
 For Vim, add deployable files or nested directories under
 `vim/runtime/` and keep documentation and fixtures outside it. Tree
-enumeration skips hidden entries, conventional README and agent documentation,
-`docs/`, `tests/`, `fixtures/`, and conventional backup or temporary names.
+enumeration skips hidden entries, README and agent documentation, `docs/`,
+`tests/`, `fixtures/`, and editor and patch artifacts such as `#name#`,
+`*~`, `*.bak`, `*.tmp`, `*.swp`, `*.swo`, `*.orig`, and `*.rej`.
 An empty or unreadable tree, unexpected symlink, unsupported file type, or
-control character in a path fails preflight. Regular files are enumerated in
-byte order and installed individually with the same validation and backup
-policy as explicit files. Existing destination directories and unmanaged
-files are preserved.
+control character in a path fails preflight, including within excluded paths.
+Deployable regular files are discovered in byte order regardless of Git tracking
+and installed individually with the same validation and backup policy as explicit
+files. Existing destination directories and unmanaged files are preserved.
+An incomplete catalog stops installation before writes because app paths can
+only be checked against a complete set of destinations.
 
 Preview changes with the relevant installer, for example
 `./install-vim-config.sh --dry-run --verbose`. Add `--force` to preview

@@ -28,11 +28,18 @@ detect_platform() {
     platform=$(classify_platform "$kernel" "$variant")
 }
 
+zsh_platforms=(macos ubuntu linux synology cygwin)
+
 require_platform() {
     case "$1:$platform" in
         macos:macos|ubuntu:ubuntu|cygwin:cygwin|synology:synology) return 0 ;;
-        zsh:macos|zsh:linux|zsh:ubuntu|zsh:synology|zsh:cygwin) return 0 ;;
     esac
+    if [[ $1 == zsh ]]; then
+        local supported
+        for supported in "${zsh_platforms[@]}"; do
+            if [[ $platform == "$supported" ]]; then return 0; fi
+        done
+    fi
     install_log ERROR "This installer requires $1 (detected $platform)."
     return 1
 }

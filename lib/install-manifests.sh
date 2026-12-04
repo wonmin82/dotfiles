@@ -1,9 +1,8 @@
 # Select an installer scope for either the live plan or the destination catalog.
 collect_targets() {
-    local manifest_collection=$1 manifest_scope=$2 manifest_platform=$platform manifest_home=$HOME
+    local manifest_collection=$1 manifest_scope=$2 manifest_platform=${3-$platform} manifest_home=$HOME
     case $manifest_scope in
         macos)
-            manifest_platform=macos
             load_manifest common 'Common configuration' &&
                 load_manifest vim 'Vim configuration' &&
                 load_manifest zsh 'Zsh configuration'
@@ -13,7 +12,7 @@ collect_targets() {
                 load_manifest ubuntu 'Ubuntu user configuration'
             ;;
         ubuntu-system)
-            manifest_home=$3
+            manifest_home=${4-$HOME}
             local section='Ubuntu system configuration'
             if [[ -n $manifest_home ]]; then
                 load_manifest common "$section" && load_manifest ubuntu "$section" || return 1
@@ -25,24 +24,24 @@ collect_targets() {
             load_manifest common 'Synology configuration' && load_manifest synology 'Synology configuration'
             ;;
         vim) load_manifest vim 'Vim configuration' ;;
-        zsh)
-            # The catalog already visits the macOS variant in the macOS scope.
-            if [[ $manifest_collection == catalog ]]; then manifest_platform=linux; fi
-            load_manifest zsh 'Zsh configuration'
-            ;;
+        zsh) load_manifest zsh 'Zsh configuration' ;;
     esac
 }
 
 load_manifest() {
     # Manifest loop variables stay local to this sourcing context.
     # shellcheck disable=SC2034
-    local manifest_name=$1 manifest_section=$2 manifest_failed=0 config transfer_configs terminal mapping
-    local script="$repo_dir/manifests/$manifest_name.sh"
+    local manifest_name=$1 manifest_section=$2 manifest_failed=0
+    local config transfer_configs terminal mapping runtime_path runtime_source runtime_destination
+    local script="$repo_dir/manifests/$manifest_name.sh" restore_errexit=0
     if ! inspect_source "$script" file; then install_log ERROR "$file_error"; return 1; fi
-    # A declaration records failure even if a later command in the manifest succeeds.
+    # Bash 3.2 can exit from a nested source before the catalog caller can
+    # report failure. Declarations latch errors for this sourcing context.
+    if [[ $- == *e* ]]; then restore_errexit=1; set +e; fi
     # Manifest files are also linted directly.
     # shellcheck source=/dev/null
     source "$script" || manifest_failed=1
+    if (( restore_errexit )); then set -e; fi
     (( ! manifest_failed ))
 }
 
@@ -105,7 +104,12 @@ manifest_entry() {
         return 1
     fi
     if [[ $manifest_collection == catalog ]]; then
-        # Reserve alternative destinations regardless of their current state.
+        # Merge exact repeats from alternative scopes. Preserve distinct spellings
+        # for the app collision checks, including filesystem identity checks.
+        local declared
+        for declared in ${declared_targets[@]+"${declared_targets[@]}"}; do
+            if [ "$declared" = "$destination" ]; then return 0; fi
+        done
         declared_targets+=("$destination")
         return 0
     fi
@@ -144,11 +148,15 @@ app_files() {
 
 require_source() {
     (( ! manifest_failed )) || return 1
-    if (( $# != 1 )) || ! absolute_path "/${1-}"; then
-        manifest_error 'Expected require_source with one repository-relative file path.'
+    if (( $# < 1 || $# > 2 )) || ! absolute_path "/${1-}" ||
+        { (( $# == 2 )) && ! absolute_path "/$2"; }; then
+        manifest_error 'Expected require_source SOURCE [DESTINATION] with repository- and HOME-relative paths.'
         return 1
     fi
-    if [[ $manifest_collection == plan ]] && ! inspect_source "$repo_dir/$1" file; then
+    if [[ $manifest_collection == catalog ]]; then
+        # A required tree member can be reserved even in an incomplete checkout.
+        if (( $# == 2 )); then manifest_entry file "$1" "$2"; fi
+    elif ! inspect_source "$repo_dir/$1" file; then
         manifest_error "$file_error"
         return 1
     fi
@@ -186,7 +194,9 @@ tree() {
             [[ -f $path ]] || continue
             case /$relative in
                 (*/.*|*/README|*/README.*|*/AGENTS.md|*/docs/*|*/tests/*|*/fixtures/*) continue ;;
-                (*~|*~.vim|*.bak|*.bak.vim|*.tmp|*.tmp.vim) continue ;;
+            esac
+            case ${relative##*/} in
+                (*~|*~.vim|*.bak|*.bak.vim|*.tmp|*.tmp.vim|*.orig|*.rej|*.swp|*.swo|'#'*'#') continue ;;
             esac
             printf '%s\n' "$relative"
         done | command sort
