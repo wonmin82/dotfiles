@@ -8,16 +8,17 @@ the existing session, Unite, NeoMRU, swap, undo, snippet and Coc directories.
 
 ## Installation and recovery
 
-Run `bash install-vim-config.sh` from this checkout. It deploys `~/.vimrc` and
-the managed files under `~/.vim/dotvim`. Identical files are safe to reinstall.
-If a managed file differs, review the paths printed by the script and rerun
-with `--backup` to save those files under a new `~/.dotvim-backup.*` directory
-before replacement. With `--skip-existing`, the installer reports and skips each
-differing managed file and installs missing files. The combined Vim configuration
-can still require manual review when a preserved file expects a different runtime.
-Add `--dry-run` to preview file decisions. The installer keeps existing `~/.vimrc.local`,
-`~/.vim/coc-settings.json`, `~/.vim/coc.vim`, and all Vim data. A customized
-`~/.vim/coc.vim` takes precedence over the shipped Coc mapping file.
+Run `./install-vim-config.sh` from the checkout. The installer publishes the
+managed runtime under `~/.vim/dotvim` before the `~/.vimrc` loader. The
+default preserves existing files and installs missing ones. Use `--force`
+to back up and replace differing managed files, or `--force --dry-run` to
+preview an upgrade. `--backup` is an alias for `--force`. Backups are under
+`~/.dotfiles-backup/`, with paths in the run's `manifest.txt`. Review any
+preserved files that may depend on an older version of the runtime.
+
+The installer initializes `~/.vimrc.local` and `~/.vim/coc-settings.json`
+when missing and preserves them on later runs. A customized
+`~/.vim/coc.vim` takes precedence over the shipped CoC mapping file.
 
 To recover, quit Vim and copy the backed-up files to their original paths,
 including `.vimrc`. A restored legacy vimrc uses its original plugin cache.
@@ -207,28 +208,9 @@ profiles only.
   can reflect formatter engine changes. A direct comparison against v13 or
   earlier requires those binaries.
 
-## Verification
+## Validation
 
-```sh
-bash -n install-vim-config.sh
-python3 -B vim/tests/verify.py ~/work/clang-format
-```
-
-The formatter test expects `<root>/<major>/bin/clang-format` for majors 14
-through 23 and Vim on PATH. It uses an isolated home and temp paths in the
-checkout, without loading plugins. It checks the version, full dump schema,
-strict parsing, formatting and idempotence, C++ style invariants, version
-comparisons, key mappings, range/operator formatting, project styles, and
-save formatting. Missing binaries are reported as `BLOCKED`.
-The test also loads a copy of the installed layout in a home path with spaces
-and checks the startup installation paths with stub Git and dein commands.
-Use `--installed-bundles ~/.vim_data/bundle/repos/github.com` to exercise
-existing bundles for Unite quickfix and MRU, BufExplorer, NERDTree, Fugitive
-and vim-session with disposable test data.
-
-Verified with Vim 9.2 on Apple Silicon macOS and clang-format 14.0.6,
-15.0.7, 16.0.6, 17.0.6, 18.1.8, 19.1.7, 20.1.8, 21.1.8, 22.1.8 and 23.1.5.
-Runtime verification for clang-format 3.4–13, an installer run, Windows,
-Linux and Synology is **NOT RUN**. The older platform branches are preserved.
-Coc's interactive language servers, fzf's UI and external language formatters
-also require their dependencies for runtime verification.
+Run `./tests/run.sh --native --verbose` from the root checkout. The Vim tests
+load the installed runtime in an isolated home, exercise local overrides and
+plugin fallback, restore a session, and check formatter options through a
+simulated clang-format executable.

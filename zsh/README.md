@@ -1,8 +1,12 @@
-# macOS Zsh installation
+# Zsh installation
 
-The macOS installer keeps differing Zsh files by default. Review the file-level
-output when upgrading. The `--force` option backs up differing regular files
-before replacing them.
+Run `./install-zsh-config.sh` to install the settings for the detected platform.
+The default preserves existing files. `--force` backs up and replaces differing
+managed files, including Atuin and bat. `--backup` is an alias for `--force`.
+Preview the result with `--dry-run`. The legacy `--macos` flag requires macOS.
+The standalone installer changes the login shell only with `--change-shell`.
+The macOS installer includes Zsh in its combined plan without changing the
+login shell. Synology retains its profile-based login initialization.
 
 Interactive login and non-login shells initialize Homebrew for their running
 architecture. The standard prefix for that architecture takes priority, followed
@@ -193,44 +197,19 @@ navigation available. [zoxide documentation](https://github.com/ajeetdsouza/zoxi
 
 ### Atuin and bat settings
 
-The installer copies missing defaults and reports preserved settings. For
-Atuin, an existing differing config keeps its own policy until you apply
-the recommended settings. A failed optional copy produces a warning while
-core Zsh installation continues. A failed explicit Atuin application is
-reported separately and exits with status 1 after core installation.
-
-Atuin uses an absolute `ATUIN_CONFIG_DIR` when set. The installer also
-recognizes the `ATUIN_HOME` layout and an existing `~/.atuin/config.toml` on
-Atuin 18.24 and later. The default install path for a fresh profile is
-`${XDG_CONFIG_HOME:-$HOME/.config}/atuin/config.toml`, which current Atuin
-also reads when the newer file is absent. To resolve an ambiguous profile,
-confirm the `client config` path from `atuin info` in the intended shell and
-set `ATUIN_CONFIG_DIR` to its parent, or edit the confirmed config manually.
-`atuin info` may open Atuin's runtime databases. The installer uses a version
-query to check the layout. For a custom `BAT_CONFIG_PATH` or `BAT_CONFIG_DIR`,
-apply the bat settings manually if desired. [Atuin configuration](https://docs.atuin.sh/latest/configuration/config/) · [bat configuration](https://github.com/sharkdp/bat#configuration-file)
-
-To apply the recommended file to an existing Atuin installation on macOS,
-run the Zsh installer from the checkout. Omit `--macos` for the generic
-install workflow.
+Installers preserve existing configurations by default and back up differing
+configurations when applying `--force`. See the root installation guide for path
+precedence, absolute environment overrides, and restoration using the backup
+manifest. [Root installation guide](../README.md)
 
 ```sh
-./install-zsh-config.sh --macos --backup --apply-atuin-config --dry-run
-./install-zsh-config.sh --macos --backup --apply-atuin-config
+./install-zsh-config.sh --force --dry-run
+./install-zsh-config.sh --force
 ```
 
-`--apply-atuin-config` backs up a differing regular file, then replaces the
-whole TOML. `--backup` also backs up changed Zsh files. Use `--skip-existing`
-in place of `--backup` to preserve existing Zsh files while applying the
-Atuin config. The installer prints the Atuin backup path under
-`~/.dotfiles-zsh-backup.*`. To restore the previous
-settings, copy that backup over the config path reported by the installer
-with `cp -p -- /path/to/backup /path/to/config.toml`, then start a new shell.
-For a symlink or a config with custom paths or options you want to keep,
-back up the active file and merge the recommended keys from
-`common/.config/atuin/config.toml` in a TOML editor. The installer handles
-the config file only. A full replacement can change which database or
-credential paths Atuin uses if the old TOML specified custom locations.
+Force replaces the entire Atuin TOML. Custom database paths, credential paths,
+and synchronization policies may change with the new configuration. Atuin
+history, database, and credential files are outside the install plan.
 
 The supplied Atuin config uses local history with sync, update checks, the
 daemon, output capture and AI threads disabled. Enter returns the selected
@@ -310,7 +289,6 @@ to the controlling terminal. The actual grid size can differ.
 
 ## Verification
 
-Run `python3 -B tests/verify_installers.py` from the checkout for the isolated
-installer tests. Set `DOTFILES_TEST_HOMEBREW_ZSH` to test a specific Homebrew
-Zsh executable. `DOTFILES_REQUIRE_PROBE=1` and `DOTFILES_REQUIRE_TMUX=1` make
-the corresponding tests fail when the local sandbox blocks them.
+Run `./tests/run.sh --native --verbose` from the root checkout. The Zsh
+regressions use an isolated home with controlled Antigen, CLI, and Homebrew
+fixtures. Native tmux tests use a separate socket and server.
