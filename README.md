@@ -158,8 +158,9 @@ only application subprocess. Dry-run assumes a trusted `PATH` and normal Atuin
 behavior. It performs no installer writes, backups, locks, or login-shell changes
 and does not sandbox the executable's side effects.
 
-An invalid environment override or unsafe target stops installation before
-any changes. If the rules leave the path ambiguous, set an absolute
+An invalid applicable environment override or unsafe installation target stops
+installation before any changes.
+If the rules leave the path ambiguous, set an absolute
 `ATUIN_CONFIG_DIR` to resolve it. Default execution warns and skips Atuin while
 continuing with other targets. Force stops on ambiguity. Dry-run applies the
 same checks in both modes. Existing settings are preserved by default, and
