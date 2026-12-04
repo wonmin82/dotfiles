@@ -15,8 +15,8 @@ set nocompatible
 
 " Support both the checkout and an installed ~/.vimrc.
 let s:vimrc_dir = fnamemodify(resolve(expand('<sfile>:p')), ':h')
-let g:dotvim_root = isdirectory(s:vimrc_dir . '/config/clang-format')
-            \ ? s:vimrc_dir : expand('~/.vim/dotvim')
+let g:dotvim_root = isdirectory(s:vimrc_dir . '/runtime/config/clang-format')
+            \ ? s:vimrc_dir . '/runtime' : expand('~/.vim/dotvim')
 let &runtimepath = escape(g:dotvim_root, ',') . ',' . &runtimepath
 
 execute 'source ' . fnameescape(g:dotvim_root . '/config/paths.vim')

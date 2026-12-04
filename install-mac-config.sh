@@ -19,7 +19,7 @@ main() {
         install_log ERROR 'Run the macOS installer as your regular user.'
         return 1
     fi
-    plan_common_user plan && plan_vim plan && plan_zsh && installer_execute finish_zsh
+    collect_targets plan macos && installer_execute finish_zsh
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

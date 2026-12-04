@@ -14,7 +14,7 @@ read_metadata() {
 
 absolute_path() {
     [[ $1 == /* && $1 != / && $1 != */ && $1 != *//* &&
-        $1 != */./* && $1 != */../* && $1 != */. && $1 != */.. ]]
+        $1 != */./* && $1 != */../* && $1 != */. && $1 != */.. && $1 != *[[:cntrl:]]* ]]
 }
 
 # Walk from the root before inspecting a descendant. Keep the deepest existing
@@ -130,36 +130,49 @@ validate_destination_path() {
     fi
 }
 
+inspect_source() {
+    local path=$1 kind=$2 relative=${1#"$repo_dir/"} parent=$repo_dir
+    if [[ $path != "$repo_dir/"* ]] || ! absolute_path "/$relative"; then
+        file_error="Source must be inside the checkout: $path"
+        return 1
+    fi
+    while [[ $relative == */* ]]; do
+        parent="$parent/${relative%%/*}"
+        relative=${relative#*/}
+        if [[ -L $parent || ! -d $parent || ! -x $parent ]]; then
+            file_error="Missing or unsafe source directory: $parent"
+            return 1
+        fi
+    done
+    if [[ ! -L $path && -r $path ]] &&
+        [[ ( $kind == tree && -d $path && -x $path ) || ( $kind == file && -f $path ) ]]; then
+        return 0
+    fi
+    file_error="Missing or unreadable source: $path"
+    return 1
+}
+
 plan_entry() {
-    local section=$1 kind=$2 source=$3 target=$4 index
+    local section=$1 kind=$2 source=$3 target=$4 index case_sensitive=0
     validate_destination_path "$target" || return 1
+    # Do not compare the identities of static links with their managed referents.
+    if ! shopt -q nocasematch; then case_sensitive=1; shopt -s nocasematch; fi
     for ((index = 0; index < plan_size; index++)); do
         if [[ $kind == app || ${kinds[index]} == app ]] && paths_overlap "$target" "${targets[index]}" ||
             [[ $target == "${targets[index]}" || $target == "${targets[index]}/"* ||
                 ${targets[index]} == "$target/"* ]]; then
-            install_log ERROR "Conflicting installation targets: $target and ${targets[index]}"
-            return 1
+            break
         fi
     done
+    if (( case_sensitive )); then shopt -u nocasematch; fi
+    if (( index < plan_size )); then
+        install_log ERROR "Conflicting installation targets: $target and ${targets[index]}"
+        return 1
+    fi
     sections[plan_size]=$section kinds[plan_size]=$kind sources[plan_size]=$source
     targets[plan_size]=$target
     plan_size=$((plan_size + 1))
 }
-
-# All scopes use the same declarations. Catalog collection records only
-# destinations, including those shared by several installers.
-declare_target() {
-    local collection=$1 section=$2 kind=$3 source=$4 target=$5
-    if [[ $collection == catalog ]]; then
-        declared_targets+=("$target")
-    elif [[ $kind == link ]]; then
-        plan_entry "$section" "$kind" "$source" "$target"
-    else
-        plan_entry "$section" "$kind" "$repo_dir/$source" "$target"
-    fi
-}
-
-declare_user_file() { declare_target "$1" "$2" file "$3" "$HOME/$4"; }
 
 matches_file() {
     local kind=$1 source=$2 target=$3 result
@@ -179,12 +192,7 @@ matches_file() {
 inspect_entry() {
     local index=$1 kind source target decision=NEW detail='missing'
     kind=${kinds[index]} source=${sources[index]} target=${targets[index]}
-    if [[ $kind != link ]]; then
-        if [[ ! -f $source || -L $source || ! -r $source ]]; then
-            file_error="Missing or unreadable source: $source"
-            return 1
-        fi
-    fi
+    if [[ $kind != link ]]; then inspect_source "$source" file || return 1; fi
     inspect_target "$kind" "$target" || return 1
     if [[ $target_state != missing ]]; then
         if [[ $kind == initial ]]; then
@@ -339,7 +347,8 @@ publish_entry() {
     if [[ $kind == link ]]; then
         ln -s -- "$source" "$stage_file" || return 1
     else
-        cp -- "$source" "$stage_file" && chmod "$mode" "$stage_file" || return 1
+        inspect_source "$source" file && cp -- "$source" "$stage_file" &&
+            chmod "$mode" "$stage_file" || return 1
     fi
     read_metadata "$stage_file" || return 1
     if [[ $meta_gid != "$group" ]]; then chgrp -h "$group" "$stage_file" || return 1; fi

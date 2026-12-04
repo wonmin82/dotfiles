@@ -18,7 +18,7 @@ class InstallEngine(IsolatedTest):
         expected = ('config/options.vim', 'config/clang-format/v23.vim',
                     'autoload/dotvim/session.vim', 'autoload/xolox/session.vim', 'coc.vim')
         for relative in expected:
-            self.assert_file_matches(self.home / '.vim/dotvim' / relative, f'vim/{relative}')
+            self.assert_file_matches(self.home / '.vim/dotvim' / relative, f'vim/runtime/{relative}')
         self.assert_file_matches(self.home / '.vimrc', 'vim/.vimrc')
         self.assert_file_matches(self.home / '.vimrc.local', 'vim/.vimrc.local')
         self.assert_file_matches(self.home / '.vim/coc-settings.json', 'vim/coc-settings.json')
@@ -43,7 +43,8 @@ class InstallEngine(IsolatedTest):
         self.assertEqual(before, snapshot_tree(self.home))
         self.run_installer('vim', '--force')
         for target in targets:
-            relative = '.vimrc' if target.name == '.vimrc' else target.relative_to(self.home / '.vim/dotvim')
+            relative = ('.vimrc' if target.name == '.vimrc'
+                        else 'runtime/' + target.relative_to(self.home / '.vim/dotvim').as_posix())
             self.assert_file_matches(target, f'vim/{relative}')
         for relative in ('.vimrc.local', '.vim/coc-settings.json', '.vim/coc.vim', '.vim_data/session'):
             self.assertEqual((self.home / relative).read_text(), 'my own text')
@@ -103,31 +104,45 @@ class InstallEngine(IsolatedTest):
 
     def test_runtime_discovery_and_required_sources(self):
         checkout = self.copy_checkout()
-        for relative in ('config/new.vim', 'config/clang-format/v24.vim',
-                         'autoload/dotvim/new.vim', 'autoload/xolox/new.vim'):
-            (checkout / 'vim' / relative).write_text('" additional module\n')
-        for relative in ('config/.dotfiles-stage.vim', 'config/old.bak.vim', 'config/notes.txt'):
-            (checkout / 'vim' / relative).write_text('ignore')
+        source = checkout / 'vim/runtime'
+        for relative in ('config/new.vim', 'config/clang-format/v24.vim', 'autoload/dotvim/new.vim',
+                         'autoload/xolox/new.vim', 'after/plugin/sub dir/추가 [mode] #1.vim',
+                         r'indent/nested/back\slash.data'):
+            path = source / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('" additional module\n')
+        expected = {file.relative_to(source) for file in source.rglob('*') if file.is_file()}
+        for relative in ('config/.dotfiles-stage.vim', 'config/old.bak.vim', 'docs/notes.txt',
+                         'fixtures/input.vim', 'after/tests/fixture.vim', 'after/README.md',
+                         'after/temporary.tmp.vim', 'after/autosave.vim~'):
+            path = source / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('ignore')
         runtime = self.home / '.vim/dotvim'
-        groups = ('config', 'config/clang-format', 'autoload/dotvim', 'autoload/xolox')
-        expected = {
-            path.relative_to(checkout / 'vim')
-            for group in groups for path in (checkout / 'vim' / group).glob('*.vim')
-            if not path.name.startswith('.') and not path.name.endswith('.bak.vim')
-        }
-        expected.add((checkout / 'vim/coc.vim').relative_to(checkout / 'vim'))
+        self.env['LC_ALL'] = 'en_US.UTF-8'
+        preview = self.run_installer('vim', '--dry-run', '--verbose')
+        self.env['LC_ALL'] = 'C'
+        other_preview = self.run_installer('vim', '--dry-run', '--verbose')
+        def sources(result):
+            return [line for line in result.stdout.splitlines() if line.startswith('[INFO] Source: ')]
+        self.assertEqual(sources(preview), sources(other_preview))
+        expected_order = sorted(expected, key=lambda path: os.fsencode(path.as_posix()))
+        preview_targets = [line.split(' -> ', 1)[1].removesuffix(' (missing)')
+                           for line in sources(preview)]
+        self.assertEqual(preview_targets[-1], str(self.home / '.vimrc'))
+        self.assertEqual(preview_targets[2:-1], [str(runtime / relative) for relative in expected_order])
         result = self.run_installer('vim')
         self.assertIn('~/.vimrc ', [line for line in result.stdout.splitlines()
                                    if line.startswith('[NEW]')][-1])
-        self.assertEqual(expected, {file.relative_to(runtime) for file in runtime.rglob('*.vim')})
+        self.assertEqual(expected, {file.relative_to(runtime) for file in runtime.rglob('*') if file.is_file()})
         for relative in expected:
             (runtime / relative).write_text('old')
         self.run_installer('vim', '-f')
         for relative in expected:
-            self.assertEqual((runtime / relative).read_bytes(), (checkout / 'vim' / relative).read_bytes())
+            self.assertEqual((runtime / relative).read_bytes(), (source / relative).read_bytes())
         before = snapshot_tree(self.home)
         self.run_installer('vim', '-f')
         self.assertEqual(before, snapshot_tree(self.home))
-        (checkout / 'vim/config/foreign.vim').symlink_to(self.work / 'missing')
+        (source / 'config/foreign.vim').symlink_to(self.work / 'missing')
         self.run_installer('vim', '-f', code=1)
         self.assertEqual(before, snapshot_tree(self.home))

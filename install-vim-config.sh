@@ -12,7 +12,7 @@ source "$repo_dir/lib/install-common.sh"
 
 main() {
     installer_init vim 'Installing Vim configuration' "$@"
-    installer_setup && plan_vim plan && installer_execute ''
+    installer_setup && collect_targets plan vim && installer_execute ''
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

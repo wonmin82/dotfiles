@@ -13,7 +13,7 @@ source "$repo_dir/lib/install-common.sh"
 main() {
     installer_init synology 'Installing Synology configuration' "$@"
     installer_setup && require_platform synology || return 1
-    plan_synology_user plan && installer_execute ''
+    collect_targets plan synology && installer_execute ''
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

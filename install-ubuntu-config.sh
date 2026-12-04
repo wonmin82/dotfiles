@@ -13,9 +13,9 @@ main() {
     installer_init ubuntu 'Installing Ubuntu configuration' "$@"
     prepare_ubuntu_scope && installer_setup && require_platform ubuntu || return 1
     if (( system_scope )); then
-        plan_ubuntu_system plan "$HOME" || return 1
+        collect_targets plan ubuntu-system || return 1
     else
-        plan_ubuntu_user plan || return 1
+        collect_targets plan ubuntu || return 1
     fi
     installer_execute ''
 }

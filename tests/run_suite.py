@@ -4,7 +4,7 @@ import platform
 import sys
 import unittest
 
-QUICK_GROUPS = ('test_cli', 'test_install_engine', 'test_backup', 'test_safety', 'test_app_configs')
+QUICK_GROUPS = ('test_cli', 'test_install_engine', 'test_manifests', 'test_backup', 'test_safety', 'test_app_configs')
 RUNTIME_GROUPS = ('test_vim', 'test_zsh', 'test_tmux')
 NATIVE = 'test_platforms.NativeInstallers.test_'
 

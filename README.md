@@ -57,6 +57,65 @@ On macOS, both entry points leave `.zkbd` to the user and preserve an existing
 that symlink before any writes. Non-macOS Zsh installation manages the shipped
 keyboard maps and aliases. [Zsh startup and keyboard policy](zsh/README.md)
 
+## Maintaining installation manifests
+
+The Bash files under `manifests/` define which files each installer manages.
+The engine loads them to build the selected installation plan and to collect
+static destinations across installers for application-path conflict checks.
+The plan evaluates the selected platform and checks its installation sources.
+The catalog evaluates standalone Zsh for macOS, Ubuntu, Linux, Synology DSM
+and Cygwin. It evaluates standalone Vim for the same classifications plus
+the classifier's fallback value `other`. The integrated
+macOS installer is evaluated separately. The catalog reserves declared static
+paths even if their sources are missing, requires every deployment tree to be
+enumerated safely, and records exact duplicate destinations only once.
+Atuin and bat resolution and login-shell checks run only for the selected plan.
+
+| Manifest | Scope |
+| --- | --- |
+| `common.sh` | Shared settings for macOS and Ubuntu users, a subset for DSM, and pip configuration for the Ubuntu root user |
+| `ubuntu.sh` | Ubuntu user files and the font configuration shared with the root scope |
+| `ubuntu-system.sh` | Privileged Ubuntu files under `/etc` |
+| `cygwin.sh` | Cygwin settings, including its own Git and tmux files |
+| `synology.sh` | DSM tmux configuration, alongside the DSM subset of `common.sh` |
+| `vim.sh` | Vim templates, deployment tree, and final loader |
+| `zsh.sh` | Standalone Zsh and the Zsh portion of the macOS installer, including platform-specific targets |
+
+Place a new setting in the repository, then add a declaration to the manifest
+for its scope. Quote paths with spaces. File sources are relative to the
+checkout and user destinations are relative to the home selected by the engine.
+Use `manifest_platform` for platform-specific declarations and
+`manifest_scope` for installer-specific declarations. For example,
+`[[ $manifest_scope == vim && $manifest_platform == synology ]]` selects
+standalone Vim on Synology. The catalog supplies the scope and platform being
+evaluated independently of the selected plan.
+
+| Declaration | Use |
+| --- | --- |
+| `file SOURCE DESTINATION` | Install and maintain an ordinary file |
+| `initial SOURCE DESTINATION` | Install a template only when its destination is absent |
+| `tree SOURCE_DIR DESTINATION_DIR` | Discover regular files recursively and preserve their relative paths |
+| `link LINK_TARGET DESTINATION` | Install a symbolic link whose target is given relative to HOME and recorded as an absolute path |
+| `system_file SOURCE ABSOLUTE_DESTINATION` | Manage a file under `/etc` in the root-only Ubuntu system scope |
+
+For Vim, add deployable files or nested directories under
+`vim/runtime/` and keep documentation and fixtures outside it. Tree
+enumeration skips hidden entries, README and agent documentation, `docs/`,
+`tests/`, `fixtures/`, and editor and patch artifacts such as `#name#`,
+`*~`, `*.bak`, `*.tmp`, `*.swp`, `*.swo`, `*.orig`, and `*.rej`.
+An empty or unreadable tree, unexpected symlink, unsupported file type, or
+control character in a path fails preflight, including within excluded paths.
+Deployable regular files are discovered in byte order regardless of Git tracking
+and installed individually with the same validation and backup policy as explicit
+files. Existing destination directories and unmanaged files are preserved.
+An incomplete catalog stops installation before writes because app paths can
+only be checked against a complete set of destinations.
+
+Preview changes with the relevant installer, for example
+`./install-vim-config.sh --dry-run --verbose`. Add `--force` to preview
+replacement decisions. Keep the Vim and Zsh loaders last in their respective
+manifests.
+
 ## File policy
 
 | Type | Default | With `--force` |

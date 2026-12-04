@@ -24,7 +24,7 @@ plan_shell_change() {
         return 0
     fi
     if [[ $platform == synology ]]; then
-        declare_zsh_profile plan || return 1
+        install_profile=1
     fi
     if (( change_shell )); then
         if ! command -v chsh >/dev/null 2>&1 || [[ ! -r /etc/shells ]]; then
@@ -43,38 +43,6 @@ plan_shell_change() {
         fi
     fi
 }
-
-declare_zsh_profile() {
-    declare_user_file "$1" 'Zsh configuration' zsh/.profile.synology .profile
-}
-
-declare_zsh_files() {
-    local collection=$1 section='Zsh configuration' terminal mapping loader=file
-    if [[ $platform == macos || $collection == catalog ]]; then
-        declare_user_file "$collection" "$section" zsh/homebrew.zsh .zsh/homebrew.zsh &&
-            declare_user_file "$collection" "$section" zsh/.zprofile.macos .zsh/.zprofile &&
-            declare_user_file "$collection" "$section" zsh/iterm2.zsh .zsh/iterm2.zsh || return 1
-        loader=loader
-    fi
-    if [[ $platform != macos || $collection == catalog ]]; then
-        for terminal in xterm-256color screen-256color tmux-256color; do
-            for mapping in ubuntu-linux-gnu pc-linux-gnu apple-darwin26.0; do
-                declare_user_file "$collection" "$section" "zsh/.zkbd/$terminal-$mapping"                     ".zsh/.zkbd/$terminal-$mapping" || return 1
-            done
-            declare_target "$collection" "$section" link "$HOME/.zsh/.zkbd/$terminal-ubuntu-linux-gnu"                 "$HOME/.zsh/.zkbd/$terminal-unknown-linux-gnu" || return 1
-        done
-    fi
-    declare_user_file "$collection" "$section" zsh/cli-tools.zsh .zsh/cli-tools.zsh &&
-        declare_user_file "$collection" "$section" zsh/.zshrc .zsh/.zshrc || return 1
-    if [[ $collection == catalog ]]; then
-        declare_zsh_profile catalog || return 1
-    else
-        plan_app_configs && plan_shell_change || return 1
-    fi
-    declare_target "$collection" "$section" "$loader" zsh/.zshenv "$HOME/.zshenv"
-}
-
-plan_zsh() { declare_zsh_files plan; }
 
 finish_zsh() {
     if [[ ${ZDOTDIR-$HOME} != "$HOME" && ! ${ZDOTDIR-$HOME} -ef $HOME ]]; then
