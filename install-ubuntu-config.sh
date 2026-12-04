@@ -1,80 +1,91 @@
-#! /usr/bin/env bash
+#!/usr/bin/env bash
 
-scriptfile="$(readlink -f "$0")"
-scriptpath="$(readlink -m "$(dirname "${scriptfile}")")"
-source "$scriptpath/lib/install-output.sh" || exit
-configspath="${scriptpath}/ubuntu"
-commonpath="${scriptpath}/common"
+set -euo pipefail
 
-install_config_file() {
-	local source_file="$1" directory="$2" owner="$3" group="$4" target action=NEW
-	target="${directory%/}/${source_file##*/}"
-	if [[ -e "$target" || -L "$target" ]]; then
-		action=OVERWRITE
-	fi
-	install -m 644 -o "$owner" -g "$group" -D "$source_file" -t "$directory" || return
-	report_file "$action" "$target"
+script_path=${BASH_SOURCE[0]}
+[[ $script_path == */* ]] || script_path=./$script_path
+repo_dir=$(CDPATH='' cd -- "${script_path%/*}" && pwd -P)
+readonly repo_dir
+# shellcheck source=lib/install-common.sh
+source "$repo_dir/lib/install-common.sh"
+
+plan_ubuntu_user() {
+    local section='Ubuntu user configuration' file
+    plan_common_user || return 1
+    for file in .bash_aliases .inputrc .clang-format .axelrc; do
+        plan_user_file "$section" "ubuntu/$file" "$file" || return 1
+    done
+    plan_user_file "$section" ubuntu/keyringrc.cfg .config/python_keyring/keyringrc.cfg &&
+        plan_user_file "$section" ubuntu/fonts.conf .config/fontconfig/fonts.conf
 }
 
-flag_superuser=false
-flag_force=false
+plan_ubuntu_system() {
+    local section='Ubuntu system configuration' file
+    # The root-home copies are already in the user plan when root invoked directly.
+    if [[ -n $ubuntu_user ]]; then
+        plan_system_file "$section" common/.config/pip/pip.conf "$root_home/.config/pip/pip.conf" &&
+            plan_system_file "$section" ubuntu/fonts.conf "$root_home/.config/fontconfig/fonts.conf" || return 1
+    fi
+    plan_system_file "$section" ubuntu/local.conf /etc/fonts/local.conf || return 1
+    for file in preferences.d/{ppa,runit,docker,llvm} apt.conf.d/{99dpkg-options,99retries}; do
+        plan_system_file "$section" "ubuntu/$file" "/etc/apt/$file" || return 1
+    done
+}
 
-[ ${EUID} == 0 ] && flag_superuser=true
-uid=${EUID}
-[ ${flag_superuser} == true ] && [ ! -z ${SUDO_USER} ] && uid=${SUDO_UID}
-gid=$(id -g ${uid})
-home="$(getent passwd ${uid} | cut -f6 -d:)"
+# The caller receives counts on stdout and ordinary child output on descriptor 3.
+ubuntu_user_phase() {
+    # shellcheck disable=SC2329  # Called by the shared EXIT trap.
+    installer_report() {
+        printf '%d %d %d %d %d %d\n' "$new_files" "$updated_files" "$skipped_files" "$backups" "$warnings" "$errors" >&4
+    }
+    exec 4>&1 1>&3
+    installer_init ubuntu 'Installing Ubuntu user configuration' "$@"
+    (( EUID != 0 && ! system_scope )) || return 1
+    installer_setup && require_platform ubuntu && plan_ubuntu_user && installer_execute
+}
 
-root_uid=$(id -u root)
-root_gid=$(id -g ${root_uid})
-root_home="$(getent passwd ${root_uid} | cut -f6 -d:)"
+install_before_files() {
+    [[ -n $ubuntu_user ]] || return 0
+    local counts status=0 child_new child_updated child_skipped child_backups child_warnings child_errors
+    local args=(--no-color)
+    if (( force )); then args+=(--force); fi
+    if (( dry_run )); then args+=(--dry-run); fi
+    if (( verbose )); then args+=(--verbose); fi
+    if (( quiet )); then args+=(--quiet); fi
 
-while [[ $# -gt 0 ]]; do
-	case $1 in
-	-f | --force)
-		flag_force=true
-		shift
-		;;
-	*)
-		echo "Unknown option."
-		exit 1
-		;;
-	esac
-done
+    counts=$(runuser -u "$ubuntu_user" -- env -i \
+        PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$account_home" \
+        /bin/bash -c 'source "$1"; shift; ubuntu_user_phase "$@"' \
+        dotfiles-user "$repo_dir/install-ubuntu-config.sh" "${args[@]}") 3>&1 || status=$?
+    if [[ $counts =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
+        read -r child_new child_updated child_skipped child_backups child_warnings child_errors <<< "$counts"
+        new_files=$((new_files + child_new))
+        updated_files=$((updated_files + child_updated))
+        skipped_files=$((skipped_files + child_skipped))
+        backups=$((backups + child_backups))
+        warnings=$((warnings + child_warnings))
+        errors=$((errors + child_errors))
+    elif (( status == 0 )); then
+        install_log ERROR 'Could not read the user installation result.'
+        return 1
+    fi
+    case $status in
+        0|130|143) return "$status" ;;
+        *) install_log ERROR "User installation failed for $ubuntu_user."; return 1 ;;
+    esac
+}
 
-install_config_file "$configspath/.bash_aliases" "$home/" "$uid" "$gid"
-install_config_file "$configspath/.inputrc" "$home/" "$uid" "$gid"
-install_config_file "$commonpath/.tmux.conf" "$home/" "$uid" "$gid"
-if [ ! -f "$home/.gitconfig" ] || [ "$flag_force" == true ]; then
-	install_config_file "$commonpath/.gitconfig" "$home/" "$uid" "$gid"
-else
-	report_file SKIP "$home/.gitconfig" 'existing file preserved'
-fi
-install_config_file "$configspath/.clang-format" "$home/" "$uid" "$gid"
-install_config_file "$commonpath/.wgetrc" "$home/" "$uid" "$gid"
-install_config_file "$commonpath/.curlrc" "$home/" "$uid" "$gid"
-install_config_file "$configspath/.axelrc" "$home/" "$uid" "$gid"
-install -m 755 -o "$uid" -g "$gid" -d "$home/.config/"
-install_config_file "$commonpath/.config/flake8" "$home/.config/" "$uid" "$gid"
-install -m 755 -o "$uid" -g "$gid" -d "$home/.config/pip/"
-install_config_file "$commonpath/.config/pip/pip.conf" "$home/.config/pip/" "$uid" "$gid"
-install -m 755 -o "$uid" -g "$gid" -d "$home/.config/python_keyring/"
-install_config_file "$configspath/keyringrc.cfg" "$home/.config/python_keyring/" "$uid" "$gid"
-install -m 755 -o "$uid" -g "$gid" -d "$home/.config/fontconfig/"
-install_config_file "$configspath/fonts.conf" "$home/.config/fontconfig/" "$uid" "$gid"
+main() {
+    installer_init ubuntu 'Installing Ubuntu configuration' "$@"
+    prepare_ubuntu_identity && installer_setup && require_platform ubuntu || return 1
+    if [[ -z $ubuntu_user ]]; then
+        plan_ubuntu_user || return 1
+    elif ! command -v runuser >/dev/null 2>&1; then
+        install_log ERROR 'runuser is required to install user configuration from sudo.'
+        return 1
+    fi
+    if (( system_scope )); then require_ubuntu_system && plan_ubuntu_system || return 1; fi
+    installer_execute 3>&1
+}
 
-[ ${flag_superuser} == false ] && exit 0
-
-install -m 755 -o "$root_uid" -g "$root_gid" -d "$root_home/.config/pip/"
-install_config_file "$commonpath/.config/pip/pip.conf" "$root_home/.config/pip/" "$root_uid" "$root_gid"
-install -m 755 -o "$root_uid" -g "$root_gid" -d "$root_home/.config/fontconfig/"
-install_config_file "$configspath/fonts.conf" "$root_home/.config/fontconfig/" "$root_uid" "$root_gid"
-install_config_file "$configspath/local.conf" /etc/fonts/ "$root_uid" "$root_gid"
-install_config_file "$configspath/preferences.d/ppa" /etc/apt/preferences.d/ "$root_uid" "$root_gid"
-install_config_file "$configspath/preferences.d/runit" /etc/apt/preferences.d/ "$root_uid" "$root_gid"
-install_config_file "$configspath/preferences.d/docker" /etc/apt/preferences.d/ "$root_uid" "$root_gid"
-install_config_file "$configspath/preferences.d/llvm" /etc/apt/preferences.d/ "$root_uid" "$root_gid"
-install_config_file "$configspath/apt.conf.d/99dpkg-options" /etc/apt/apt.conf.d/ "$root_uid" "$root_gid"
-install_config_file "$configspath/apt.conf.d/99retries" /etc/apt/apt.conf.d/ "$root_uid" "$root_gid"
-
-exit 0
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi
