@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLS = (
     'awk', 'bash', 'cat', 'chgrp', 'chmod', 'cmp', 'cp', 'cut', 'date', 'dirname',
     'env', 'getent', 'grep', 'head', 'id', 'infocmp', 'ln', 'mkdir', 'mkfifo',
-    'mktemp', 'mv', 'readlink', 'rm', 'rmdir', 'sed', 'sh', 'sleep', 'sort',
-    'stat', 'tail', 'touch', 'tr', 'uname', 'wc', 'whoami',
+    'mktemp', 'mv', 'ps', 'readlink', 'rm', 'rmdir', 'sed', 'sh', 'sleep', 'sort',
+    'stat', 'stty', 'tail', 'touch', 'tr', 'uname', 'wc', 'which', 'whoami',
 )
 
 
@@ -79,7 +79,7 @@ class IsolatedTest(unittest.TestCase):
     def simulate_platform(self, kernel):
         real = shutil.which('uname', path=os.defpath)
         self.mock_command('uname', f"""
-if [[ ${{1-}} == -s ]]; then
+if [[ $# == 0 || ${{1-}} == -s ]]; then
     printf '%s\\n' {shlex.quote(kernel)}
 else
     exec {shlex.quote(real)} "$@"

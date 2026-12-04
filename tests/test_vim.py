@@ -1,3 +1,5 @@
+import re
+
 from support import IsolatedTest
 
 
@@ -120,4 +122,26 @@ call assert_equal(current . '/session input', expand('%:p'))
 call assert_equal(current, getcwd())
 call assert_equal('session contents', getline(1))
 call assert_equal(session, v:this_session)
+''')
+
+    def test_vim9_session_errors_restore_caller_state(self):
+        version = self.run_command([self.vim, '--version']).stdout.splitlines()[0]
+        major = re.search(r'Vi IMproved (\d+)\.', version)
+        if not major or int(major[1]) < 9:
+            self.skipTest('Vim9 session fixtures require Vim 9')
+        self.run_vim('''
+let original = $SESSIONPATH . '/original.vim'
+let v:this_session = original
+let g:SessionLoad = 17
+let attempted = $SESSIONPATH . '/attempt.vim'
+let body = ['vim9script', 'v:this_session = expand("<sfile>:p")',
+      \\ 'g:SessionLoad = 1', 'throw "fixture stop"']
+try
+  call dotvim#session#source(body, attempted)
+  call assert_report('expected the session fixture exception')
+catch /fixture stop/
+endtry
+call assert_equal(original, v:this_session)
+call assert_equal(17, g:SessionLoad)
+call assert_false(filereadable(attempted))
 ''')

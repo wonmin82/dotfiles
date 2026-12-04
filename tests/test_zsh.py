@@ -24,7 +24,7 @@ antigen() {
     print -r -- "$*" >> "$HOME/antigen-calls"
     if [[ $1 == apply ]]; then
         autoload -Uz compinit
-        compinit -D
+        compinit -D -i
     fi
 }
 ''')
