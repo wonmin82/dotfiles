@@ -11,6 +11,9 @@ collect_declared_targets() {
     for variant in "${zsh_platforms[@]}"; do
         collect_targets catalog zsh "$variant" || return 1
     done
+    for variant in "${known_platforms[@]}"; do
+        collect_targets catalog vim "$variant" || return 1
+    done
     collect_targets catalog ubuntu-system ubuntu "$root_home"
 }
 

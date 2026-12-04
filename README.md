@@ -63,10 +63,12 @@ The Bash files under `manifests/` define which files each installer manages.
 The engine loads them to build the selected installation plan and to collect
 static destinations across installers for application-path conflict checks.
 The plan evaluates the selected platform and checks its installation sources.
-The catalog evaluates macOS, Ubuntu, Linux, Synology DSM and Cygwin variants
-of standalone Zsh as well as the other installer scopes. It derives and
-validates destinations, reserves declared static paths even if their sources
-are missing, and requires every deployment tree to be enumerated safely.
+The catalog evaluates standalone Zsh for macOS, Ubuntu, Linux, Synology DSM
+and Cygwin. It evaluates standalone Vim for the same classifications plus
+the classifier's fallback value `other`. The integrated
+macOS installer is evaluated separately. The catalog reserves declared static
+paths even if their sources are missing, requires every deployment tree to be
+enumerated safely, and records exact duplicate destinations only once.
 Atuin and bat resolution and login-shell checks run only for the selected plan.
 
 | Manifest | Scope |
@@ -82,9 +84,11 @@ Atuin and bat resolution and login-shell checks run only for the selected plan.
 Place a new setting in the repository, then add a declaration to the manifest
 for its scope. Quote paths with spaces. File sources are relative to the
 checkout and user destinations are relative to the home selected by the engine.
-Use `manifest_platform` for platform-specific declarations, for example
-`if [[ $manifest_platform == synology ]]; then ...; fi`. The catalog supplies
-the platform being evaluated independently of the host platform.
+Use `manifest_platform` for platform-specific declarations and
+`manifest_scope` for installer-specific declarations. For example,
+`[[ $manifest_scope == vim && $manifest_platform == synology ]]` selects
+standalone Vim on Synology. The catalog supplies the scope and platform being
+evaluated independently of the selected plan.
 
 | Declaration | Use |
 | --- | --- |

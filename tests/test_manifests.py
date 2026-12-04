@@ -9,6 +9,13 @@ class ManifestDeclarations(IsolatedTest):
         with manifest.open('a') as stream:
             stream.write('\n' + declarations + '\n')
 
+    def add_vim_declarations(self, declarations):
+        manifest = self.copy_checkout() / 'manifests/vim.sh'
+        original = manifest.read_text()
+        loader = 'file vim/.vimrc .vimrc\n'
+        self.assertTrue(original.endswith(loader))
+        manifest.write_text(original.removesuffix(loader) + declarations + '\n' + loader)
+
     def test_shared_declaration_selects_ubuntu_and_protects_its_catalog_destination(self):
         self.append('ubuntu', 'file ubuntu/.inputrc ".config/example test"')
         self.simulate_platform('Linux', distro='ubuntu')
@@ -34,14 +41,17 @@ source "$1"
 installer_init zsh 'Catalog fixture' --change-shell
 installer_setup
 platform=$2
-manifest_collection=plan manifest_scope=zsh manifest_platform=$platform
+manifest_collection=plan manifest_scope=zsh manifest_platform=$platform manifest_home=$HOME
+plan_entry 'Fixture plan' file "$repo_dir/vim/.vimrc" "$HOME/fixture-plan"
 root_account_home() { printf '%s\\n' "$HOME/root fixture"; }
 plan_app_configs() { echo 'unexpected app planning' >&2; return 77; }
 plan_shell_change() { echo 'unexpected shell planning' >&2; return 78; }
 collect_declared_targets
-(( plan_size == 0 ))
+(( plan_size == 1 ))
+[[ ${sections[0]} == 'Fixture plan' && ${kinds[0]} == file &&
+   ${sources[0]} == "$repo_dir/vim/.vimrc" && ${targets[0]} == "$HOME/fixture-plan" ]]
 [[ $platform == "$2" && $manifest_collection == plan && $manifest_scope == zsh && $manifest_platform == "$2" ]]
-[[ $- == *e* ]]
+[[ $manifest_home == "$HOME" && $- == *e* ]]
 printf '%s\\n' "${declared_targets[@]}"
 """, 'catalog', str(self.checkout / 'install-zsh-config.sh'), platform])
         self.assertEqual(before, snapshot_tree(self.root))
@@ -98,6 +108,88 @@ fi
                     self.assertIn('overlaps a declared destination', result.stderr)
                     del self.env[variable]
         self.assertEqual(before, snapshot_tree(self.root))
+
+    def test_catalog_covers_vim_platforms_and_both_install_scopes(self):
+        platforms = ('macos', 'ubuntu', 'linux', 'synology', 'cygwin', 'other')
+        platform_declarations = ''.join(f'''
+if [[ $manifest_platform == {platform} ]]; then
+    file vim/coc-settings.json .vim/{platform}/config.toml
+    file vim/coc-settings.json .vim/shared
+fi
+''' for platform in platforms)
+        self.add_vim_declarations(platform_declarations + '''
+if [[ $manifest_scope == vim ]]; then
+    file vim/coc-settings.json .vim/standalone/config.toml
+fi
+if [[ $manifest_scope == macos ]]; then
+    file vim/coc-settings.json .vim/integrated/config.toml
+fi
+if [[ $manifest_scope == vim && $manifest_platform == synology ]]; then
+    file vim/coc-settings.json .vim/synology-standalone/config.toml
+fi
+''')
+        variants = set(platforms) | {'standalone', 'integrated', 'synology-standalone'}
+        destinations = {variant: str(self.home / '.vim' / variant / 'config.toml') for variant in variants}
+        for host in ('linux', 'macos'):
+            with self.subTest(catalog_host=host):
+                paths = self.catalog(host)
+                self.assertEqual(set(destinations.values()) - set(paths), set())
+                self.assertEqual(paths.count(str(self.home / '.vim/shared')), 1)
+                self.assertEqual(paths.count(str(self.home / '.vim/dotvim/config/paths.vim')), 1)
+
+        for installer, kernel, selected in (
+            ('vim', 'Linux', {'linux', 'standalone'}),
+            ('vim', 'Darwin', {'macos', 'standalone'}),
+            ('vim', 'FreeBSD', {'other', 'standalone'}),
+            ('mac', 'Darwin', {'macos', 'integrated'}),
+        ):
+            with self.subTest(installer=installer, kernel=kernel):
+                self.simulate_platform(kernel)
+                output = self.run_installer(installer, '--dry-run', '--verbose').stdout
+                targets = [line.split(' -> ', 1)[1].removesuffix(' (missing)')
+                           for line in output.splitlines() if line.startswith('[INFO] Source: ')]
+                self.assertEqual(selected, {name for name, path in destinations.items() if path in targets})
+                vim_loader = targets.index(str(self.home / '.vimrc'))
+                self.assertTrue(all(targets.index(destinations[name]) < vim_loader for name in selected))
+                if installer == 'mac':
+                    self.assertIn(str(self.home / '.zsh/.zshrc'), targets[vim_loader + 1:])
+                    self.assertEqual(targets[-1], str(self.home / '.zshenv'))
+                else:
+                    self.assertEqual(vim_loader, len(targets) - 1)
+
+        self.simulate_platform('FreeBSD')
+        rejection = self.run_installer('zsh', '--dry-run', code=1)
+        self.assertIn('This installer requires zsh (detected other)', rejection.stderr)
+
+        self.simulate_platform('Darwin')
+        before = snapshot_tree(self.root)
+        for variable, value, declared in (
+            ('ATUIN_CONFIG_DIR', self.home / '.vim/linux', destinations['linux']),
+            ('BAT_CONFIG_PATH', destinations['other'], destinations['other']),
+            ('BAT_CONFIG_PATH', self.home / '.vim/standalone', destinations['standalone']),
+            ('BAT_CONFIG_PATH', destinations['integrated'] + '/child', destinations['integrated']),
+            ('BAT_CONFIG_PATH', destinations['synology-standalone'], destinations['synology-standalone']),
+        ):
+            with self.subTest(variable=variable, value=value):
+                self.env[variable] = str(value)
+                try:
+                    for flags in ((), ('--dry-run',)):
+                        result = self.run_installer('zsh', '--force', *flags, code=1)
+                        self.assertIn('overlaps a declared destination', result.stderr)
+                        self.assertIn(declared, result.stderr)
+                        self.assertEqual(before, snapshot_tree(self.root))
+                finally:
+                    del self.env[variable]
+
+    def test_catalog_fails_for_invalid_alternate_vim_declaration(self):
+        self.add_vim_declarations('''
+if [[ $manifest_scope == vim && $manifest_platform == other ]]; then
+    file vim/coc-settings.json ../unsafe-vim-target
+fi
+''')
+        (self.home / '.zshenv').write_text('user configuration\n')
+        self.mock_command('mkdir', 'touch "$HOME/attempted-write"; exit 77')
+        self.assert_catalog_failure('Invalid HOME-relative destination: ../unsafe-vim-target')
 
     def test_zsh_reserves_missing_vim_and_other_static_sources(self):
         checkout = self.copy_checkout()

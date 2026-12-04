@@ -29,6 +29,8 @@ detect_platform() {
 }
 
 zsh_platforms=(macos ubuntu linux synology cygwin)
+# All possible classifier results, including the fallback used by standalone Vim.
+known_platforms=("${zsh_platforms[@]}" other)
 
 require_platform() {
     case "$1:$platform" in
