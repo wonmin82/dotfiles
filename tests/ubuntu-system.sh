@@ -56,3 +56,30 @@ rm /etc/fonts/local.conf
 ln -s /etc/passwd /etc/fonts/local.conf
 if run_system --force; then exit 1; fi
 [[ $(readlink /etc/fonts/local.conf) == /etc/passwd ]]
+
+# Root must apply the Unknown Atuin policy without running either application.
+app_test=$(mktemp -d)
+mkdir "$app_test/bin" "$app_test/home"
+export APP_TEST_TRACE="$app_test/application-ran"
+cat > "$app_test/bin/atuin" <<'APP'
+#!/bin/bash
+touch "$APP_TEST_TRACE"
+printf '%s\n' 'atuin 18.24.0'
+APP
+cp "$app_test/bin/atuin" "$app_test/bin/bat"
+chmod +x "$app_test/bin/atuin" "$app_test/bin/bat"
+run_root_zsh() {
+    HOME="$app_test/home" PATH="$app_test/bin:/usr/bin:/bin" /bin/bash /src/install-zsh-config.sh "$@"
+}
+if run_root_zsh --force --dry-run > "$app_test/out" 2> "$app_test/err"; then exit 1; fi
+grep -Fq 'Set ATUIN_CONFIG_DIR explicitly' "$app_test/err"
+legacy="$app_test/home/.config/atuin/config.toml"
+mkdir -p "${legacy%/*}"
+printf '%s\n' 'existing Atuin settings' > "$legacy"
+preview=$(run_root_zsh --dry-run --verbose)
+grep -Fq -- "-> $legacy (" <<< "$preview"
+preview=$(ATUIN_CONFIG_DIR="$app_test/home/explicit" ATUIN_HOME=relative run_root_zsh --dry-run --verbose)
+grep -Fq -- "-> $app_test/home/explicit/config.toml (" <<< "$preview"
+if ATUIN_CONFIG_DIR="$app_test/outside" run_root_zsh --dry-run 2> "$app_test/err"; then exit 1; fi
+grep -Fq 'Application paths outside HOME require a regular user' "$app_test/err"
+[[ ! -e $APP_TEST_TRACE && ! -e $app_test/home/.zshenv && ! -e $app_test/home/.config/bat/config ]]

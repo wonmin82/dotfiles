@@ -1,4 +1,5 @@
 import os
+import shlex
 
 from support import IsolatedTest, snapshot_tree
 
@@ -7,10 +8,41 @@ class ApplicationConfigs(IsolatedTest):
     def setUp(self):
         super().setUp()
         self.simulate_platform('Linux')
+        self.legacy = self.home / '.config/atuin/config.toml'
+        self.modern = self.home / '.atuin/config.toml'
+        self.version_calls = self.fixtures / 'atuin-version-calls'
+        self.addCleanup(lambda: self.assertFalse((self.home / 'ran-an-application').exists()))
 
     def forbid_app_execution(self):
         for name in ('atuin', 'bat'):
             self.mock_command(name, 'touch "$HOME/ran-an-application"; exit 99')
+
+    def mock_atuin_version(self, version, *, code=0):
+        self.forbid_app_execution()
+        self.version_calls.unlink(missing_ok=True)
+        self.mock_command('atuin', f"""
+if [[ $# != 1 || $1 != --version || ! /dev/fd/0 -ef /dev/null ]]; then
+    touch "$HOME/ran-an-application"
+    exit 99
+fi
+printf '%s\\n' "$1" >> {shlex.quote(str(self.version_calls))}
+printf '%s\\n' 'mock Atuin stderr' >&2
+printf '%b\\n' {shlex.quote(version)}
+exit {code}
+""")
+
+    def assert_version_calls(self, count):
+        calls = self.version_calls.read_text().splitlines() if self.version_calls.exists() else []
+        self.assertEqual(calls, ['--version'] * count)
+
+    def assert_atuin_plan(self, result, target):
+        if target is None:
+            self.assertIn('[WARN] Skipping Atuin because its active path is ambiguous.', result.stderr)
+            self.assertNotIn('/atuin/config.toml ->', result.stdout)
+        else:
+            self.assertNotIn('ambiguous', result.stderr)
+            self.assertIn(f'/atuin/config.toml -> {target} (', result.stdout)
+        self.assertNotIn('mock Atuin stderr', result.stdout + result.stderr)
 
     def test_missing_programs_choose_fresh_legacy_and_bat_defaults(self):
         self.env['XDG_CONFIG_HOME'] = str(self.xdg / 'config')
@@ -33,14 +65,20 @@ class ApplicationConfigs(IsolatedTest):
         (self.home / '.vimrc.local').write_text('my configuration')
         overrides = (
             ('ATUIN_CONFIG_DIR', {'ATUIN_HOME': str(self.work / 'atuin')}),
-            ('ATUIN_HOME', {}),
             ('BAT_CONFIG_PATH', {'BAT_CONFIG_DIR': str(self.work / 'bat')}),
             ('BAT_CONFIG_DIR', {}),
+            ('ATUIN_HOME', {}),
         )
         modes = ((), ('--force',), ('--dry-run',), ('--force', '--dry-run'))
-        before = snapshot_tree(self.root)
         for variable, lower in overrides:
-            for value in ('', 'relative'):
+            if variable == 'ATUIN_HOME':
+                # An absent binary makes this validation independent of its version.
+                (self.bin / 'atuin').unlink()
+            before = snapshot_tree(self.root)
+            values = ('', 'relative')
+            if variable == 'ATUIN_CONFIG_DIR':
+                values += (f'{self.work}/../unsafe',)
+            for value in values:
                 self.env.update(lower)
                 self.env[variable] = value
                 for flags in modes:
@@ -81,7 +119,7 @@ class ApplicationConfigs(IsolatedTest):
         self.assertEqual(saved.read_text(), 'old explicit file')
 
     def test_ambiguity_is_consistent_for_preview_and_installation(self):
-        self.forbid_app_execution()
+        self.mock_atuin_version('unrecognized version')
         before = snapshot_tree(self.home)
         for force in (True, False):
             flags = ('--force',) if force else ()
@@ -91,11 +129,13 @@ class ApplicationConfigs(IsolatedTest):
             applied = self.run_installer('zsh', *flags, code=int(force))
             self.assertEqual(preview.stderr, applied.stderr)
         self.assertTrue((self.home / '.zshenv').exists())
+        self.assert_file_matches(self.home / '.config/bat/config', 'common/.config/bat/config')
         self.assertFalse((self.home / 'ran-an-application').exists())
         self.assertFalse((self.home / '.config/atuin/config.toml').exists())
+        self.assert_version_calls(4)
 
     def test_existing_legacy_layout_only_updates_config_files(self):
-        self.forbid_app_execution()
+        self.mock_atuin_version('atuin 18.23.0')
         config = self.home / '.config/atuin/config.toml'
         config.parent.mkdir(parents=True)
         config.write_text('old config')
@@ -109,16 +149,18 @@ class ApplicationConfigs(IsolatedTest):
         self.assertFalse((self.home / 'ran-an-application').exists())
         self.assertEqual((self.backup_runs()[0] / 'home/.config/atuin/config.toml').read_text(),
                          'old config')
+        self.assert_version_calls(2)
 
     def test_explicit_atuin_home_without_program_and_unconfirmed_support(self):
         self.env.update(ATUIN_HOME=str(self.work / 'atuin'), BAT_CONFIG_DIR=str(self.work / 'bat'))
         self.run_installer('zsh')
         self.assert_file_matches(self.work / 'atuin/config.toml', 'common/.config/atuin/config.toml')
         self.assert_file_matches(self.work / 'bat/config', 'common/.config/bat/config')
-        self.forbid_app_execution()
+        self.mock_atuin_version('atuin 18.25.0', code=3)
         before = snapshot_tree(self.home)
         self.run_installer('zsh', '--force', code=1)
         self.assertEqual(before, snapshot_tree(self.home))
+        self.assert_version_calls(1)
 
     def test_two_existing_layouts_require_confirmation(self):
         for name in ('.config/atuin/config.toml', '.atuin/config.toml'):
@@ -128,6 +170,248 @@ class ApplicationConfigs(IsolatedTest):
         result = self.run_installer('zsh', '--force', '--dry-run', code=1)
         self.assertIn('Set ATUIN_CONFIG_DIR explicitly', result.stderr)
         self.assertFalse((self.home / '.zshenv').exists())
+
+    def test_version_formats_select_release_families(self):
+        cases = {
+            self.legacy: ('17.99.0', '18.23.0', '18.23.1-beta.1', '018.008.009'),
+            self.modern: (
+                '18.24.0-alpha.1', '18.24.0', '18.25.0-beta.1', '18.25.0-rc.1',
+                '18.25.0+build.123', '18.25.0-beta.1+build.123', '18.25.0 (a1b2c3d)',
+                '18.25.0 (NO_GIT)', '18.25.0-beta.1 (A1B2C3D)',
+                '18.25.0-beta.1+build.123 (NO_GIT)',
+                '18.25.0 (' + 'abcdef0123456789' * 4 + ')',
+                '19.0.0', '20.0.0-alpha.1', '000000018.000000024.000000000',
+            ),
+            None: (
+                '', '18.24', '18.24.x', '18.24.0-rc..1', '18.24.0+build.',
+                '18.24.0 extra', '18.24.0 (not-a-sha)', '18.24.0\nother text',
+                '18.24.0\natuin 18.24.0', '18.24.0\n ', r'18.\000024.0',
+                '18446744073709551616.24.0', '18.18446744073709551616.0',
+                '18.24.18446744073709551616',
+            ),
+        }
+        before = snapshot_tree(self.home)
+        for path, versions in cases.items():
+            for version in versions:
+                with self.subTest(version=version):
+                    self.mock_atuin_version(f'atuin {version}')
+                    self.assert_atuin_plan(self.run_installer('zsh', '-n', '-v'), path)
+                    self.assert_version_calls(1)
+        self.assertEqual(before, snapshot_tree(self.home))
+
+    def test_release_families_choose_paths_for_existing_layouts(self):
+        cases = (
+            ('atuin 18.23.0', (self.legacy,) * 4),
+            ('atuin 18.24.0', (self.modern, self.legacy, self.modern, self.modern)),
+            (None, (self.legacy, self.legacy, self.modern, None)),
+            ('atuin 18.24.0 but invalid', (None, self.legacy, None, None)),
+        )
+        for path in (self.legacy, self.modern):
+            path.parent.mkdir(parents=True)
+        for version, expected in cases:
+            if version is None:
+                (self.bin / 'atuin').unlink()
+                self.version_calls.unlink()
+            else:
+                self.mock_atuin_version(version)
+            for (has_legacy, has_modern), target in zip(
+                    ((False, False), (True, False), (False, True), (True, True)), expected):
+                with self.subTest(version=version, legacy=has_legacy, modern=has_modern):
+                    for present, path in ((has_legacy, self.legacy), (has_modern, self.modern)):
+                        if present:
+                            path.write_text('existing configuration')
+                        else:
+                            path.unlink(missing_ok=True)
+                    self.assert_atuin_plan(self.run_installer('zsh', '-n', '-v'), target)
+            self.assert_version_calls(0 if version is None else 4)
+
+    def test_modern_uses_current_xdg_when_default_legacy_file_exists(self):
+        self.env['XDG_CONFIG_HOME'] = f'{self.xdg}/config/'
+        legacy = self.xdg / 'config/atuin/config.toml'
+        self.legacy.parent.mkdir(parents=True)
+        self.legacy.write_text('previous XDG default')
+        for version in ('atuin 18.24.0', 'unrecognized version'):
+            with self.subTest(version=version):
+                self.mock_atuin_version(version)
+                self.assert_atuin_plan(self.run_installer('zsh', '-n', '-v'), legacy)
+                self.assert_version_calls(1)
+        self.assertFalse(legacy.exists())
+        self.assertFalse(self.modern.exists())
+        self.legacy.unlink()
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text('current XDG settings')
+        self.mock_atuin_version('atuin 18.24.0')
+        self.assert_atuin_plan(self.run_installer('zsh', '-n', '-v'), legacy)
+        self.assert_version_calls(1)
+
+    def test_custom_home_precedence_and_legacy_ignores_unused_target_types(self):
+        custom = self.work / 'Atuin override/config.toml'
+        self.env['ATUIN_HOME'] = f'{custom.parent}/'
+        for path in (self.legacy, self.modern):
+            path.parent.mkdir(parents=True)
+            path.write_text('existing configuration')
+        self.mock_atuin_version('atuin 18.24.0')
+        self.assert_atuin_plan(self.run_installer('zsh', '-n', '-v'), custom)
+        self.assert_version_calls(1)
+
+        custom.parent.mkdir()
+        custom.mkdir()
+        self.mock_atuin_version('atuin 18.23.0')
+        self.assert_atuin_plan(self.run_installer('zsh', '-n', '-v'), self.legacy)
+        self.assert_version_calls(1)
+
+        self.env['ATUIN_HOME'] = f'{self.legacy.parent}/'
+        self.mock_atuin_version('unrecognized version')
+        self.assert_atuin_plan(self.run_installer('zsh', '-n', '-v'), self.legacy)
+        self.assert_version_calls(1)
+
+    def test_invalid_custom_home_depends_on_release_family(self):
+        before = snapshot_tree(self.home)
+        for version, accepts in (('atuin 18.23.0', True), ('atuin 18.24.0', False),
+                                 ('unrecognized version', False)):
+            self.mock_atuin_version(version)
+            for value in ('', 'relative', f'{self.work}/../unsafe'):
+                with self.subTest(version=version, value=value):
+                    self.env['ATUIN_HOME'] = value
+                    result = self.run_installer('zsh', '-n', '-v', code=int(not accepts))
+                    if accepts:
+                        self.assert_atuin_plan(result, self.legacy)
+                    else:
+                        self.assertIn('[ERROR] ATUIN_HOME must be a non-empty absolute', result.stderr)
+                        self.assertNotIn('ambiguous', result.stderr)
+            self.assert_version_calls(3)
+        self.assertEqual(before, snapshot_tree(self.home))
+
+    def test_ambiguous_custom_home_must_pass_safety_checks(self):
+        self.mock_atuin_version('unrecognized version')
+        custom = self.work / 'atuin/config.toml'
+        custom.parent.mkdir()
+        self.env['ATUIN_HOME'] = str(custom.parent)
+        custom.write_text('user settings')
+        custom.chmod(0o666)
+        before = snapshot_tree(self.work)
+        for flags in ((), ('-f', '-n')):
+            result = self.run_installer('zsh', *flags, code=1)
+            self.assertIn('Unsafe owner or permissions', result.stderr)
+            self.assertNotIn('ambiguous', result.stderr)
+        self.assert_version_calls(2)
+        self.assertEqual(before, snapshot_tree(self.work))
+        self.assertFalse((self.home / '.zshenv').exists())
+        self.assertFalse((self.home / '.config/bat/config').exists())
+
+    def test_modern_existence_follows_links_but_installation_rejects_them(self):
+        self.legacy.parent.mkdir(parents=True)
+        self.legacy.write_text('safe legacy configuration')
+        self.modern.parent.mkdir()
+        target = self.work / 'link target'
+        self.modern.symlink_to(target)
+        self.mock_atuin_version('atuin 18.24.0')
+        self.assert_atuin_plan(self.run_installer('zsh', '-n', '-v'), self.legacy)
+
+        target.write_text('unmanaged')
+        before = snapshot_tree(self.home)
+        for flags in ((), ('-f', '-n')):
+            result = self.run_installer('zsh', *flags, code=1)
+            self.assertIn('found a symbolic link', result.stderr)
+            self.assertIn(str(self.modern), result.stderr)
+            self.assertNotIn('ambiguous', result.stderr)
+        self.assertEqual(target.read_text(), 'unmanaged')
+        self.assertEqual(before, snapshot_tree(self.home))
+        self.assert_version_calls(3)
+
+        target.unlink()
+        (self.bin / 'atuin').unlink()
+        self.assert_atuin_plan(self.run_installer('zsh', '-n', '-v'), None)
+
+    def test_bat_protects_potential_atuin_paths_before_probing(self):
+        self.mock_atuin_version('atuin 18.23.0')
+        custom = self.work / 'atuin'
+        xdg = self.xdg / 'config'
+        self.env.update(ATUIN_HOME=str(custom), XDG_CONFIG_HOME=str(xdg))
+        before = snapshot_tree(self.root)
+        for path in (self.legacy, self.modern, xdg / 'atuin/config.toml', custom / 'config.toml'):
+            with self.subTest(path=path):
+                self.env['BAT_CONFIG_PATH'] = str(path)
+                result = self.run_installer('zsh', code=1)
+                self.assertIn('[ERROR] bat configuration overlaps', result.stderr)
+                self.assertNotIn('ambiguous', result.stderr)
+                self.assertEqual(before, snapshot_tree(self.root))
+        self.env['ATUIN_CONFIG_DIR'] = str(self.home / 'explicit')
+        self.assert_atuin_plan(self.run_installer('zsh', '-n', '-v'), self.home / 'explicit/config.toml')
+        self.assert_version_calls(0)
+        self.assertEqual(before, snapshot_tree(self.root))
+
+    def test_preflight_and_unrelated_installers_do_not_run_atuin(self):
+        self.forbid_app_execution()
+        for script, kernel, distro in (('vim', 'Linux', 'linux'), ('ubuntu', 'Linux', 'ubuntu'),
+                                       ('cygwin', 'CYGWIN_NT', 'linux'), ('synology', 'Linux', 'synology')):
+            with self.subTest(script=script):
+                self.simulate_platform(kernel, distro=distro)
+                self.run_installer(script, '-n')
+        self.simulate_platform('Linux')
+        self.env['XDG_CONFIG_HOME'] = 'relative'
+        self.assertIn('Unsafe XDG_CONFIG_HOME', self.run_installer('zsh', code=1).stderr)
+        del self.env['XDG_CONFIG_HOME']
+        bat = self.home / '.config/bat/config'
+        bat.mkdir(parents=True)
+        self.assertIn('unsupported file type', self.run_installer('zsh', code=1).stderr)
+        bat.rmdir()
+
+        self.copy_checkout()
+        for source in ('common/.config/atuin/config.toml', 'zsh/.zshenv'):
+            path = self.checkout / source
+            content = path.read_bytes()
+            path.unlink()
+            self.assertIn('Missing or unreadable source', self.run_installer('zsh', code=1).stderr)
+            path.write_bytes(content)
+        (self.home / '.zshenv').mkdir()
+        self.assertIn('unsupported file type', self.run_installer('zsh', code=1).stderr)
+        (self.home / '.zshenv').rmdir()
+        (self.home / '.zshenv').write_text('existing startup file')
+        (self.home / '.dotfiles-backup').symlink_to(self.work)
+        before = snapshot_tree(self.root)
+        self.assertIn('Backup directory', self.run_installer('zsh', '-f', code=1).stderr)
+        self.assertEqual(before, snapshot_tree(self.root))
+
+    def test_probe_uses_path_executable_and_redirects_stdin(self):
+        self.mock_atuin_version('atuin 18.24.0')
+        fixture = '''
+atuin() { touch "$HOME/ran-an-application"; return 99; }
+export -f atuin
+exec "$@" </dev/zero
+'''
+        result = self.run_command(['/bin/bash', '-c', fixture, 'fixture',
+                                   *self.installer_command('zsh', '-n', '-v')])
+        self.assert_atuin_plan(result, self.modern)
+        self.assert_version_calls(1)
+
+    def test_modern_plan_runs_once_for_zsh_and_mac_in_each_mode(self):
+        self.mock_atuin_version('atuin 18.24.0 (NO_GIT)')
+        for path in (self.legacy, self.modern):
+            path.parent.mkdir(parents=True)
+            path.write_text('original settings')
+        before = snapshot_tree(self.home)
+        self.assert_atuin_plan(self.run_installer('zsh', '-f', '-n', '-v'), self.modern)
+        self.assertEqual(before, snapshot_tree(self.home))
+        self.run_installer('zsh')
+        self.assertEqual(self.modern.read_text(), 'original settings')
+        self.assert_version_calls(2)
+
+        self.simulate_platform('Darwin')
+        before = snapshot_tree(self.home)
+        self.assert_atuin_plan(self.run_installer('mac', '-f', '-n', '-v'), self.modern)
+        self.assertEqual(before, snapshot_tree(self.home))
+        self.run_installer('mac', '-f')
+        self.assert_file_matches(self.modern, 'common/.config/atuin/config.toml')
+        self.assertEqual(self.legacy.read_text(), 'original settings')
+        self.assert_version_calls(4)
+        before = snapshot_tree(self.home)
+        self.run_installer('mac', '-f')
+        self.assertEqual(before, snapshot_tree(self.home))
+        self.assert_version_calls(5)
+        backup, = self.backup_runs()
+        self.run_command(['/bin/cp', '-p', str(backup / 'home/.atuin/config.toml'), str(self.modern)])
+        self.assertEqual(self.modern.read_text(), 'original settings')
 
     def test_cross_installer_destinations_are_reserved_even_when_missing(self):
         for script, kernel in (('zsh', 'Linux'), ('mac', 'Darwin')):

@@ -36,37 +36,96 @@ plan_app_file() {
     validate_app_file "$2" && plan_entry 'Application configuration' app "$repo_dir/$1" "$2"
 }
 
-# Use the legacy location when both layouts select it. The presence of an
-# executable alone cannot establish that it understands the newer layout.
-atuin_config_path() {
-    local legacy=$1 modern=$2 default_legacy="$HOME/.config/atuin/config.toml"
-    local custom_home=$3 installed=0
-    if [[ ${ATUIN_CONFIG_DIR+x} ]]; then
-        printf '%s/config.toml\n' "${ATUIN_CONFIG_DIR%/}"
-        return
-    fi
-    if type -P atuin >/dev/null; then installed=1; fi
-    if [[ -n $custom_home ]]; then
-        if (( installed )) && [[ $custom_home != "$legacy" ]]; then return 1; fi
-        printf '%s\n' "$custom_home"
-    elif [[ -e $modern || -L $modern ]]; then
-        if (( installed )) || [[ -e $legacy || -L $legacy || -e $default_legacy || -L $default_legacy ]]; then
-            return 1
+atuin_config_layout() {
+    local executable=$1 version major minor
+    local LC_ALL=C
+    # Limit each numeric component to nine decimal digits before arithmetic.
+    local version_pattern='^atuin[[:blank:]]+([0-9]{1,9})\.([0-9]{1,9})\.[0-9]{1,9}(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?([[:blank:]]+\(([0-9a-fA-F]+|NO_GIT)\))?[[:blank:]]*$'
+    if [[ -z $executable ]]; then
+        printf '%s\n' absent
+    elif (( EUID == 0 )) || ! version=$(
+        set -o pipefail
+        "$executable" --version </dev/null 2>/dev/null | {
+            # Command substitution would silently strip NUL bytes on Bash 3.2.
+            if IFS= read -r -d '' version; then exit 1; fi
+            printf '%s' "$version"
+        }
+    ) || [[ ! $version =~ $version_pattern ]]; then
+        printf '%s\n' unknown
+    else
+        major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]}
+        if (( 10#$major > 18 || (10#$major == 18 && 10#$minor >= 24) )); then
+            printf '%s\n' modern
+        else
+            printf '%s\n' legacy
         fi
+    fi
+}
+
+atuin_modern_config_path() {
+    local legacy=$1 modern=$2 default_legacy=$3 custom_home=$4
+    if [[ -n $custom_home ]]; then
+        printf '%s\n' "$custom_home"
+    elif [[ -e $modern ]]; then
         printf '%s\n' "$modern"
-    elif (( ! installed )) || [[ -e $legacy || -L $legacy || -e $default_legacy || -L $default_legacy ]]; then
+    elif [[ -e $legacy || -e $default_legacy ]]; then
+        # A default legacy file keeps Atuin on XDG even when XDG has moved.
         printf '%s\n' "$legacy"
     else
-        return 1
+        printf '%s\n' "$modern"
     fi
+}
+
+atuin_config_path() {
+    local legacy=$1 modern=$2 default_legacy=$3 custom_home=$4 executable=$5
+    local layout modern_path
+    layout=$(atuin_config_layout "$executable") || return 2
+    if [[ $layout != legacy && ${ATUIN_HOME+x} && -z $custom_home ]]; then
+        install_log ERROR 'ATUIN_HOME must be a non-empty absolute directory.'
+        return 2
+    fi
+    case $layout in
+        legacy) printf '%s\n' "$legacy" || return 2 ;;
+        modern) atuin_modern_config_path "$legacy" "$modern" "$default_legacy" "$custom_home" || return 2 ;;
+        absent)
+            if [[ -n $custom_home ]]; then
+                printf '%s\n' "$custom_home" || return 2
+            elif [[ -e $modern || -L $modern ]]; then
+                if [[ -e $legacy || -L $legacy || -e $default_legacy || -L $default_legacy ]]; then
+                    return 1
+                fi
+                printf '%s\n' "$modern" || return 2
+            else
+                printf '%s\n' "$legacy" || return 2
+            fi
+            ;;
+        unknown)
+            # Validate a custom destination even when the layouts disagree.
+            if [[ -n $custom_home ]]; then
+                validate_app_file "$custom_home" || return 2
+                if ! inspect_target app "$custom_home"; then install_log ERROR "$file_error"; return 2; fi
+            fi
+            modern_path=$(atuin_modern_config_path "$legacy" "$modern" "$default_legacy" "$custom_home") || return 2
+            # Both paths have already been normalized without following links.
+            [ "$legacy" = "$modern_path" ] || return 1
+            printf '%s\n' "$legacy" || return 2
+            ;;
+        *) install_log ERROR 'Atuin configuration path resolution failed.'; return 2 ;;
+    esac
 }
 
 plan_app_configs() {
     local atuin_source=$1 bat_source=$2
-    local xdg=${XDG_CONFIG_HOME:-$HOME/.config} atuin bat custom_home='' candidate
-    if [[ ${ATUIN_CONFIG_DIR+x} && $ATUIN_CONFIG_DIR != /* ]]; then
-        install_log ERROR 'ATUIN_CONFIG_DIR must be a non-empty absolute directory.'
-        return 1
+    local xdg=${XDG_CONFIG_HOME:-$HOME/.config} atuin='' bat executable custom_home='' candidate status=0
+    local legacy modern="$HOME/.atuin/config.toml" default_legacy="$HOME/.config/atuin/config.toml"
+    if [[ ${ATUIN_CONFIG_DIR+x} ]]; then
+        if ! absolute_path "${ATUIN_CONFIG_DIR%/}"; then
+            install_log ERROR 'ATUIN_CONFIG_DIR must be a non-empty absolute directory.'
+            return 1
+        fi
+        atuin="${ATUIN_CONFIG_DIR%/}/config.toml"
+    elif [[ ${ATUIN_HOME+x} ]] && absolute_path "${ATUIN_HOME%/}"; then
+        custom_home="${ATUIN_HOME%/}/config.toml"
     fi
     xdg=${xdg%/}
     if ! absolute_path "$xdg"; then
@@ -76,6 +135,7 @@ plan_app_configs() {
         fi
         xdg="$HOME/.config"
     fi
+    legacy="$xdg/atuin/config.toml"
     if [[ ${BAT_CONFIG_PATH+x} ]]; then
         if ! absolute_path "$BAT_CONFIG_PATH"; then
             install_log ERROR 'BAT_CONFIG_PATH must be a non-empty absolute file path.'
@@ -98,29 +158,7 @@ plan_app_configs() {
         return 1
     fi
     validate_app_file "$bat" || return 1
-    if [[ ! ${ATUIN_CONFIG_DIR+x} && ${ATUIN_HOME+x} ]]; then
-        if ! absolute_path "${ATUIN_HOME%/}"; then
-            install_log ERROR 'ATUIN_HOME must be a non-empty absolute directory.'
-            return 1
-        fi
-        custom_home="${ATUIN_HOME%/}/config.toml"
-        # Validate a supplied destination even when its use requires confirmation.
-        validate_app_file "$custom_home" || return 1
-        if ! inspect_target app "$custom_home"; then install_log ERROR "$file_error"; return 1; fi
-    fi
-    if atuin=$(atuin_config_path "$xdg/atuin/config.toml" "$HOME/.atuin/config.toml" "$custom_home"); then
-        plan_app_file "$atuin_source" "$atuin" || return 1
-        atuin_target=$atuin
-    else
-        if (( force )); then
-            install_log ERROR 'Cannot determine a safe Atuin configuration path. Set ATUIN_CONFIG_DIR explicitly.'
-            return 1
-        fi
-        install_log WARN 'Skipping Atuin because its active path is ambiguous. Set ATUIN_CONFIG_DIR explicitly.'
-        skipped_files=$((skipped_files + 1))
-    fi
-
-    for candidate in "$HOME/.atuin/config.toml" "$HOME/.config/atuin/config.toml" "$xdg/atuin/config.toml"; do
+    for candidate in "$modern" "$default_legacy" "$legacy"; do
         if paths_overlap "$bat" "$candidate"; then
             install_log ERROR "bat configuration overlaps an Atuin configuration path: $bat"
             return 1
@@ -130,5 +168,34 @@ plan_app_configs() {
         install_log ERROR "bat configuration overlaps ATUIN_HOME: $bat"
         return 1
     fi
+    if [[ -z $atuin ]]; then
+        executable=$(builtin type -P atuin) || executable=''
+        if [[ -n $executable ]] && (( EUID != 0 )); then
+            # Inspect the unconditional entries and a temporary bat entry
+            # before probing. Keep the final plan in declaration order.
+            if ! inspect_source "$repo_dir/$atuin_source" file; then
+                install_log ERROR "$file_error"
+                return 1
+            fi
+            (plan_entry 'Application configuration' app "$repo_dir/$bat_source" "$bat" && refresh_plan) || return 1
+        fi
+        atuin=$(atuin_config_path "$legacy" "$modern" "$default_legacy" "$custom_home" "$executable") || status=$?
+    fi
+    case $status in
+        0)
+            plan_app_file "$atuin_source" "$atuin" || return 1
+            atuin_target=$atuin
+            ;;
+        1)
+            if (( force )); then
+                install_log ERROR 'Cannot determine a safe Atuin configuration path. Set ATUIN_CONFIG_DIR explicitly.'
+                return 1
+            fi
+            install_log WARN 'Skipping Atuin because its active path is ambiguous. Set ATUIN_CONFIG_DIR explicitly.'
+            skipped_files=$((skipped_files + 1))
+            ;;
+        2) return 1 ;;
+        *) install_log ERROR 'Atuin configuration path resolution failed.'; return 1 ;;
+    esac
     plan_entry 'Application configuration' app "$repo_dir/$bat_source" "$bat"
 }

@@ -34,6 +34,7 @@ load_manifest() {
     local manifest_name=$1 manifest_section=$2 manifest_failed=0
     local config transfer_configs terminal mapping runtime_path runtime_source runtime_destination
     local script="$repo_dir/manifests/$manifest_name.sh" restore_errexit=0
+    local app_index=-1 app_sources=()
     if ! inspect_source "$script" file; then install_log ERROR "$file_error"; return 1; fi
     # Bash 3.2 can exit from a nested source before the catalog caller can
     # report failure. Declarations latch errors for this sourcing context.
@@ -41,6 +42,18 @@ load_manifest() {
     # Manifest files are also linted directly.
     # shellcheck source=/dev/null
     source "$script" || manifest_failed=1
+    if (( ! manifest_failed && app_index >= 0 )); then
+        # Resolve apps after static declarations, then retain publication order.
+        local app_start=$plan_size following=$((plan_size - app_index))
+        if plan_app_configs "${app_sources[@]}"; then
+            sections=("${sections[@]:0:app_index}" "${sections[@]:app_start}" "${sections[@]:app_index:following}")
+            kinds=("${kinds[@]:0:app_index}" "${kinds[@]:app_start}" "${kinds[@]:app_index:following}")
+            sources=("${sources[@]:0:app_index}" "${sources[@]:app_start}" "${sources[@]:app_index:following}")
+            targets=("${targets[@]:0:app_index}" "${targets[@]:app_start}" "${targets[@]:app_index:following}")
+        else
+            manifest_failed=1
+        fi
+    fi
     if (( restore_errexit )); then set -e; fi
     (( ! manifest_failed ))
 }
@@ -140,9 +153,13 @@ app_files() {
         manifest_error 'Expected app_files ATUIN_SOURCE BAT_SOURCE with repository-relative paths.'
         return 1
     fi
-    if [[ $manifest_collection == plan ]] && ! plan_app_configs "$1" "$2"; then
-        manifest_failed=1
-        return 1
+    if [[ $manifest_collection == plan ]]; then
+        if (( app_index >= 0 )); then
+            manifest_error 'Expected one app_files declaration per manifest.'
+            return 1
+        fi
+        app_index=$plan_size
+        app_sources=("$1" "$2")
     fi
 }
 
