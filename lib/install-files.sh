@@ -2,12 +2,12 @@
 read_metadata() {
     local path=$1 record
     if [[ $stat_style == bsd ]]; then
-        record=$(stat -f '%d|%i|%u|%g|%OLp|%m|%z|%c' "$path" 2>/dev/null) || return 1
+        record=$(stat -f '%d|%i|%u|%g|%OLp|%l|%m|%z|%c' "$path" 2>/dev/null) || return 1
     else
-        record=$(stat -c '%d|%i|%u|%g|%a|%y|%s|%z' -- "$path" 2>/dev/null) || return 1
+        record=$(stat -c '%d|%i|%u|%g|%a|%h|%y|%s|%z' -- "$path" 2>/dev/null) || return 1
     fi
     local ignored
-    IFS='|' read -r meta_device meta_inode meta_uid meta_gid meta_mode meta_mtime ignored <<< "$record" || return 1
+    IFS='|' read -r meta_device meta_inode meta_uid meta_gid meta_mode meta_links meta_mtime ignored <<< "$record" || return 1
     [[ $meta_mode =~ ^[0-7]+$ ]] || return 1
     metadata=$record
 }
@@ -51,7 +51,7 @@ inspect_target() {
     target_state=missing
     target_stamp=''
     if [[ -L $target ]]; then
-        if [[ $kind == file ]]; then
+        if [[ $kind != link && $kind != initial && ( $kind != loader || $force == 1 ) ]]; then
             file_error="Expected a regular file, found a symbolic link: $target"
             return 1
         fi
@@ -67,6 +67,10 @@ inspect_target() {
             file_error="Cannot inspect target metadata: $target"
             return 1
         fi
+        if [[ $kind == app && $meta_links != 1 ]]; then
+            file_error="Application configuration must be a single-link regular file: $target"
+            return 1
+        fi
         target_stamp="$target_state $metadata"
     fi
 }
@@ -78,8 +82,36 @@ read_link_target() {
     link_target=${value%$'\n.'}
 }
 
+# Case-fold the ASCII managed names even when a path is absent. Existing
+# ancestors are compared by identity to catch equivalent filesystem spellings.
+paths_overlap() (
+    local path=$1 other=$2 ancestor
+    shopt -s nocasematch
+    [[ $path == "$other" || $path == "$other/"* || $other == "$path/"* ]] && return 0
+    for ancestor in "$path" "$other"; do
+        local peer=$other
+        [[ $ancestor != "$other" ]] || peer=$path
+        while [[ -n $ancestor ]]; do
+            if [[ $ancestor -ef $peer ]]; then return 0; fi
+            ancestor=${ancestor%/*}
+        done
+    done
+    return 1
+)
+
+reject_reserved_destination() {
+    if paths_overlap "$reserved_candidate" "$1"; then
+        install_log ERROR "Application configuration overlaps a protected path: $reserved_candidate ($1)"
+        return 1
+    fi
+}
+
 plan_entry() {
     local section=$1 kind=$2 source=$3 target=$4 scope=$5 mode=${6:-644} index
+    if [[ -n ${reserved_candidate-} ]]; then
+        reject_reserved_destination "$target"
+        return
+    fi
     if ! absolute_path "$target" || [[ $target == "$repo_dir" || $target == "$repo_dir/"* ||
             $target == "$user_backup_root" || $target == "$user_backup_root/"* ||
             $target == "$system_backup_root" || $target == "$system_backup_root/"* ]]; then
@@ -87,8 +119,9 @@ plan_entry() {
         return 1
     fi
     for ((index = 0; index < plan_size; index++)); do
-        if [[ $target == "${targets[index]}" || $target == "${targets[index]}/"* ||
-            ${targets[index]} == "$target/"* ]]; then
+        if [[ $kind == app || ${kinds[index]} == app ]] && paths_overlap "$target" "${targets[index]}" ||
+            [[ $target == "${targets[index]}" || $target == "${targets[index]}/"* ||
+                ${targets[index]} == "$target/"* ]]; then
             install_log ERROR "Conflicting installation targets: $target and ${targets[index]}"
             return 1
         fi
@@ -132,6 +165,8 @@ inspect_entry() {
     if [[ $target_state != missing ]]; then
         if [[ $kind == initial ]]; then
             decision=SKIP detail='user-managed'
+        elif [[ $kind == loader && $target_state == link ]]; then
+            decision=SKIP detail='existing startup symlink preserved'
         elif matches_file "$kind" "$source" "$target" "$mode"; then
             decision=SKIP detail='already matches'
         elif [[ $? != 1 ]]; then
@@ -315,7 +350,9 @@ publish_entry() {
         verify_backup "$index" && verify_original "$index" || return 1
         file_error="Cannot replace $target (backup: ${backup_files[index]})"
         if [[ $stat_style == bsd ]]; then
-            mv -fh -- "$stage_file" "$target" || return 1
+            # Passing the parent fixes the basename before rename. A directory
+            # appearing at the destination cannot turn into a container.
+            mv -fh -- "$stage_file" "$dir/" || return 1
         else
             mv -fT -- "$stage_file" "$target" || return 1
         fi

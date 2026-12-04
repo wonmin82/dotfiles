@@ -13,11 +13,7 @@ source "$repo_dir/lib/install-common.sh"
 main() {
     installer_init synology 'Installing Synology configuration' "$@"
     installer_setup && require_platform synology || return 1
-    local file
-    for file in .gitconfig .wgetrc .curlrc; do
-        plan_user_file 'Synology configuration' "common/$file" "$file" || return 1
-    done
-    plan_user_file 'Synology configuration' synology/.tmux.conf .tmux.conf && installer_execute
+    plan_synology_user && installer_execute
 }
 
 main "$@"

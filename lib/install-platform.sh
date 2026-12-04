@@ -5,7 +5,13 @@ detect_platform() {
         Darwin) platform=macos ;;
         CYGWIN*) platform=cygwin ;;
         Linux)
-            if [[ -f /etc/synoinfo.conf ]]; then platform=synology; else platform=linux; fi
+            if [[ -f /etc/synoinfo.conf ]]; then
+                platform=synology
+            elif ubuntu_os_release /etc/os-release; then
+                platform=ubuntu
+            else
+                platform=linux
+            fi
             ;;
         *) platform=other ;;
     esac
@@ -13,8 +19,8 @@ detect_platform() {
 
 require_platform() {
     case "$1:$platform" in
-        macos:macos|ubuntu:linux|cygwin:cygwin|synology:synology|synology:linux) return 0 ;;
-        zsh:macos|zsh:linux|zsh:synology|zsh:cygwin) return 0 ;;
+        macos:macos|ubuntu:ubuntu|cygwin:cygwin|synology:synology) return 0 ;;
+        zsh:macos|zsh:linux|zsh:ubuntu|zsh:synology|zsh:cygwin) return 0 ;;
     esac
     install_log ERROR "This installer requires $1 (detected $platform)."
     return 1
@@ -80,13 +86,11 @@ prepare_ubuntu_identity() {
     fi
 }
 
-require_ubuntu_system() {
+ubuntu_os_release() {
     local line
-    if [[ -r /etc/os-release ]]; then
-        while IFS= read -r line; do
-            case $line in 'ID=ubuntu'|'ID="ubuntu"') return 0 ;; esac
-        done < /etc/os-release
-    fi
-    install_log ERROR 'System configuration requires Ubuntu.'
+    [[ -r $1 ]] || return 1
+    while IFS= read -r line || [[ -n $line ]]; do
+        case $line in 'ID=ubuntu'|'ID="ubuntu"'|"ID='ubuntu'") return 0 ;; esac
+    done < "$1"
     return 1
 }

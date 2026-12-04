@@ -13,11 +13,7 @@ source "$repo_dir/lib/install-common.sh"
 main() {
     installer_init cygwin 'Installing Cygwin configuration' "$@"
     installer_setup && require_platform cygwin || return 1
-    local file
-    for file in .bash_profile .bashrc .inputrc .startxwinrc .minttyrc .gitconfig .tmux.conf; do
-        plan_user_file 'Cygwin configuration' "cygwin/$file" "$file" || return 1
-    done
-    installer_execute
+    plan_cygwin_user && installer_execute
 }
 
 main "$@"

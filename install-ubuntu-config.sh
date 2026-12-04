@@ -9,16 +9,6 @@ readonly repo_dir
 # shellcheck source=lib/install-common.sh
 source "$repo_dir/lib/install-common.sh"
 
-plan_ubuntu_user() {
-    local section='Ubuntu user configuration' file
-    plan_common_user || return 1
-    for file in .bash_aliases .inputrc .clang-format .axelrc; do
-        plan_user_file "$section" "ubuntu/$file" "$file" || return 1
-    done
-    plan_user_file "$section" ubuntu/keyringrc.cfg .config/python_keyring/keyringrc.cfg &&
-        plan_user_file "$section" ubuntu/fonts.conf .config/fontconfig/fonts.conf
-}
-
 plan_ubuntu_system() {
     local section='Ubuntu system configuration' file
     # The root-home copies are already in the user plan when root invoked directly.
@@ -41,14 +31,18 @@ ubuntu_user_phase() {
     installer_setup && require_platform ubuntu && plan_ubuntu_user && installer_execute
 }
 
-install_before_files() {
+ubuntu_run_user() {
     [[ -n $ubuntu_user ]] || return 0
     local counts status=0 child_new child_updated child_skipped child_backups child_warnings child_errors
-    local args=(--no-color)
+    local phase=$1 args=(--no-color)
     if (( force )); then args+=(--force); fi
     if (( dry_run )); then args+=(--dry-run); fi
-    if (( verbose )); then args+=(--verbose); fi
-    if (( quiet )); then args+=(--quiet); fi
+    if (( quiet )) || [[ $phase == preflight ]]; then
+        args+=(--quiet)
+    elif (( verbose )); then
+        args+=(--verbose)
+    fi
+    if [[ $phase == preflight ]]; then args+=(--dry-run); fi
 
     # Positional parameters are expanded by the unprivileged child Bash.
     # shellcheck disable=SC2016
@@ -56,6 +50,7 @@ install_before_files() {
         PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$account_home" \
         /bin/bash -c 'source "$1"; shift; ubuntu_user_phase "$@"' \
         dotfiles-user "$repo_dir/install-ubuntu-config.sh" "${args[@]}") 3>&1 || status=$?
+    if [[ $phase == preflight && $status == 0 ]]; then return 0; fi
     if [[ $counts =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
         read -r child_new child_updated child_skipped child_backups child_warnings child_errors <<< "$counts"
         new_files=$((new_files + child_new))
@@ -74,6 +69,9 @@ install_before_files() {
     esac
 }
 
+install_preflight_scopes() { ubuntu_run_user preflight; }
+install_before_files() { ubuntu_run_user apply; }
+
 main() {
     installer_init ubuntu 'Installing Ubuntu configuration' "$@"
     prepare_ubuntu_identity && installer_setup && require_platform ubuntu || return 1
@@ -83,7 +81,7 @@ main() {
         install_log ERROR 'runuser is required to install user configuration from sudo.'
         return 1
     fi
-    if (( system_scope )); then require_ubuntu_system && plan_ubuntu_system || return 1; fi
+    if (( system_scope )); then plan_ubuntu_system || return 1; fi
     installer_execute 3>&1
 }
 

@@ -1,3 +1,5 @@
+# shellcheck source=lib/install-probe.sh
+source "$repo_dir/lib/install-probe.sh"
 # shellcheck source=lib/install-app-config.sh
 source "$repo_dir/lib/install-app-config.sh"
 
@@ -45,35 +47,81 @@ plan_shell_change() {
 }
 
 plan_zsh() {
-    local section='Zsh configuration' terminal mapping
+    local section='Zsh configuration' terminal mapping loader=file
     if [[ $platform == macos ]]; then
         plan_user_file "$section" zsh/homebrew.zsh .zsh/homebrew.zsh &&
             plan_user_file "$section" zsh/.zprofile.macos .zsh/.zprofile &&
             plan_user_file "$section" zsh/iterm2.zsh .zsh/iterm2.zsh || return 1
-    fi
-    for terminal in xterm-256color screen-256color tmux-256color; do
-        for mapping in ubuntu-linux-gnu pc-linux-gnu apple-darwin26.0; do
-            plan_user_file "$section" "zsh/.zkbd/$terminal-$mapping" ".zsh/.zkbd/$terminal-$mapping" || return 1
+        loader=loader
+    else
+        for terminal in xterm-256color screen-256color tmux-256color; do
+            for mapping in ubuntu-linux-gnu pc-linux-gnu apple-darwin26.0; do
+                plan_user_file "$section" "zsh/.zkbd/$terminal-$mapping" ".zsh/.zkbd/$terminal-$mapping" || return 1
+            done
+            plan_symlink "$section" "$HOME/.zsh/.zkbd/$terminal-ubuntu-linux-gnu" \
+                ".zsh/.zkbd/$terminal-unknown-linux-gnu" || return 1
         done
-        plan_symlink "$section" "$HOME/.zsh/.zkbd/$terminal-ubuntu-linux-gnu" \
-            ".zsh/.zkbd/$terminal-unknown-linux-gnu" || return 1
-    done
+    fi
     plan_user_file "$section" zsh/cli-tools.zsh .zsh/cli-tools.zsh &&
         plan_user_file "$section" zsh/.zshrc .zsh/.zshrc &&
         plan_app_configs &&
         plan_shell_change &&
-        plan_user_file "$section" zsh/.zshenv .zshenv
+        plan_entry "$section" "$loader" "$repo_dir/zsh/.zshenv" "$HOME/.zshenv" user
+}
+
+probe_zdotdir() {
+    local phase=$1 shell_path result pattern
+    shell_path=$(type -P zsh) || shell_path=/bin/zsh
+    observed_dir='' observed_rcs=''
+    # The diagnostic record uses a separate descriptor from startup output.
+    # shellcheck disable=SC2016
+    if result=$(bounded_probe readonly-report "$shell_path" -dc '
+        dotdir=${ZDOTDIR-$HOME}
+        print -ru3 -- "DOTFILES:$options[rcs]:${${dotdir:-/}:A}"
+    '); then
+        pattern='^DOTFILES:(on|off):(/[^[:cntrl:]]*)$'
+        if [[ $result =~ $pattern ]]; then
+            observed_rcs=${BASH_REMATCH[1]} observed_dir=${BASH_REMATCH[2]}
+            install_log INFO "Observed ZDOTDIR ($phase): $observed_dir (RCS $observed_rcs)"
+            if [[ $observed_rcs == off ]]; then
+                install_log WARN "Early Zsh startup ($phase) disabled RCS."
+            fi
+            if [[ $observed_dir != "$HOME/.zsh" && ! $observed_dir -ef $HOME/.zsh ]]; then
+                install_log WARN "Observed ZDOTDIR ($phase) is $observed_dir; the managed files are in $HOME/.zsh."
+            fi
+            return 0
+        fi
+    fi
+    install_log WARN "Zsh startup state ($phase) could not be safely verified. Check ZDOTDIR and RCS in the affected shell."
+}
+
+install_observe_startup() {
+    observed_dir='' observed_rcs=''
+    if [[ $platform == macos ]] && (( dry_run || verbose )); then probe_zdotdir current; fi
+}
+
+report_zdotdir() {
+    local effective=${ZDOTDIR-$HOME} loader=$((plan_size - 1))
+    if [[ $platform == macos ]] && (( ! dry_run )); then
+        probe_zdotdir installed
+        return
+    fi
+    if [[ $effective != "$HOME" && ! $effective -ef $HOME ]]; then
+        install_log WARN "ZDOTDIR is set to '$effective'. Early Zsh startup may bypass $HOME/.zshenv."
+    fi
+    if [[ $platform == macos ]] && (( dry_run )); then
+        if [[ ${actions[loader]} == SKIP && ${reasons[loader]} != 'already matches' ]]; then
+            install_log INFO "Predicted ZDOTDIR after installation: ${observed_dir:-unverified} (existing startup file preserved)"
+        else
+            install_log INFO "Predicted ZDOTDIR after installation: $HOME/.zsh if the managed loader runs; early startup and user hooks may override it."
+        fi
+    elif (( verbose )); then
+        install_log INFO "The managed loader sets ZDOTDIR to $HOME/.zsh."
+    fi
 }
 
 install_after_files() {
-    local effective=${ZDOTDIR-$HOME} loader=$((plan_size - 1))
-    if [[ $effective != "$HOME" && ! $effective -ef $HOME ]]; then
-        install_log WARN "ZDOTDIR is set to '$effective'. Early Zsh startup may bypass $HOME/.zshenv and $HOME/.zsh. Check it in the affected shell."
-    elif [[ ${reasons[loader]} == 'existing content or metadata differs' ]]; then
-        install_log WARN "The existing $HOME/.zshenv was preserved. Check ZDOTDIR in the affected shell if startup files are not loaded from $HOME/.zsh."
-    elif [[ $platform == macos ]] || (( verbose )); then
-        install_log INFO "The managed .zshenv sets ZDOTDIR to $HOME/.zsh. This diagnostic uses the installation plan and does not execute startup hooks."
-    fi
+    report_zdotdir
     if [[ -n $requested_shell ]]; then
         if (( dry_run )); then
             install_log DRY-RUN "Change the login shell to $requested_shell"

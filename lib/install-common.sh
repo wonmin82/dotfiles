@@ -52,7 +52,7 @@ installer_init() {
     (( ! (force && preserve) )) || invalid_option '--skip-existing conflicts with --force/--backup'
     if (( help )); then installer_help; exit 0; fi
 
-    plan_size=0
+    plan_size=0 reserved_candidate=''
     sections=() kinds=() sources=() targets=() scopes=() modes=()
     actions=() reasons=() stamps=() backup_files=()
     stage_dir='' stage_file='' lock='' lock_identity=''
@@ -123,11 +123,21 @@ installer_execute() {
     trap 'exit 130' INT
     trap 'exit 143' TERM
     install_heading "$title"
-    if ! refresh_plan; then return 1; fi
+    refresh_plan || return 1
+    if (( ! dry_run )) && declare -F install_preflight_scopes >/dev/null; then
+        install_preflight_scopes || return $?
+    fi
     if (( ! dry_run )); then
         acquire_lock && refresh_plan || return 1
+        if declare -F install_preflight_scopes >/dev/null; then
+            install_preflight_scopes || return $?
+        fi
     fi
+    if declare -F install_observe_startup >/dev/null; then install_observe_startup; fi
     for ((index = 0; index < plan_size; index++)); do
+        if [[ ${reasons[index]} == 'existing startup symlink preserved' ]]; then
+            install_log WARN "Preserving existing startup symlink: ${targets[index]}"
+        fi
         if [[ ${actions[index]} == OVERWRITE &&
             ${sources[index]} == "$repo_dir/common/.config/atuin/config.toml" ]]; then
             install_log WARN 'Replacing the full Atuin TOML can change active database, credential paths, and sync policy. Atuin data files are untouched.'
@@ -172,18 +182,68 @@ plan_common_user() {
     done
 }
 
+# These plan functions also supply the reserved home destinations for app overrides.
+plan_cygwin_user() {
+    local file
+    for file in .bash_profile .bashrc .inputrc .startxwinrc .minttyrc .gitconfig .tmux.conf; do
+        plan_user_file 'Cygwin configuration' "cygwin/$file" "$file" || return 1
+    done
+}
+
+plan_synology_user() {
+    local file
+    for file in .gitconfig .wgetrc .curlrc; do
+        plan_user_file 'Synology configuration' "common/$file" "$file" || return 1
+    done
+    plan_user_file 'Synology configuration' synology/.tmux.conf .tmux.conf
+}
+
+plan_ubuntu_user() {
+    local section='Ubuntu user configuration' file
+    plan_common_user || return 1
+    for file in .bash_aliases .inputrc .clang-format .axelrc; do
+        plan_user_file "$section" "ubuntu/$file" "$file" || return 1
+    done
+    plan_user_file "$section" ubuntu/keyringrc.cfg .config/python_keyring/keyringrc.cfg &&
+        plan_user_file "$section" ubuntu/fonts.conf .config/fontconfig/fonts.conf
+}
+
 plan_vim() {
-    local section='Vim configuration' file major
+    local LC_ALL=C section='Vim configuration' file directory count
     plan_initial_file "$section" vim/.vimrc.local .vimrc.local &&
         plan_initial_file "$section" vim/coc-settings.json .vim/coc-settings.json || return 1
 
+    # Unconditionally sourced modules and autoload entry points must exist.
     for file in config/{appearance,coc,editing,explorer,filetypes,formatting,git,languages,mappings,navigation,options,paths,plugins,project,search,sessions,tags}.vim \
-            config/clang-format/legacy.vim autoload/dotvim/{format,session}.vim autoload/xolox/session.vim coc.vim; do
-        plan_user_file "$section" "vim/$file" ".vim/dotvim/$file" || return 1
+            config/clang-format/legacy.vim autoload/dotvim/{format,session}.vim autoload/xolox/session.vim; do
+        if [[ ! -f $repo_dir/vim/$file || -L $repo_dir/vim/$file ]]; then
+            install_log ERROR "Missing or unsafe required Vim source: $repo_dir/vim/$file"
+            return 1
+        fi
     done
-    for major in {14..23}; do
-        file="config/clang-format/v$major.vim"
-        plan_user_file "$section" "vim/$file" ".vim/dotvim/$file" || return 1
+    if [[ -L $repo_dir/vim || -L $repo_dir/vim/autoload ]]; then
+        install_log ERROR 'Vim source directories must be real directories.'
+        return 1
+    fi
+    for directory in config config/clang-format autoload/dotvim autoload/xolox; do
+        if [[ ! -d $repo_dir/vim/$directory || -L $repo_dir/vim/$directory ]]; then
+            install_log ERROR "Missing or unsafe Vim runtime directory: $repo_dir/vim/$directory"
+            return 1
+        fi
+        count=0
+        for file in "$repo_dir/vim/$directory/"*.vim; do
+            [[ -e $file || -L $file ]] || continue
+            case ${file##*/} in
+                *.bak.vim|*.tmp.vim|*~.vim) continue ;;
+            esac
+            plan_user_file "$section" "vim/${file#"$repo_dir/vim/"}" ".vim/dotvim/${file#"$repo_dir/vim/"}" || return 1
+            count=$((count + 1))
+        done
+        if (( ! count )); then
+            install_log ERROR "No Vim runtime files found in $repo_dir/vim/$directory."
+            return 1
+        fi
     done
-    plan_user_file "$section" vim/.vimrc .vimrc
+    plan_user_file "$section" vim/coc.vim .vim/dotvim/coc.vim &&
+        plan_user_file "$section" vim/.vimrc .vimrc
 }
