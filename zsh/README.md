@@ -1,8 +1,11 @@
-# macOS Zsh installation
+# Zsh installation
 
-The macOS installer keeps differing Zsh files by default. Review the file-level
-output when upgrading. The `--force` option backs up differing regular files
-before replacing them.
+Run `./install-zsh-config.sh` to install the settings for the detected platform.
+The default preserves existing files. `--force` backs up and replaces differing
+managed files, including Atuin and bat. Preview the result with `--dry-run`.
+The standalone installer changes the login shell only with `--change-shell`.
+The macOS installer includes Zsh in its combined plan without changing the
+login shell. Synology retains its profile-based login initialization.
 
 Interactive login and non-login shells initialize Homebrew for their running
 architecture. The standard prefix for that architecture takes priority, followed
@@ -96,32 +99,31 @@ The bundled `screen-256color` and `xterm-256color` Darwin maps moved from
 The Darwin tmux map includes the standard Insert sequence and leaves Menu unset.
 The Linux install aliases point `unknown-linux-gnu` to the corresponding Ubuntu
 maps. The generic Zsh installer copies these maps and creates the aliases with
-the existing `--dry-run`, `--skip-existing`, and `--backup` options. Use
-`--skip-existing` to retain conflicting user maps. Previously installed Darwin
+the usual installation policy. Default execution retains conflicting user maps.
+Previously installed Darwin
 maps remain available to shells whose exact suffix matches them.
 
-The macOS installer uses `--macos`, which leaves `.zkbd` management to the
-user and uses the terminfo fallback when appropriate. GNU Screen, PuTTY, and
+On macOS, both the standalone and combined installers leave `.zkbd` management
+to the user, including with `--force`.
+The runtime uses the terminfo fallback when appropriate. GNU Screen, PuTTY, and
 other terminals keep their exact-match maps for the TERM they use. Test physical
 keys in the relevant terminal profile, since a terminfo lookup only describes
 the sequences in that database.
 
 ## Startup directory check
 
-On macOS the installer uses a time-limited, read-only Zsh startup probe when
-the host sandbox supports it. The probe uses Zsh from `PATH`, falling back to
-`/bin/zsh`, and evaluates early startup with system profile and interactive
-files omitted. `--dry-run` reports the current result and the expected result
-after installation. The prediction uses the managed `.zshenv` default if that
-file will be installed, or the current startup result if it will be preserved.
-User hooks and full login or interactive startup can affect the final result.
+The installer warns if the current `ZDOTDIR` points away from the managed
+layout. The default managed `.zshenv` selects `~/.zsh`. To verify the startup
+directory and RCS state, run these commands in the Zsh session you actually use:
 
-A different startup directory, disabled startup files, or an unavailable probe
-leaves the installed files in `~/.zsh` and reports how to check the affected
-shell. Run `print -r -- "${ZDOTDIR-$HOME}"` there and reconcile its startup
-files with the installed paths. A symlinked `~/.zshenv` is preserved in the
-macOS skip-existing mode. Incompatible destination types, missing sources,
-lock failures and file I/O errors stop the installation with an error.
+```zsh
+print -r -- "${ZDOTDIR-$HOME}"
+print -r -- "$options[rcs]"
+```
+
+Startup diagnosis is now manual. In macOS default mode, an existing
+`~/.zshenv` symlink is preserved with a warning. Force rejects it before any
+writes. Review effective startup paths if you use custom startup files.
 
 On Apple Silicon, check the native and Rosetta shells separately when both
 are in use. In each interactive shell, run `/usr/bin/uname -m`,
@@ -193,44 +195,19 @@ navigation available. [zoxide documentation](https://github.com/ajeetdsouza/zoxi
 
 ### Atuin and bat settings
 
-The installer copies missing defaults and reports preserved settings. For
-Atuin, an existing differing config keeps its own policy until you apply
-the recommended settings. A failed optional copy produces a warning while
-core Zsh installation continues. A failed explicit Atuin application is
-reported separately and exits with status 1 after core installation.
-
-Atuin uses an absolute `ATUIN_CONFIG_DIR` when set. The installer also
-recognizes the `ATUIN_HOME` layout and an existing `~/.atuin/config.toml` on
-Atuin 18.24 and later. The default install path for a fresh profile is
-`${XDG_CONFIG_HOME:-$HOME/.config}/atuin/config.toml`, which current Atuin
-also reads when the newer file is absent. To resolve an ambiguous profile,
-confirm the `client config` path from `atuin info` in the intended shell and
-set `ATUIN_CONFIG_DIR` to its parent, or edit the confirmed config manually.
-`atuin info` may open Atuin's runtime databases. The installer uses a version
-query to check the layout. For a custom `BAT_CONFIG_PATH` or `BAT_CONFIG_DIR`,
-apply the bat settings manually if desired. [Atuin configuration](https://docs.atuin.sh/latest/configuration/config/) · [bat configuration](https://github.com/sharkdp/bat#configuration-file)
-
-To apply the recommended file to an existing Atuin installation on macOS,
-run the Zsh installer from the checkout. Omit `--macos` for the generic
-install workflow.
+Installers preserve existing configurations by default and back up differing
+configurations when applying `--force`. See the root installation guide for path
+precedence, absolute environment overrides, and restoration using the backup
+manifest. Set `ATUIN_CONFIG_DIR` when a fresh or moved Atuin layout is ambiguous. [Root installation guide](../README.md)
 
 ```sh
-./install-zsh-config.sh --macos --backup --apply-atuin-config --dry-run
-./install-zsh-config.sh --macos --backup --apply-atuin-config
+./install-zsh-config.sh --force --dry-run
+./install-zsh-config.sh --force
 ```
 
-`--apply-atuin-config` backs up a differing regular file, then replaces the
-whole TOML. `--backup` also backs up changed Zsh files. Use `--skip-existing`
-in place of `--backup` to preserve existing Zsh files while applying the
-Atuin config. The installer prints the Atuin backup path under
-`~/.dotfiles-zsh-backup.*`. To restore the previous
-settings, copy that backup over the config path reported by the installer
-with `cp -p -- /path/to/backup /path/to/config.toml`, then start a new shell.
-For a symlink or a config with custom paths or options you want to keep,
-back up the active file and merge the recommended keys from
-`common/.config/atuin/config.toml` in a TOML editor. The installer handles
-the config file only. A full replacement can change which database or
-credential paths Atuin uses if the old TOML specified custom locations.
+Replacing the Atuin configuration may change its database location, credential
+paths, and sync policy. Use `--dry-run` to confirm that any custom destination
+points to the config file you intend to replace.
 
 The supplied Atuin config uses local history with sync, update checks, the
 daemon, output capture and AI threads disabled. Enter returns the selected
@@ -310,7 +287,6 @@ to the controlling terminal. The actual grid size can differ.
 
 ## Verification
 
-Run `python3 -B tests/verify_installers.py` from the checkout for the isolated
-installer tests. Set `DOTFILES_TEST_HOMEBREW_ZSH` to test a specific Homebrew
-Zsh executable. `DOTFILES_REQUIRE_PROBE=1` and `DOTFILES_REQUIRE_TMUX=1` make
-the corresponding tests fail when the local sandbox blocks them.
+Run `./tests/run.sh --native --verbose` from the root checkout. The Zsh
+regressions use an isolated home with controlled Antigen, CLI, and Homebrew
+fixtures. Native tmux tests use a separate socket and server.

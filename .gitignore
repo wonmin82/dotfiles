@@ -6,3 +6,5 @@ buildpkg/build/
 /.local/share/zoxide/
 /common/.config/atuin/*
 !/common/.config/atuin/config.toml
+/.dotfiles-backup/
+__pycache__/

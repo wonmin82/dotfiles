@@ -1,8 +1,19 @@
-#! /bin/bash
+#!/usr/bin/env bash
 
-source ./lib/install-output.sh || exit
+set -euo pipefail
 
-copy_config_file ./common/.gitconfig ~/.gitconfig
-copy_config_file ./common/.wgetrc ~/.wgetrc
-copy_config_file ./common/.curlrc ~/.curlrc
-copy_config_file ./synology/.tmux.conf ~/.tmux.conf
+script_path=${BASH_SOURCE[0]}
+[[ $script_path == */* ]] || script_path=./$script_path
+repo_dir=$(CDPATH='' cd -- "${script_path%/*}" && pwd -P)
+readonly repo_dir
+# shellcheck source=lib/install-common.sh
+source "$repo_dir/lib/install-common.sh"
+
+
+main() {
+    installer_init synology 'Installing Synology configuration' "$@"
+    installer_setup && require_platform synology || return 1
+    plan_synology_user plan && installer_execute ''
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

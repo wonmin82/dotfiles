@@ -1,23 +1,58 @@
-report_file() {
-    local label="[$1]" target="$2" detail="${3-}"
-    if (( ${4:-0} )); then
-        label="[DRY-RUN] $label"
+install_log() {
+    local label=$1 message=$2 fd=1 color=36 prefix='' suffix=''
+    case $label in
+        WARN) warnings=$((warnings + 1)); fd=2; color=33 ;;
+        ERROR) errors=$((errors + 1)); fd=2; color=31 ;;
+        NEW|OVERWRITE|OK) color=32 ;;
+    esac
+    if (( quiet && fd == 1 )); then return 0; fi
+    if (( ! no_color )) && [[ -t $fd ]]; then
+        printf -v prefix '\033[%sm' "$color"
+        printf -v suffix '\033[0m'
     fi
-    if [[ -n "$detail" ]]; then
-        printf '%s %s (%s)\n' "$label" "$target" "$detail"
+    printf '%s[%s]%s %s\n' "$prefix" "$label" "$suffix" "$message" >&"$fd"
+}
+
+install_heading() {
+    if (( ! quiet )); then printf '\n==> %s\n' "$1"; fi
+}
+
+file_log() {
+    local label=$1 path=$2 detail=$3 display
+    if (( ! verbose )) && [[ $path == "$HOME/"* ]]; then
+        printf -v display '%q' "${path#"$HOME"}"
+        display="~$display"
     else
-        printf '%s %s\n' "$label" "$target"
+        printf -v display '%q' "$path"
+    fi
+    if (( dry_run )); then
+        install_log DRY-RUN "[$label] $display ($detail)"
+    else
+        install_log "$label" "$display ($detail)"
     fi
 }
 
-copy_config_file() {
-    local source_file="$1" target="$2" destination="$2" action=NEW
-    if [[ -d "$target" ]]; then
-        destination="$target/${source_file##*/}"
+install_summary() {
+    local status=$1
+    if (( status != 0 && errors == 0 )); then
+        install_log ERROR "Installation stopped with exit code $status."
     fi
-    if [[ -e "$destination" || -L "$destination" ]]; then
-        action=OVERWRITE
+    if (( ! quiet )); then
+        if (( dry_run )); then
+            install_heading 'Installation preview'
+            printf 'Planned new: %d\nPlanned replacements: %d\nPlanned backups: %d\n' \
+                "$new_files" "$updated_files" "$backups"
+        else
+            install_heading 'Installation summary'
+            printf 'New: %d\nOverwritten: %d\nBacked up: %d\n' "$new_files" "$updated_files" "$backups"
+        fi
+        printf 'Skipped: %d\nWarnings: %d\nErrors: %d\n' "$skipped_files" "$warnings" "$errors"
     fi
-    cp -f "$source_file" "$target" || return
-    report_file "$action" "$destination"
+    if (( status == 0 )); then
+        if (( dry_run )); then
+            install_log OK 'Preview completed. No changes made.'
+        else
+            install_log OK 'Installation completed successfully.'
+        fi
+    fi
 }

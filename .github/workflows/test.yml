@@ -1,0 +1,58 @@
+name: Installer tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, macos-15-intel]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare Ubuntu validation tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck tmux zsh vim
+          docker pull ubuntu:24.04
+          docker image inspect ubuntu:24.04 >/dev/null
+
+      - name: Prepare macOS validation tools
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          for tool in shellcheck tmux; do
+            command -v "$tool" >/dev/null || brew install "$tool"
+          done
+          /bin/bash --version
+
+      - name: Check Bash syntax and lint installers and their libraries
+        run: |
+          for script in install-*-config.sh lib/*.sh tests/*.sh; do
+            /bin/bash -n "$script"
+          done
+          shellcheck -x install-*-config.sh tests/*.sh
+
+      - name: Check mandatory test tools
+        run: |
+          for tool in bash python3 shellcheck vim zsh tmux; do
+            command -v "$tool"
+          done
+
+      - name: Run tests and enforce required coverage groups
+        run: ./tests/run.sh --ci --verbose
