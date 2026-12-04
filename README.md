@@ -86,15 +86,20 @@ for dry-run and installation, with no application subprocesses.
 [Atuin configuration](https://docs.atuin.sh/latest/configuration/config/)
 
 bat uses `BAT_CONFIG_PATH`, then `BAT_CONFIG_DIR/config`, then
-`${XDG_CONFIG_HOME:-$HOME/.config}/bat/config`. Choose absolute paths with real
-parent directories. Existing app configuration files must be regular and
-single-link. External directories must be installer-owned and protected from
-other writers. Declared destinations across installers, repository sources and
-installer backup, lock and staging paths are protected. With a custom override,
-you designate the file to manage. An incorrectly chosen path to an otherwise
-eligible file can be backed up and replaced by force. Preview the path before
-applying. Replacing the entire Atuin TOML can affect the database, credential
-paths and sync configuration selected at runtime.
+`${XDG_CONFIG_HOME:-$HOME/.config}/bat/config`. When selected, each of the four
+Atuin and bat overrides must be non-empty and absolute. An invalid selected
+override stops installation before any changes. Unset overrides are skipped in
+priority order, and lower-priority overrides are ignored when a higher-priority
+one is selected. An unset or empty `XDG_CONFIG_HOME` still uses `$HOME/.config`.
+
+Choose paths with real parent directories. Existing app configuration files
+must be regular and single-link. External directories must be installer-owned
+and protected from other writers. Declared destinations across installers,
+repository sources and installer backup, lock and staging paths are protected.
+With a custom override, you designate the file to manage. An incorrectly chosen
+path to an otherwise eligible file can be backed up and replaced by force.
+Preview the path before applying. Replacing the entire Atuin TOML can affect
+the database, credential paths and sync configuration selected at runtime.
 [bat configuration](https://github.com/sharkdp/bat#configuration-file)
 
 ## Migrating installer commands

@@ -205,9 +205,9 @@ manifest. Set `ATUIN_CONFIG_DIR` when a fresh or moved Atuin layout is ambiguous
 ./install-zsh-config.sh --force
 ```
 
-Force replaces the entire Atuin TOML. Custom database paths, credential paths,
-and synchronization policies may change with the new configuration. Atuin
-history, database, and credential files are outside the install plan.
+Replacing the Atuin configuration may change its database location, credential
+paths, and sync policy. Use `--dry-run` to confirm that any custom destination
+points to the config file you intend to replace.
 
 The supplied Atuin config uses local history with sync, update checks, the
 daemon, output capture and AI threads disabled. Enter returns the selected

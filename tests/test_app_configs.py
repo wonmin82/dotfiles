@@ -18,14 +18,48 @@ class ApplicationConfigs(IsolatedTest):
         for source in ('atuin/config.toml', 'bat/config'):
             self.assert_file_matches(self.xdg / 'config' / source, f'common/.config/{source}')
 
+    def test_empty_xdg_uses_the_same_defaults_as_unset_xdg(self):
+        unset = self.run_installer('zsh', '--force', '--dry-run')
+        self.env['XDG_CONFIG_HOME'] = ''
+        empty = self.run_installer('zsh', '--force', '--dry-run')
+        self.assertEqual(unset.stdout, empty.stdout)
+        self.run_installer('zsh', '--force')
+        for source in ('atuin/config.toml', 'bat/config'):
+            self.assert_file_matches(self.home / '.config' / source, f'common/.config/{source}')
+
+    def test_invalid_selected_overrides_fail_before_any_changes(self):
+        self.forbid_app_execution()
+        self.mock_command('mkdir', 'touch "$HOME/attempted-directory-creation"; exit 99')
+        (self.home / '.vimrc.local').write_text('my configuration')
+        overrides = (
+            ('ATUIN_CONFIG_DIR', {'ATUIN_HOME': str(self.work / 'atuin')}),
+            ('ATUIN_HOME', {}),
+            ('BAT_CONFIG_PATH', {'BAT_CONFIG_DIR': str(self.work / 'bat')}),
+            ('BAT_CONFIG_DIR', {}),
+        )
+        modes = ((), ('--force',), ('--dry-run',), ('--force', '--dry-run'))
+        before = snapshot_tree(self.root)
+        for variable, lower in overrides:
+            for value in ('', 'relative'):
+                self.env.update(lower)
+                self.env[variable] = value
+                for flags in modes:
+                    with self.subTest(variable=variable, value=value, flags=flags):
+                        result = self.run_installer('zsh', *flags, code=1)
+                        self.assertIn(f'[ERROR] {variable} must be a non-empty absolute', result.stderr)
+                        self.assertEqual(before, snapshot_tree(self.root))
+                        self.assertFalse(self.lock().exists())
+                for name in (*lower, variable):
+                    del self.env[name]
+
     def test_explicit_precedence_and_preview_use_the_same_destinations(self):
         self.forbid_app_execution()
         locations = self.work / '사용자 경로'
         self.env.update(
             ATUIN_CONFIG_DIR=str(locations / 'atuin'),
-            ATUIN_HOME=str(locations / 'ignored-atuin'),
+            ATUIN_HOME='',
             BAT_CONFIG_PATH=str(locations / 'token.db'),
-            BAT_CONFIG_DIR=str(locations / 'ignored-bat'),
+            BAT_CONFIG_DIR='',
             XDG_CONFIG_HOME='ignored-relative-xdg',
         )
         bat = locations / 'token.db'

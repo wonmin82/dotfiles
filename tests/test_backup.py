@@ -24,9 +24,12 @@ class Backups(IsolatedTest):
         before = snapshot_tree(self.root)
         preview = self.run_installer('mac', '-f', '-n')
         self.assertIn('Planned backups: 5', preview.stdout)
-        self.assertIn('Replacing the full Atuin TOML', preview.stderr)
+        warning = ('[WARN] Replacing the Atuin configuration may change its '
+                   'database location, credential paths, and sync policy.')
+        self.assertIn(warning, preview.stderr.splitlines())
         self.assertEqual(before, snapshot_tree(self.root))
         result = self.run_installer('mac', '-f')
+        self.assertIn(warning, result.stderr.splitlines())
         self.assertEqual(result.stdout.count('==> Installation summary'), 1)
         run, = self.backup_runs()
         self.assertEqual(run.stat().st_mode & 0o777, 0o700)

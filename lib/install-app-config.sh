@@ -30,7 +30,7 @@ plan_app_file() {
 atuin_config_path() {
     local legacy=$1 modern=$2 default_legacy="$HOME/.config/atuin/config.toml"
     local custom_home=$3 installed=0
-    if [[ -n ${ATUIN_CONFIG_DIR-} ]]; then
+    if [[ ${ATUIN_CONFIG_DIR+x} ]]; then
         printf '%s/config.toml\n' "${ATUIN_CONFIG_DIR%/}"
         return
     fi
@@ -52,19 +52,27 @@ atuin_config_path() {
 
 plan_app_configs() {
     local xdg=${XDG_CONFIG_HOME:-$HOME/.config} atuin bat custom_home='' candidate
+    if [[ ${ATUIN_CONFIG_DIR+x} && $ATUIN_CONFIG_DIR != /* ]]; then
+        install_log ERROR 'ATUIN_CONFIG_DIR must be a non-empty absolute directory.'
+        return 1
+    fi
     xdg=${xdg%/}
     if ! absolute_path "$xdg"; then
-        if [[ -z ${ATUIN_CONFIG_DIR-} || ( ! ${BAT_CONFIG_PATH+x} && ! ${BAT_CONFIG_DIR+x} ) ]]; then
+        if [[ ! ${ATUIN_CONFIG_DIR+x} || ( ! ${BAT_CONFIG_PATH+x} && ! ${BAT_CONFIG_DIR+x} ) ]]; then
             install_log ERROR "Unsafe XDG_CONFIG_HOME: $xdg"
             return 1
         fi
         xdg="$HOME/.config"
     fi
     if [[ ${BAT_CONFIG_PATH+x} ]]; then
+        if ! absolute_path "$BAT_CONFIG_PATH"; then
+            install_log ERROR 'BAT_CONFIG_PATH must be a non-empty absolute file path.'
+            return 1
+        fi
         bat=$BAT_CONFIG_PATH
     elif [[ ${BAT_CONFIG_DIR+x} ]]; then
         if ! absolute_path "${BAT_CONFIG_DIR%/}"; then
-            install_log ERROR 'BAT_CONFIG_DIR must be an absolute directory.'
+            install_log ERROR 'BAT_CONFIG_DIR must be a non-empty absolute directory.'
             return 1
         fi
         bat="${BAT_CONFIG_DIR%/}/config"
@@ -73,9 +81,9 @@ plan_app_configs() {
     fi
 
     collect_declared_targets && validate_app_file "$bat" || return 1
-    if [[ -z ${ATUIN_CONFIG_DIR-} && -n ${ATUIN_HOME-} ]]; then
+    if [[ ! ${ATUIN_CONFIG_DIR+x} && ${ATUIN_HOME+x} ]]; then
         if ! absolute_path "${ATUIN_HOME%/}"; then
-            install_log ERROR 'ATUIN_HOME must be an absolute directory.'
+            install_log ERROR 'ATUIN_HOME must be a non-empty absolute directory.'
             return 1
         fi
         custom_home="${ATUIN_HOME%/}/config.toml"

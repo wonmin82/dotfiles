@@ -128,7 +128,7 @@ installer_execute() {
         fi
         if [[ ${actions[index]} == OVERWRITE &&
             ${sources[index]} == "$repo_dir/common/.config/atuin/config.toml" ]]; then
-            install_log WARN 'Replacing the full Atuin TOML can change active database, credential paths, and sync policy. Atuin data files are untouched.'
+            install_log WARN 'Replacing the Atuin configuration may change its database location, credential paths, and sync policy.'
         fi
         if (( dry_run )); then
             if [[ ${actions[index]} == OVERWRITE ]]; then backups=$((backups + 1)); fi
