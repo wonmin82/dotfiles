@@ -104,8 +104,9 @@ the existing `--dry-run`, `--skip-existing`, and `--backup` options. Use
 `--skip-existing` to retain conflicting user maps. Previously installed Darwin
 maps remain available to shells whose exact suffix matches them.
 
-The macOS installer uses `--macos`, which leaves `.zkbd` management to the
-user and uses the terminfo fallback when appropriate. GNU Screen, PuTTY, and
+On macOS, both the standalone and combined installers leave `.zkbd` management
+to the user, including with `--force` or the compatibility `--macos` flag.
+The runtime uses the terminfo fallback when appropriate. GNU Screen, PuTTY, and
 other terminals keep their exact-match maps for the TERM they use. Test physical
 keys in the relevant terminal profile, since a terminfo lookup only describes
 the sequences in that database.
@@ -113,9 +114,10 @@ the sequences in that database.
 ## Startup directory check
 
 On macOS the installer uses a time-limited, read-only Zsh startup probe when
-the host sandbox supports it. The probe uses Zsh from `PATH`, falling back to
-`/bin/zsh`, and evaluates early startup with system profile and interactive
-files omitted. `--dry-run` reports the current result and the expected result
+the host sandbox supports it. The three-second probe uses Zsh from `PATH`,
+falling back to `/bin/zsh`. It evaluates early startup, including the global
+zshenv, with later profile and interactive files omitted. Network and persistent
+writes are blocked by the sandbox. The probe also cleans up its process group. `--dry-run` reports the current result and the expected result
 after installation. The prediction uses the managed `.zshenv` default if that
 file will be installed, or the current startup result if it will be preserved.
 User hooks and full login or interactive startup can affect the final result.
@@ -123,9 +125,12 @@ User hooks and full login or interactive startup can affect the final result.
 A different startup directory, disabled startup files, or an unavailable probe
 leaves the installed files in `~/.zsh` and reports how to check the affected
 shell. Run `print -r -- "${ZDOTDIR-$HOME}"` there and reconcile its startup
-files with the installed paths. A symlinked `~/.zshenv` is preserved in the
-macOS skip-existing mode. Incompatible destination types, missing sources,
-lock failures and file I/O errors stop the installation with an error.
+files with the installed paths. A symlinked `~/.zshenv` is preserved with a warning in the macOS default and
+explicit skip-existing modes. Force rejects that link. When the sandbox or
+bounded supervisor is unavailable, the installer reports that startup could
+not be safely verified and uses the plan for its prediction. Incompatible
+destination types, missing sources, lock failures and file I/O errors stop the
+installation with an error.
 
 On Apple Silicon, check the native and Rosetta shells separately when both
 are in use. In each interactive shell, run `/usr/bin/uname -m`,

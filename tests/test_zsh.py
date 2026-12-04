@@ -55,13 +55,18 @@ antigen() {
 
     def test_login_and_interactive_startup_load_plugins_keys_and_iterm(self):
         self.isolate_startup()
+        maps = self.shell_dir / '.zkbd'
+        self.assertFalse(maps.exists())
+        maps.mkdir()
         for term in ('xterm-256color', 'screen-256color', 'tmux-256color'):
             with self.subTest(term=term):
                 self.env['TERM'] = term
+                user_map = maps / f'{term}-ubuntu-linux-gnu'
+                user_map.write_text("typeset -gA key; key[Home]='user-sequence'\n")
                 for flags in ('-dic', '-dlic'):
                     result = self.run_command([self.zsh, flags, '''
 (( $+functions[itp] )) || exit 10
-[[ -n ${key[Home]} ]] || exit 11
+[[ ${key[Home]} == user-sequence ]] || exit 11
 print -r -- "$ZDOTDIR"
 print -r -- "$ZSH_TMUX_CONFIG"
 '''])
@@ -70,6 +75,13 @@ print -r -- "$ZSH_TMUX_CONFIG"
         calls = (self.home / 'antigen-calls').read_text().splitlines()
         self.assertIn('bundle git', calls)
         self.assertEqual(calls.count('apply'), 6)
+
+    def test_missing_keymap_uses_macos_terminfo(self):
+        self.isolate_startup()
+        self.assertFalse((self.shell_dir / '.zkbd').exists())
+        self.run_command([self.zsh, '-dic', """
+[[ -n ${terminfo[khome]} && ${key[Home]} == "${terminfo[khome]}" ]]
+"""])
 
     def test_homebrew_architecture_preference_fallback_and_path_uniqueness(self):
         fixture = self.fixtures / 'homebrew.zsh'

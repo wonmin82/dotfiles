@@ -26,7 +26,7 @@ class PlatformEntryPoints(IsolatedTest):
         for name, files in cases:
             with self.subTest(name=name):
                 kernel, _, _ = INSTALLS[name]
-                self.simulate_platform(kernel)
+                self.simulate_platform(kernel, distro=name)
                 preview = self.run_installer(name, '--dry-run').stdout
                 self.assertEqual(preview.count('[DRY-RUN] [NEW]'), len(files))
                 for filename in files:
@@ -41,7 +41,7 @@ class PlatformEntryPoints(IsolatedTest):
                 self.home = self.root / f'profile {name}'
                 self.home.mkdir()
                 self.env['HOME'] = str(self.home)
-                self.simulate_platform(kernel)
+                self.simulate_platform(kernel, distro=name)
                 unmanaged = self.home / 'my unrelated file'
                 unmanaged.write_text('me')
                 target = self.home / relative
@@ -67,7 +67,7 @@ class PlatformEntryPoints(IsolatedTest):
 
     @unittest.skipIf(os.geteuid() == 0, 'this check needs an unprivileged account')
     def test_ubuntu_system_permissions_are_checked_before_writes(self):
-        self.simulate_platform('Linux')
+        self.simulate_platform('Linux', distro='ubuntu')
         before = snapshot_tree(self.home)
         for args in ((), ('-n',)):
             run = self.run_installer('ubuntu', '--system', *args, code=1)
@@ -92,6 +92,68 @@ class PlatformEntryPoints(IsolatedTest):
         result = self.run_installer('zsh', '--change-shell', code=1)
         self.assertIn('invoked', result.stdout)
         self.assertIn('Could not change the login shell', result.stderr)
+
+    def test_distribution_checks_do_not_use_host_markers(self):
+        self.simulate_platform('Linux', distro='ubuntu')
+        before = snapshot_tree(self.home)
+        self.run_installer('synology', code=1)
+        self.run_installer('ubuntu', '--dry-run')
+        self.simulate_platform('Linux', distro='debian')
+        self.run_installer('ubuntu', code=1)
+        self.run_installer('synology', code=1)
+        self.run_installer('mac', code=1)
+        self.run_installer('cygwin', code=1)
+        self.assertEqual(before, snapshot_tree(self.home))
+        self.simulate_platform('Linux', distro='synology')
+        self.run_installer('synology', '--dry-run')
+        self.run_installer('zsh')
+        self.assert_file_matches(self.home / '.profile', 'zsh/.profile.synology')
+        self.run_installer('ubuntu', code=1)
+
+    def test_macos_keymaps_and_startup_link_policy_matches_all_entry_points(self):
+        self.simulate_platform('Darwin')
+        for name, options in (('mac', ()), ('zsh', ()), ('zsh', ('--macos',))):
+            with self.subTest(name=name, options=options):
+                self.home = self.root / (name + str(len(options)) + ' isolated')
+                self.home.mkdir()
+                self.env['HOME'] = str(self.home)
+                before = snapshot_tree(self.home)
+                preview = self.run_installer(name, *options, '--force', '--dry-run')
+                self.assertNotIn('.zkbd', preview.stdout)
+                self.assertEqual(before, snapshot_tree(self.home))
+
+                startup = self.home / '.zshenv'
+                actual = self.work / 'user startup'
+                actual.write_text('export LOCAL_SHELL=1\n')
+                startup.symlink_to(actual)
+                preview = self.run_installer(name, *options, '--dry-run')
+                self.assertIn('existing startup symlink preserved', preview.stdout)
+                self.run_installer(name, *options)
+                self.assertEqual(startup.readlink(), actual)
+                self.assert_file_matches(self.home / '.zsh/.zshrc', 'zsh/.zshrc')
+                self.assertFalse((self.home / '.zsh/.zkbd').exists())
+                self.run_installer(name, *options, '--skip-existing')
+                before = snapshot_tree(self.home)
+                self.run_installer(name, *options, '--force', code=1)
+                self.assertEqual(before, snapshot_tree(self.home))
+                self.assertEqual(actual.read_text(), 'export LOCAL_SHELL=1\n')
+                actual.unlink()
+                self.run_installer(name, *options, '--skip-existing')
+                self.assertTrue(startup.is_symlink())
+                startup.unlink()
+
+                maps = self.home / '.zsh/.zkbd'
+                maps.mkdir()
+                user_map = maps / 'tmux-256color-apple-darwin26.0'
+                user_map.write_text('my mapping')
+                (maps / 'xterm-256color-unknown-linux-gnu').symlink_to(user_map)
+                before = snapshot_tree(maps)
+                self.run_installer(name, *options, '--force')
+                self.assertEqual(before, snapshot_tree(maps))
+                zshrc = self.home / '.zsh/.zshrc'
+                zshrc.unlink()
+                zshrc.symlink_to(user_map)
+                self.run_installer(name, *options, code=1)
 
     def test_synology_login_profile_executes_only_available_zsh(self):
         profile = (ROOT / 'zsh/.profile.synology').read_text()

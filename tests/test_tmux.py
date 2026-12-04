@@ -9,7 +9,7 @@ class TmuxRegression(IsolatedTest):
     def launch(self, platform_name, *, has_monitor=False, terminfo=True):
         tmux = self.require_command('tmux')
         kernel = 'Darwin' if platform_name == 'mac' else 'Linux'
-        self.simulate_platform(kernel)
+        self.simulate_platform(kernel, distro=platform_name)
         if has_monitor:
             self.mock_command('tmux-mem-cpu-load', "printf 'monitored\\n'")
         if not terminfo:

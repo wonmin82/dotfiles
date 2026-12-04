@@ -9,7 +9,10 @@ the existing session, Unite, NeoMRU, swap, undo, snippet and Coc directories.
 ## Installation and recovery
 
 Run `./install-vim-config.sh` from the checkout. The installer publishes the
-managed runtime under `~/.vim/dotvim` before the `~/.vimrc` loader. The
+managed runtime under `~/.vim/dotvim` before the `~/.vimrc` loader. It checks the
+required modules and discovers Vimscript in `config/`, `config/clang-format/`,
+`autoload/dotvim/`, and `autoload/xolox/`. Hidden files and conventional backup
+files stay outside the runtime plan. The
 default preserves existing files and installs missing ones. Use `--force`
 to back up and replace differing managed files, or `--force --dry-run` to
 preview an upgrade. `--backup` is an alias for `--force`. Backups are under

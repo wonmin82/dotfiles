@@ -6,12 +6,12 @@ verbosity=()
 while (( $# )); do
     case $1 in
         --help)
-            printf '%s\n' 'Usage: tests/run.sh [--quick | --native] [--verbose]' \
-                'Run the full suite, portable contract tests (--quick), or runtime/native tests (--native).'
+            printf '%s\n' 'Usage: tests/run.sh [--quick | --native | --ci] [--verbose]' \
+                'Run the full suite, portable tests (--quick), native tests (--native), or enforce CI coverage (--ci).'
             exit 0 ;;
-        --quick|--native)
+        --quick|--native|--ci)
             if [[ $mode != all && $mode != "${1#--}" ]]; then
-                printf '%s\n' 'Choose either --quick or --native.' >&2
+                printf '%s\n' 'Choose at most one of --quick, --native, or --ci.' >&2
                 exit 2
             fi
             mode=${1#--} ;;

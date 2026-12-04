@@ -57,7 +57,7 @@ class InstallerCLI(IsolatedTest):
         self.assertEqual(before, snapshot_tree(self.home))
 
     def test_ansi_color_only_on_terminal_and_respects_both_controls(self):
-        self.simulate_platform('Linux')
+        self.simulate_platform('Linux', distro='synology')
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)

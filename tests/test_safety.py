@@ -149,3 +149,19 @@ exec /bin/cp "$@"
                 self.assertFalse(list(self.home.rglob('.dotfiles-stage.*')))
                 for filename in ('ready', 'resume', 'paused'):
                     (self.fixtures / filename).unlink()
+
+    def test_directory_appearing_at_rename_never_contains_the_stage_file(self):
+        self.simulate_platform('CYGWIN_NT-10.0')
+        target = self.home / '.bash_profile'
+        target.write_text('original')
+        self.mock_command('mv', f"""
+/bin/mv -- {shlex.quote(str(target))} {shlex.quote(str(self.work / 'external-copy'))}
+mkdir {shlex.quote(str(target))}
+exec /bin/mv "$@"
+""")
+        result = self.run_installer('cygwin', '--force', code=1)
+        self.assertIn('Cannot replace', result.stderr)
+        self.assertTrue(target.is_dir())
+        self.assertEqual(list(target.iterdir()), [])
+        self.assertEqual((self.backup_runs()[0] / 'home/.bash_profile').read_text(), 'original')
+        self.assertFalse(self.lock().exists())

@@ -66,7 +66,7 @@ class InstallEngine(IsolatedTest):
         before = snapshot_tree(self.home)
         for flags in ((), ('-n', '-f')):
             result = self.run_installer('vim', *flags, code=1)
-            self.assertIn('Missing or unreadable source', result.stderr)
+            self.assertIn('required Vim source', result.stderr)
             self.assertEqual(before, snapshot_tree(self.home))
         self.assertFalse(self.lock().exists())
 
@@ -87,3 +87,34 @@ class InstallEngine(IsolatedTest):
         backup = self.backup_runs()[0] / 'home' / target.relative_to(self.home)
         self.assertEqual(os.readlink(backup), str(outside))
         self.assertEqual(outside.read_text(), 'untouched')
+
+    def test_runtime_discovery_and_required_sources(self):
+        checkout = self.copy_checkout()
+        for relative in ('config/new.vim', 'config/clang-format/v24.vim',
+                         'autoload/dotvim/new.vim', 'autoload/xolox/new.vim'):
+            (checkout / 'vim' / relative).write_text('" additional module\n')
+        for relative in ('config/.dotfiles-stage.vim', 'config/old.bak.vim', 'config/notes.txt'):
+            (checkout / 'vim' / relative).write_text('ignore')
+        runtime = self.home / '.vim/dotvim'
+        groups = ('config', 'config/clang-format', 'autoload/dotvim', 'autoload/xolox')
+        expected = {
+            path.relative_to(checkout / 'vim')
+            for group in groups for path in (checkout / 'vim' / group).glob('*.vim')
+            if not path.name.startswith('.') and not path.name.endswith('.bak.vim')
+        }
+        expected.add((checkout / 'vim/coc.vim').relative_to(checkout / 'vim'))
+        result = self.run_installer('vim')
+        self.assertIn('~/.vimrc ', [line for line in result.stdout.splitlines()
+                                   if line.startswith('[NEW]')][-1])
+        self.assertEqual(expected, {file.relative_to(runtime) for file in runtime.rglob('*.vim')})
+        for relative in expected:
+            (runtime / relative).write_text('old')
+        self.run_installer('vim', '-f')
+        for relative in expected:
+            self.assertEqual((runtime / relative).read_bytes(), (checkout / 'vim' / relative).read_bytes())
+        before = snapshot_tree(self.home)
+        self.run_installer('vim', '-f')
+        self.assertEqual(before, snapshot_tree(self.home))
+        (checkout / 'vim/config/foreign.vim').symlink_to(self.work / 'missing')
+        self.run_installer('vim', '-f', code=1)
+        self.assertEqual(before, snapshot_tree(self.home))

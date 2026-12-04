@@ -13,7 +13,7 @@ shell tools and plugins separately. Python is needed only to run tests.
 | `install-mac-config.sh` | Shared macOS configuration, Vim, and Zsh in a single run |
 | `install-ubuntu-config.sh` | User settings by default. Use `--system` on Ubuntu for system settings and the root pip/fontconfig copies |
 | `install-cygwin-config.sh` | Bash, Readline, XWin, mintty, Git, and tmux on Cygwin |
-| `install-synology-config.sh` | Git, wget, curl, and the Synology tmux configuration on Linux/DSM |
+| `install-synology-config.sh` | Git, wget, curl, and the Synology tmux configuration on Synology DSM |
 | `install-vim-config.sh` | Vim loader, runtime, and initial local templates |
 | `install-zsh-config.sh` | Auto-detected platform settings, keyboard maps, Atuin, and bat |
 
@@ -43,9 +43,19 @@ Zsh auto-detects macOS, Linux, Synology DSM, and Cygwin. Both the standalone Zsh
 installer and the macOS installer preserve the current login shell by default.
 Synology retains its login profile for accounts that start in a different shell.
 Ubuntu validates the sudo account and installs its user files under that account
-via `runuser`. System writes use fixed paths under `/etc` and the root account's
-home. Use a trusted checkout for a privileged run. Use `--system` explicitly
-even when running with sudo. `--force` stays within the selected scope.
+via `runuser`. Both Ubuntu scopes require Ubuntu as identified by `/etc/os-release`.
+The Synology installer requires Linux with the DSM marker. A sudo run validates
+both plans before backing up or applying either scope. Its user process checks
+again when it acquires its own lock. For a sudo dry-run, `runuser` performs
+read-only user checks. System writes use fixed paths under `/etc` and the root
+account's home. Use a trusted checkout and pass `--system` explicitly to include
+those files. `--force` stays within the selected scope. The two privilege scopes
+can fail independently after preflight and use separate backups.
+
+On macOS, both entry points leave `.zkbd` to the user and preserve an existing
+`~/.zshenv` symlink with a warning during default installation. Force refuses
+that symlink before any writes. Non-macOS Zsh installation manages the shipped
+keyboard maps and aliases. [Zsh startup and keyboard policy](zsh/README.md)
 
 ## File policy
 
@@ -63,25 +73,30 @@ earlier backups are outside the install plan. Reviewed, intentional changes to a
 managed file can be kept by running without `--force`. Review preserved loaders
 and runtimes for compatibility after an upgrade.
 
-Zsh and the macOS installer manage the Atuin TOML and bat options as ordinary
-configuration files. Atuin takes an absolute `ATUIN_CONFIG_DIR` first. In Atuin
-18.24 and newer, `ATUIN_HOME` takes precedence over the default layout. With
-neither override, newer Atuin prefers an existing `~/.atuin/config.toml`, then
-legacy config locations, and uses `~/.atuin/config.toml` for a fresh install.
-Older releases use `${XDG_CONFIG_HOME:-$HOME/.config}/atuin/config.toml`. With no
-Atuin binary, an unambiguous existing layout is used and a fresh install uses XDG.
-Set `ATUIN_CONFIG_DIR` explicitly if the installed version or active layout is
-ambiguous. The installer only asks Atuin for its version and does not run its
-startup, info, database, or sync commands.
+Zsh and the macOS installer manage the Atuin TOML and bat options. Atuin takes
+an absolute `ATUIN_CONFIG_DIR` first. Atuin 18.24 and newer also accepts
+`ATUIN_HOME`. Without an override, modern Atuin looks first at
+`~/.atuin/config.toml`. An existing XDG or default legacy config keeps the XDG
+layout. Older Atuin uses `${XDG_CONFIG_HOME:-$HOME/.config}/atuin/config.toml`.
+Without an executable, a fresh install uses the legacy location and a single
+existing layout is kept. Atuin is queried for its version only when the possible
+layouts differ. A missing, broken or stalled probe keeps the install bounded to
+three seconds for that query. Dry-run only permits a read-only sandboxed probe.
+If automatic resolution fails, default installation warns and skips Atuin.
+Force requires an active path. Use `ATUIN_CONFIG_DIR` to resolve uncertainty.
 
 bat checks `BAT_CONFIG_PATH`, then `BAT_CONFIG_DIR/config`, then
-`${XDG_CONFIG_HOME:-$HOME/.config}/bat/config`. Specify absolute paths with real
-parent directories. External paths require a directory owned by the installing
-user and protected from other writers. Relative paths and unsafe targets cause
-preflight to fail. Preview a forced upgrade before replacing an existing Atuin
-TOML. Full replacement can change the database and credential paths Atuin
-uses, along with synchronization settings. The installer leaves the underlying
-data files untouched. [Atuin configuration](https://docs.atuin.sh/latest/configuration/config/) · [bat configuration](https://github.com/sharkdp/bat#configuration-file)
+`${XDG_CONFIG_HOME:-$HOME/.config}/bat/config`. Custom destinations must be
+absolute, with real parent directories and a regular, single-link file if the
+destination exists. External paths require an installer-owned directory
+protected from other writers. All entry points reserve the other installers'
+managed paths, Vim user templates, known data and credential locations,
+repository sources, backups, locks and staging paths. A conflicting or unsafe
+explicit path fails preflight in any mode. An arbitrary pathname cannot prove
+a file's intended purpose. Point overrides at files you intend to manage.
+Full Atuin TOML replacement can change the database, credential paths, and
+sync settings used by Atuin. The underlying data files stay in place.
+[Atuin configuration](https://docs.atuin.sh/latest/configuration/config/) · [bat configuration](https://github.com/sharkdp/bat#configuration-file)
 
 ## Recovering files and locks
 
@@ -135,7 +150,7 @@ python3 -B -m unittest discover -s tests -v
 ```
 
 See the test guide for dependencies, isolation, and skips. GitHub Actions runs
-Bash syntax checks, ShellCheck, and the full suite on Ubuntu and macOS (Apple
+Bash syntax checks, ShellCheck, and the suite in mandatory coverage mode on Ubuntu and macOS (Apple
 Silicon and Intel) for pushes to `main` and PRs targeting `main`. Ubuntu
 privileged checks use a disposable container. Cygwin and Synology entry points
 are simulated in CI. [Test guide](tests/README.md)

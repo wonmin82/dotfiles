@@ -29,6 +29,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends shellcheck tmux zsh vim
           docker pull ubuntu:24.04
+          docker image inspect ubuntu:24.04 >/dev/null
 
       - name: Prepare macOS validation tools
         if: runner.os == 'macOS'
@@ -47,5 +48,11 @@ jobs:
           done
           shellcheck -x install-*-config.sh tests/*.sh
 
-      - name: Run portable, integration, and native tests
-        run: ./tests/run.sh --verbose
+      - name: Check mandatory test tools
+        run: |
+          for tool in bash python3 shellcheck vim zsh tmux; do
+            command -v "$tool"
+          done
+
+      - name: Run tests and enforce mandatory coverage
+        run: ./tests/run.sh --ci --verbose

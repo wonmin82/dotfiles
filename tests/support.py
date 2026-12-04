@@ -76,7 +76,22 @@ class IsolatedTest(unittest.TestCase):
         path.chmod(0o755)
         return path
 
-    def simulate_platform(self, kernel):
+    def simulate_platform(self, kernel, *, distro='linux'):
+        if kernel == 'Linux':
+            checkout = self.copy_checkout()
+            release = self.fixtures / 'os-release'
+            release.write_text(f'ID="{distro}"\n')
+            marker = self.fixtures / 'synoinfo.conf'
+            if distro == 'synology':
+                marker.touch()
+                self.mock_command('getent', 'printf "%s\\n" "user:x:1:1::/home/user:/bin/sh"')
+            else:
+                marker.unlink(missing_ok=True)
+            original = (ROOT / 'lib/install-platform.sh').read_text()
+            (checkout / 'lib/install-platform.sh').write_text(
+                original.replace('/etc/os-release', shlex.quote(str(release)))
+                .replace('/etc/synoinfo.conf', shlex.quote(str(marker)))
+            )
         real = shutil.which('uname', path=os.defpath)
         self.mock_command('uname', f"""
 if [[ $# == 0 || ${{1-}} == -s ]]; then
@@ -124,6 +139,8 @@ fi
         return self.run_command(self.installer_command(name, *args), code=code)
 
     def copy_checkout(self):
+        if self.checkout != ROOT:
+            return self.checkout
         self.checkout = self.work / 'source checkout 저장소'
         self.checkout.mkdir()
         for path in ROOT.glob('install-*-config.sh'):

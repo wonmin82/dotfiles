@@ -8,6 +8,7 @@ ShellCheck run separately in CI.
 | --- | --- |
 | `./tests/run.sh --quick` | CLI, file policy, backups, application paths, concurrency, and failure contracts |
 | `./tests/run.sh` | Quick suite, all six simulated entry points, and available native regressions |
+| `./tests/run.sh --ci --verbose` | Require the applicable tests recorded in `required-tests.txt` and fail unexpected skips |
 | `./tests/run.sh --native` | Native installer checks and available Vim, Zsh, and tmux runtime regressions |
 | `./tests/run.sh --verbose` | Report individual tests and skip reasons |
 | `python3 -B -m unittest discover -s tests -v` | Standard discovery for the complete suite |
@@ -27,3 +28,12 @@ networking disabled and a read-only checkout mount. The Ubuntu CI job prepares
 the image. Cygwin and Synology require their native environments for native
 coverage. Their installer contracts are also tested with simulated platform
 identification.
+
+
+Platform simulations use disposable checkouts with controlled release and DSM
+marker files. The native macOS startup checks exercise the sandbox. Run those
+checks outside a surrounding sandbox that prevents invoking the native sandbox.
+On CI, `--ci` verifies discovered test IDs and fails if any applicable test is
+missing, skipped, or fails. The only allowed CI skips are the native tests for
+other operating systems. When adding mandatory tests, record their IDs in
+`required-tests.txt` so their future discovery is checked too.
