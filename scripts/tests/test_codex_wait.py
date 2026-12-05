@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -25,9 +26,10 @@ REPO = 'example/dotfiles'
 
 class WatcherTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='dotfiles-watch-test-')
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(tempfile.mkdtemp(prefix='dotfiles-watch-test-'))
+        self.jobs = self.root / 'work' / 'codex-watch'
+        self.simulated_cleanup_failures = set()
+        self.addCleanup(self.finish_jobs)
         self.env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GIT_')}
         home = self.root / 'fake-home'
         home.mkdir()
@@ -40,8 +42,6 @@ class WatcherTests(unittest.TestCase):
         self.runner.write_text('exec "$PYTHON_FOR_FIXTURE" -B tests/fixture.py\n')
         self.fixture = self.root / 'tests' / 'fixture.py'
         self.env['PYTHON_FOR_FIXTURE'] = sys.executable
-        self.jobs = self.root / 'work' / 'codex-watch'
-        self.addCleanup(self.finish_jobs)
 
     def git(self, *args):
         return subprocess.check_output(['git', *args], cwd=self.root, env=self.env,
@@ -72,15 +72,33 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
         return json.loads(proc.stdout) if proc.stdout else None
 
-    def finish_jobs(self):
-        if not self.jobs.exists():
-            return
-        for job in self.jobs.iterdir():
-            if watch.JOB_ID.fullmatch(job.name) and not (job / 'result.json').exists():
-                watch.cancel(job)
-                deadline = time.monotonic() + 12
-                while not (job / 'result.json').exists() and time.monotonic() < deadline:
+    def finish_jobs(self, timeout=12):
+        jobs = [job for job in self.jobs.iterdir() if watch.JOB_ID.fullmatch(job.name)] if self.jobs.exists() else []
+        deadline = time.monotonic() + timeout
+        try:
+            for job in jobs:
+                if watch.terminal_result(job) is None:
+                    watch.cancel(job)
+            while jobs:
+                pending = []
+                for job in jobs:
+                    with watch.lease(job) as worker_released:
+                        result = watch.terminal_result(job)
+                        if not worker_released or result is None:
+                            pending.append(job)
+                            continue
+                        simulated = (job.name in self.simulated_cleanup_failures
+                                     and (job / 'fixture-exiting').is_file())
+                        if not result['cleanup_confirmed'] and not simulated:
+                            raise RuntimeError(f'{job.name} did not confirm cleanup')
+                jobs = pending
+                if jobs:
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(f'Worker shutdown unconfirmed for {[job.name for job in jobs]}')
                     time.sleep(0.05)
+        except (watch.JobError, OSError, RuntimeError, ValueError) as error:
+            self.fail(f'Fixture cleanup failed; preserved {self.root}: {error}')
+        shutil.rmtree(self.root)
 
     def start(self, *args):
         record = self.command('local', *args)
@@ -105,6 +123,11 @@ class WatcherTests(unittest.TestCase):
         expired = self.command('wait', job_id, '--timeout', '0.05', code=1)
         self.assertTrue(expired['wait_expired'])
         self.assertFalse(expired['cancel_requested'])
+        ready = self.jobs / job_id / 'child-ready'
+        deadline = time.monotonic() + 5
+        while not ready.exists():
+            self.assertLess(time.monotonic(), deadline, 'fixture runner did not start')
+            time.sleep(0.02)
         (self.root / 'untracked').touch()
         self.assertIn(job_id, self.command('local', '--quick', code=1)['detail'])
         self.assertEqual(self.command('status', job_id)['outcome'], 'RUNNING')
@@ -113,14 +136,19 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(final['outcome'], 'CANCELLED')
         self.assertEqual(final['exit_code'], 143)
         self.assertTrue(final['cleanup_confirmed'])
+        self.assertGreater(final['elapsed_seconds'], 0)
         self.assertTrue((self.jobs / job_id / 'child-cleaned').is_file())
-        self.assertFalse(list((self.jobs / 'active').iterdir()))
+        deadline = time.monotonic() + 3
+        while list((self.jobs / 'active').iterdir()):
+            self.assertLess(time.monotonic(), deadline, 'worker did not release its reservation')
+            time.sleep(0.02)
 
     @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'native local jobs require Linux or macOS')
     def test_timeout_and_unconfirmed_cleanup(self):
         self.fixture_commit('''
             while not (job / 'runner-cancel').exists():
                 time.sleep(0.02)
+            (job / 'fixture-exiting').touch()
             finish('ERROR', 1, cleanup=False)
         ''')
         job_id = self.start('--timeout', '2')
@@ -129,19 +157,29 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(finished['original_outcome'], 'TIMED_OUT')
         self.assertEqual(finished['exit_code'], 1)
         self.assertFalse(finished['cleanup_confirmed'])
+        self.assertGreater(finished['elapsed_seconds'], 0)
         self.assertEqual(len(list((self.jobs / 'active').iterdir())), 1)
+        self.simulated_cleanup_failures.add(job_id)
 
     @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'native local jobs require Linux or macOS')
     def test_success_becomes_stale_and_corrupt_results_fail(self):
         self.fixture_commit()
         job_id = self.start()
-        self.assertEqual(self.command('wait', job_id)['outcome'], 'PASSED')
+        final = self.command('wait', job_id)
+        self.assertEqual(final['outcome'], 'PASSED')
+        self.assertGreater(final['elapsed_seconds'], 0)
+        self.assertRegex(final['started_at'], r'^\d{4}-\d\d-\d\dT.*Z$')
+        self.assertRegex(final['finished_at'], r'^\d{4}-\d\d-\d\dT.*Z$')
         self.runner.chmod(self.runner.stat().st_mode | stat.S_IXUSR)
         self.assertEqual(self.command('status', job_id, code=1)['outcome'], 'STALE')
         result_path = self.jobs / job_id / 'result.json'
-        self.assertEqual(json.loads(result_path.read_text())['outcome'], 'PASSED')
-        result_path.write_text('{"outcome":"PASSED"}')
-        self.assertEqual(self.command('status', job_id, code=1)['outcome'], 'ERROR')
+        original = json.loads(result_path.read_text())
+        self.assertEqual(original['outcome'], 'PASSED')
+        try:
+            result_path.write_text('{"outcome":"PASSED"}')
+            self.assertEqual(self.command('status', job_id, code=1)['outcome'], 'ERROR')
+        finally:
+            watch.atomic_json(result_path, original)
 
     @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'native local jobs require Linux or macOS')
     def test_running_record_without_worker_lease_cannot_claim_cleanup(self):
@@ -159,7 +197,19 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(self.command('cancel', job.name, code=1)['outcome'], 'ERROR')
         self.assertTrue(active.is_file())
         self.assertFalse((job / 'cancel').exists())
-        (job / 'result.json').write_text('{"outcome": "ERROR"}')
+        # This job was created by the test without spawning any worker.
+        watch.atomic_json(job / 'result.json', watch.result('ERROR', job_id=job.name))
+
+    def test_cleanup_retains_job_while_worker_holds_lease(self):
+        job = self.jobs / ('1' * 32)
+        job.mkdir(parents=True)
+        (job / 'output.log').touch()
+        watch.atomic_json(job / 'result.json', watch.result('FAILED', exit_code=1, job_id=job.name))
+        with watch.lease(job) as acquired:
+            self.assertTrue(acquired)
+            with self.assertRaisesRegex(AssertionError, 'Fixture cleanup failed; preserved'):
+                self.finish_jobs(timeout=0.01)
+            self.assertTrue(job.is_dir())
 
     @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'native local jobs require Linux or macOS')
     def test_missing_or_inconsistent_runner_completion(self):
@@ -227,32 +277,21 @@ class WatcherTests(unittest.TestCase):
             args = sys.argv[1:]
             data = json.loads(Path(os.environ['GH_FIXTURE']).read_text())
             assert os.environ['GH_PROMPT_DISABLED'] == '1'
-            if args[:2] == ['run', 'view']:
-                assert args[2:6] == ['4', '--repo', 'github.com/example/dotfiles', '--json']
-                reply = data['run']
-            elif args[0] == 'api':
-                reply = data[args[1]]
-            else:
-                raise AssertionError(args)
-            print(json.dumps(reply))
+            assert len(args) == 2 and args[0] == 'api', args
+            print(json.dumps(data[args[1]]))
         '''))
         fake.chmod(0o755)
-        run = dict(attempt=1, conclusion='success', databaseId=4, event='pull_request', headSha=SHA,
-                   status='completed', url=f'https://github.com/{REPO}/actions/runs/4',
-                   workflowDatabaseId=8, workflowName='Installer tests')
         head_repo = dict(id=10, full_name=REPO)
         pr = dict(number=7, head=dict(sha=PR_SHA, ref='topic', repo=head_repo),
                   base=dict(ref='main', repo=head_repo))
-        meta = dict(repository=head_repo, id=4, run_attempt=1, head_sha=SHA, event='pull_request',
-                    workflow_id=8, path=watch.WORKFLOW,
-                    pull_requests=[dict(number=7, head=pr['head'])])
-        payload = {'run': run, f'repos/{REPO}/actions/runs/4': meta, f'repos/{REPO}/pulls/7': pr}
+        run = dict(self.action_run(), pull_requests=[dict(number=7, head=pr['head'])])
+        payload = {f'repos/{REPO}/actions/runs/4': run, f'repos/{REPO}/pulls/7': pr}
         fixture = Path(self.env['GH_FIXTURE'])
         arguments = ('ci', '--repo', REPO, '--run-id', '4', '--sha', SHA, '--pr', '7', '--pr-head-sha', PR_SHA)
         fixture.write_text(json.dumps(payload))
         job_id = self.command(*arguments)['job_id']
         self.assertEqual(self.command('wait', job_id)['outcome'], 'PASSED')
-        run['attempt'] = meta['run_attempt'] = 2
+        run['run_attempt'] = 2
         fixture.write_text(json.dumps(payload))
         self.assertEqual(self.command('status', job_id, code=1)['outcome'], 'STALE')
         for conclusion, expected in (('failure', 'FAILED'), ('cancelled', 'CANCELLED')):
@@ -272,6 +311,30 @@ class WatcherTests(unittest.TestCase):
         pr['head']['sha'] = 'c' * 40
         fixture.write_text(json.dumps(payload))
         self.assertEqual(self.command(*arguments, code=1)['outcome'], 'STALE')
+
+    def action_run(self, **overrides):
+        return dict(dict(repository={'id': 10, 'full_name': REPO}, id=4, run_attempt=1, head_sha=SHA,
+                         event='pull_request', workflow_id=8, name='Installer tests', path=watch.WORKFLOW,
+                         status='completed', conclusion='success',
+                         html_url=f'https://github.com/{REPO}/actions/runs/4'), **overrides)
+
+    def test_ci_uses_coherent_rest_snapshots_through_completion(self):
+        request = dict(repo=REPO, run_id=4, attempt=1, sha=SHA)
+        snapshots = [
+            watch.RetryLookup('temporary outage'),
+            self.action_run(status='in_progress'),
+            self.action_run(status='in_progress', conclusion=None),
+            self.action_run(conclusion=None),
+            self.action_run(),
+        ]
+        with patch.object(watch, 'POLL_INTERVAL', 0), patch.object(watch, 'gh', side_effect=snapshots) as query:
+            record = watch.ci_job(self.root, request, time.monotonic() + 5)
+        self.assertEqual(record['outcome'], 'PASSED')
+        self.assertEqual(query.call_count, len(snapshots))
+        self.assertTrue(all(call.args == ('api', f'repos/{REPO}/actions/runs/4')
+                            for call in query.call_args_list))
+        with patch.object(watch, 'gh', return_value=self.action_run(conclusion='failure')):
+            self.assertEqual(watch.checked_result(dict(request, kind='ci'), record)['outcome'], 'STALE')
 
     def test_gh_lookup_errors_are_distinct(self):
         for message, error in (('HTTP 401: Bad credentials', watch.JobError),

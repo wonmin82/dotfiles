@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import errno
 import hashlib
 import json
@@ -263,25 +264,31 @@ def ci_snapshot(request, *, job=None, deadline=None):
 
     repo = request['repo']
     run_id = request['run_id']
-    fields = 'attempt,conclusion,databaseId,event,headSha,status,url,workflowDatabaseId,workflowName'
-    run = query('run', 'view', str(run_id), '--repo', 'github.com/' + repo, '--json', fields)
+    run = query('api', f'repos/{repo}/actions/runs/{run_id}')
     url = f'https://github.com/{repo}/actions/runs/{run_id}'
-    attempt = run['attempt']
-    if (run['databaseId'] != run_id or str(run['url']).lower() != url.lower()
-            or run['headSha'] != request['sha'] or type(attempt) is not int or attempt < 1
+    attempt = run['run_attempt']
+    if (run['id'] != run_id or run['html_url'].lower() != url.lower()
+            or run['repository']['full_name'].lower() != repo
+            or run['head_sha'] != request['sha'] or type(attempt) is not int or attempt < 1
             or request.get('attempt', attempt) != attempt):
         raise Stale('Run repository, ID, SHA or current attempt differs from the request')
     event = run['event']
     if event not in ('push', 'pull_request'):
         raise JobError(f'Unsupported workflow event: {event}')
-    metadata = query('api', f'repos/{repo}/actions/runs/{run_id}')
-    if (metadata['repository']['full_name'].lower() != repo or metadata['id'] != run_id
-            or metadata['run_attempt'] != attempt or metadata['head_sha'] != run['headSha']
-            or metadata['event'] != event or metadata['workflow_id'] != run['workflowDatabaseId']
-            or metadata['path'] != WORKFLOW):
-        raise Stale('Run metadata changed or does not identify the dotfiles test workflow')
-    basis = dict(attempt=attempt, workflow=run['workflowDatabaseId'],
-                 workflow_name=run['workflowName'], event=event)
+    workflow_id, workflow_name = run['workflow_id'], run['name']
+    if (run['path'] != WORKFLOW or type(workflow_id) is not int or workflow_id < 1
+            or not isinstance(workflow_name, str) or not workflow_name):
+        raise Stale('Run does not identify the dotfiles test workflow')
+    state, conclusion = run['status'], run['conclusion']
+    if state not in ('queued', 'in_progress', 'completed', 'requested', 'waiting', 'pending'):
+        raise JobError(f'Unexpected workflow status: {state!r}')
+    if state == 'completed':
+        if conclusion not in ('success', 'failure', 'neutral', 'cancelled', 'skipped',
+                              'timed_out', 'action_required', 'stale', 'startup_failure'):
+            raise RetryLookup(f'Completed workflow has no recognized conclusion: {conclusion!r}')
+    elif conclusion not in (None, ''):
+        raise RetryLookup(f'Active workflow reports a terminal conclusion: {conclusion!r}')
+    basis = dict(attempt=attempt, workflow=workflow_id, workflow_name=workflow_name, event=event)
     if 'pr' in request:
         number = request['pr']
         pr = query('api', f'repos/{repo}/pulls/{number}')
@@ -290,7 +297,7 @@ def ci_snapshot(request, *, job=None, deadline=None):
         if (pr['number'] != number or pr['base']['repo']['full_name'].lower() != repo
                 or pr['base']['ref'] != 'main' or head['sha'] != request['pr_head_sha']):
             raise Stale('PR base or HEAD differs from the request')
-        linked = metadata['pull_requests']
+        linked = run['pull_requests']
         if linked:
             associated = any(item['number'] == number and item['head']['sha'] == head['sha']
                              and item['head']['repo']['id'] == head['repo']['id'] for item in linked)
@@ -298,8 +305,8 @@ def ci_snapshot(request, *, job=None, deadline=None):
             # The Actions API can omit pull_requests. Only use commit association
             # when the run also identifies the precise PR source repository and ref.
             associated = False
-            if (metadata['head_repository']['full_name'].lower() == head_repo
-                    and metadata['head_branch'] == head['ref'] and run['headSha'] == head['sha']):
+            if (run['head_repository']['full_name'].lower() == head_repo
+                    and run['head_branch'] == head['ref'] and run['head_sha'] == head['sha']):
                 pulls = query('api', f"repos/{repo}/commits/{head['sha']}/pulls")
                 associated = any(item['number'] == number and item['head']['sha'] == head['sha']
                                  and item['base']['ref'] == 'main' for item in pulls)
@@ -313,6 +320,15 @@ def ci_snapshot(request, *, job=None, deadline=None):
 
 def result(outcome, *, exit_code=None, cleanup=True, **details):
     return dict(outcome=outcome, exit_code=exit_code, cleanup_confirmed=cleanup, **details)
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+
+
+def timing(started_at, started):
+    return dict(started_at=started_at, finished_at=utc_now(),
+                elapsed_seconds=time.monotonic() - started)
 
 
 def terminal_result(job):
@@ -502,8 +518,6 @@ def ci_job(job, request, deadline):
             last_error = None
             if run['status'] == 'completed':
                 conclusion = run['conclusion']
-                if not conclusion:
-                    raise JobError('Completed workflow has no conclusion')
                 if conclusion == 'success':
                     outcome = 'PASSED'
                 elif conclusion == 'cancelled':
@@ -530,7 +544,8 @@ def worker(job):
     with lease(job) as acquired:
         if not acquired or not active.samefile(job / 'request.json') or terminal_result(job):
             raise JobError(f'Worker cannot establish job ownership for {job.name}')
-        deadline = time.monotonic() + request['timeout']
+        started_at, started = utc_now(), time.monotonic()
+        deadline = started + request['timeout']
         atomic_json(job / 'state.json', {'job_id': job.name, 'outcome': 'RUNNING'})
         try:
             run = local_job if request['kind'] == 'local' else ci_job
@@ -541,7 +556,7 @@ def worker(job):
             record = result('ERROR', cleanup=False, detail=str(error))
         except (JobError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             record = result('ERROR', detail=str(error))
-        record['job_id'] = job.name
+        record.update(job_id=job.name, **timing(started_at, started))
         atomic_json(job / 'result.json', record)
         if record['cleanup_confirmed'] and active.samefile(job / 'request.json'):
             active.unlink()
@@ -568,13 +583,15 @@ def launch(store, request):
         return readiness(previous, reused=True)
     spawn = ({'creationflags': subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
              if os.name == 'nt' else {'start_new_session': True})
+    started_at, started = utc_now(), time.monotonic()
     try:
         with (job / 'output.log').open('ab') as log:
             proc = subprocess.Popen([sys.executable, '-B', str(SCRIPT), '_worker', str(job)],
                                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                     **spawn)
     except OSError as error:
-        atomic_json(job / 'result.json', dict(result('ERROR', detail=str(error)), job_id=job.name))
+        atomic_json(job / 'result.json', result('ERROR', detail=str(error), job_id=job.name,
+                                                **timing(started_at, started)))
         if active.samefile(job / 'request.json'):
             active.unlink()
         raise JobError(f'Cannot start job {job.name}: {error}') from error
