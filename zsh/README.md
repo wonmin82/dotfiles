@@ -55,6 +55,11 @@ arguments. Cygwin and Synology DSM support `system-refresh` with no arguments.
 Invalid arguments, including `--greedy` on these platforms, print usage to
 stderr and return status 2 before refresh work begins.
 
+On Ubuntu and Raspbian, `package-cleanup` purges packages marked `deinstall`
+and then runs `aptitude autoclean`. If the query finds no `deinstall` selections,
+cleanup goes straight to autoclean. A failed query, purge, or autoclean returns
+its exit status and stops the enclosing refresh.
+
 `retry command [arguments...]` runs a command up to 20 times, including the
 first attempt, and waits three seconds between failed attempts. It returns
 immediately on success. On exhaustion it returns the last command status and

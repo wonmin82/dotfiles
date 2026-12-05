@@ -3,13 +3,18 @@ import shlex
 from support import IsolatedTest, ROOT, snapshot_tree
 
 
-APT_REFRESH_CALLS = (
-    'sudo aptitude update',
-    'sudo aptitude -d -y upgrade',
-    'sudo DEBIAN_FRONTEND=noninteractive aptitude -y upgrade',
-    'sudo aptitude -y purge fixture-obsolete',
-    'sudo aptitude -y autoclean',
+APT_UPGRADE_CALLS = (
+    'sudo <aptitude> <update>',
+    'sudo <aptitude> <-d> <-y> <upgrade>',
+    'sudo <DEBIAN_FRONTEND=noninteractive> <aptitude> <-y> <upgrade>',
 )
+APT_CLEANUP_CALLS = (
+    'dpkg <--get-selections>',
+    'sudo <aptitude> <-y> <purge> <fixture-obsolete> <fixture-library:armhf>',
+    'sudo <aptitude> <-y> <autoclean>',
+)
+APT_REFRESH_CALLS = APT_UPGRADE_CALLS + APT_CLEANUP_CALLS
+KEPT_PACKAGE_SELECTIONS = 'fixture-deinstall-helper\tinstall\nfixture-held\thold\n'
 PLUGIN_REFRESH_CALLS = (
     'antigen selfupdate', 'antigen update', 'lscolors-refresh', 'vim <+call DeinUpdate() +qall>',
 )
@@ -66,13 +71,21 @@ case "$*" in
     *) exit 99 ;;
 esac
 ''')
+        self.env['TEST_DPKG_SELECTIONS'] = (
+            KEPT_PACKAGE_SELECTIONS + 'fixture-obsolete\tdeinstall\nfixture-library:armhf  deinstall\n'
+        )
         self.mock_command('dpkg', '''
-[[ $* == --get-selections ]]
-printf 'fixture-obsolete\\tdeinstall\\n'
+[[ $# == 1 && $1 == --get-selections ]]
+# Report the invocation separately from the captured package selections.
+printf 'dpkg <%s>\\n' "$1" >&3
+printf '%s' "$TEST_DPKG_SELECTIONS"
+if [[ 'dpkg <--get-selections>' == "$TEST_FAIL_STEP" ]]; then exit "$TEST_FAIL_STATUS"; fi
 ''')
         self.mock_command('sudo', '''
-printf 'sudo %s\\n' "$*"
-if [[ "sudo $*" == "$TEST_FAIL_STEP" ]]; then exit "$TEST_FAIL_STATUS"; fi
+printf -v arguments ' <%s>' "$@"
+call="sudo$arguments"
+printf '%s\\n' "$call"
+if [[ $call == "$TEST_FAIL_STEP" ]]; then exit "$TEST_FAIL_STATUS"; fi
 ''')
         (self.home / '.vim_data/bundle').mkdir(parents=True)
 
@@ -93,6 +106,7 @@ function antigen() {
 function lscolors-refresh() { print -r -- 'lscolors-refresh'; }
 function command_not_found_handler() { print -ru2 -- "Unexpected command: $1"; return 127; }
 print -r -- fixture >| "$HOME/.wget-hsts"
+exec 3>&1
 ''' + setup + '''
 "$@"
 call_status=$?
@@ -242,13 +256,14 @@ attempt_command() {
 
     def test_aptitude_and_antigen_retry_failures_stop_dependent_refresh_steps(self):
         self.isolate_maintenance()
+        update = APT_UPGRADE_CALLS[0]
         for distro in ('ubuntu', 'raspbian'):
-            self.env.update(TEST_FAIL_STEP='sudo aptitude update', TEST_FAIL_STATUS='37')
+            self.env.update(TEST_FAIL_STEP=update, TEST_FAIL_STATUS='37')
             for command in ('package-refresh', 'system-refresh'):
                 with self.subTest(distro=distro, command=command):
                     self.run_maintenance(
                         command, platform=('linux', distro), code=37,
-                        calls=['sudo aptitude update', 'sleep <3>'] * 19 + ['sudo aptitude update'])
+                        calls=(update, 'sleep <3>') * 19 + (update,))
             self.env.update(TEST_FAIL_STEP='antigen selfupdate', TEST_FAIL_STATUS='31')
             with self.subTest(distro=distro, step='selfupdate'):
                 preceding_calls = APT_REFRESH_CALLS + (('pip refresh',) if distro == 'ubuntu' else ())
@@ -260,25 +275,52 @@ attempt_command() {
             'local-refresh', platform=('linux', 'ubuntu'), code=32,
             calls=('pip refresh', 'antigen selfupdate') + ('antigen update', 'sleep <3>') * 19 + ('antigen update',))
 
-    def test_aptitude_upgrade_and_cleanup_failures_propagate(self):
+    def test_aptitude_upgrade_failures_propagate(self):
         self.isolate_maintenance()
         platform = ('linux', 'ubuntu')
-        for index in (1, 2, 4):
-            step = APT_REFRESH_CALLS[index]
+        for index in (1, 2):
+            step = APT_UPGRADE_CALLS[index]
             self.env.update(TEST_FAIL_STEP=step, TEST_FAIL_STATUS='39')
-            calls = APT_REFRESH_CALLS[:index]
+            calls = APT_UPGRADE_CALLS[:index]
             if index == 1:
                 calls += (step, 'sleep <3>') * 19
             with self.subTest(step=step):
                 self.run_maintenance('system-refresh', platform=platform, calls=(*calls, step), code=39)
 
+    def test_package_cleanup_purges_only_deinstall_selections(self):
+        self.isolate_maintenance()
+        for distro in ('ubuntu', 'raspbian'):
+            with self.subTest(distro=distro):
+                self.run_maintenance('package-cleanup', platform=('linux', distro), calls=APT_CLEANUP_CALLS)
+
+        self.env['TEST_DPKG_SELECTIONS'] = KEPT_PACKAGE_SELECTIONS
+        query, _, autoclean = APT_CLEANUP_CALLS
+        for distro in ('ubuntu', 'raspbian'):
+            with self.subTest(distro=distro, removable=False):
+                self.run_maintenance('package-cleanup', platform=('linux', distro), calls=(query, autoclean))
+
+    def test_package_cleanup_failures_stop_dependent_refresh_steps(self):
+        self.isolate_maintenance()
+        self.mock_command('snap', 'exit 99')
+        self.mock_command('rustup', '''printf 'rustup <%s>\\n' "$@"''')
+        for index, code in enumerate((45, 46, 47)):
+            step = APT_CLEANUP_CALLS[index]
+            self.env.update(TEST_FAIL_STEP=step, TEST_FAIL_STATUS=str(code))
+            cleanup_calls = APT_CLEANUP_CALLS[:index + 1]
+            for distro in ('ubuntu', 'raspbian'):
+                for command in ('package-cleanup', 'package-refresh', 'system-refresh'):
+                    with self.subTest(distro=distro, command=command, step=step):
+                        calls = cleanup_calls if command == 'package-cleanup' else APT_UPGRADE_CALLS + cleanup_calls
+                        self.run_maintenance(command, platform=('linux', distro), calls=calls, code=code)
+
     def test_ubuntu_snap_failure_propagates_to_system_refresh(self):
         self.isolate_maintenance()
         self.mock_command('snap', 'exit 99')
-        self.env.update(TEST_FAIL_STEP='sudo snap refresh', TEST_FAIL_STATUS='38')
+        snap_refresh = 'sudo <snap> <refresh>'
+        self.env.update(TEST_FAIL_STEP=snap_refresh, TEST_FAIL_STATUS='38')
         self.run_maintenance(
             'system-refresh', platform=('linux', 'ubuntu'), code=38,
-            calls=(*APT_REFRESH_CALLS, 'sudo snap refresh'))
+            calls=(*APT_REFRESH_CALLS, snap_refresh))
 
     def test_zdotdir_guidance_never_runs_startup_hooks(self):
         for startup in (self.home / '.zshenv.path', self.work / '.zshenv'):

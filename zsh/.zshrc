@@ -639,6 +639,22 @@ fi
 
 # Functions {{{
 if [[ ${_SYSENV_DIST} == ubuntu || ${_SYSENV_DIST} == raspbian ]]; then
+	function package-cleanup()
+	{
+		local selections package selection
+		local -a packages=()
+		selections=$(dpkg --get-selections) || return $?
+		while IFS=$' \t' read -r package selection; do
+			if [[ $selection == deinstall ]]; then
+				packages+=("$package")
+			fi
+		done <<< "$selections"
+		if (( $#packages )); then
+			sudo aptitude -y purge "${packages[@]}" || return $?
+		fi
+		sudo aptitude -y autoclean
+	}
+
 	function package-refresh()
 	{
 		if (( $# )); then
@@ -672,14 +688,6 @@ if [[ ${_SYSENV_DIST} == "ubuntu" ]]; then
 			sudo rm -r -f -v $(find /lib/modules/* -maxdepth 0 | grep -v -E "${cur_kernel}|${latest_kernel}" | awk '{print $1}')
 			sudo update-grub2
 		fi
-	}
-
-	function package-cleanup()
-	{
-		if [[ $(dpkg --get-selections | grep deinstall | cut -f1 | wc -l) != 0 ]]; then
-			sudo aptitude -y purge $(dpkg --get-selections | grep deinstall | cut -f1)
-		fi
-		sudo aptitude -y autoclean
 	}
 
 	function python-package-refresh()
@@ -729,14 +737,6 @@ if [[ ${_SYSENV_DIST} == "ubuntu" ]]; then
 fi
 
 if [[ ${_SYSENV_DIST} == "raspbian" ]]; then
-	function package-cleanup()
-	{
-		if [[ $(dpkg --get-selections | grep deinstall | cut -f1 | wc -l) != 0 ]]; then
-			sudo aptitude -y purge $(dpkg --get-selections | grep deinstall | cut -f1)
-		fi
-		sudo aptitude -y autoclean
-	}
-
 	function system-clean()
 	{
 		rm -f $HOME/.wget-hsts                                      \
