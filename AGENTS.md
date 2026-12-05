@@ -4,7 +4,7 @@ Follow explicit user and applicable path-specific instructions within scope. Ins
 
 ## 1. Project and principles
 
-Supports macOS (Apple Silicon/Intel), Ubuntu, Cygwin, Synology DSM, Vim, Zsh. Default: `main`.
+Supports macOS (Apple Silicon/Intel), Ubuntu, Synology DSM, Vim, Zsh. Default: `main`.
 
 Prefer correct, safe, simple, portable, maintainable root-cause solutions. Reuse existing code/standard features; maintain a single source of truth (SSOT). Avoid duplication, needless abstractions/state/dependencies/options/compatibility layers. Remove obsolete code; preserve behavior and scope. Never trade safety for brevity or speculative speed.
 

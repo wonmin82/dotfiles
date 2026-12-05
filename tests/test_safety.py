@@ -120,33 +120,34 @@ class Safety(IsolatedTest):
         self.assertEqual(before, snapshot_tree(self.home))
 
     def test_stage_and_replacement_failures_clean_up_and_report_partial_work(self):
-        self.simulate_platform('CYGWIN_NT-10.0')
+        self.simulate_platform('Linux', distro='synology')
         self.mock_command('mktemp', """
 if [[ $1 == -d && $2 == */.dotfiles-stage.* ]]; then exit 7; fi
 exec /usr/bin/mktemp "$@"
 """)
-        self.assertIn('Cannot stage', self.run_installer('cygwin', code=1).stderr)
+        self.assertIn('Cannot stage', self.run_installer('synology', code=1).stderr)
         self.assertFalse(self.lock().exists())
         self.assertFalse(list(self.home.glob('.dotfiles-stage.*')))
 
         (self.bin / 'mktemp').unlink()
         (self.bin / 'mktemp').symlink_to('/usr/bin/mktemp')
         self.mock_command('cp', 'exit 7')
-        self.assertIn('Cannot stage', self.run_installer('cygwin', code=1).stderr)
+        self.assertIn('Cannot stage', self.run_installer('synology', code=1).stderr)
         self.assertFalse(list(self.home.glob('.dotfiles-stage.*')))
         self.assertFalse(self.lock().exists())
         (self.bin / 'cp').unlink()
         (self.bin / 'cp').symlink_to('/bin/cp')
 
-        target = self.home / '.bashrc'
+        target = self.home / '.wgetrc'
         target.write_text('keep this original')
         self.mock_command('mv', 'exit 7')
-        result = self.run_installer('cygwin', '-f', code=1)
+        result = self.run_installer('synology', '-f', code=1)
         self.assertIn('Cannot replace', result.stderr)
         self.assertIn('New: 1', result.stdout)
         self.assertNotIn('[OK]', result.stdout)
+        self.assert_file_matches(self.home / '.gitconfig', 'common/.gitconfig')
         self.assertEqual(target.read_text(), 'keep this original')
-        self.assertEqual((self.backup_runs()[0] / 'home/.bashrc').read_text(), target.read_text())
+        self.assertEqual((self.backup_runs()[0] / 'home/.wgetrc').read_text(), target.read_text())
         self.assertFalse(self.lock().exists())
         self.assertFalse(list(self.home.glob('.dotfiles-stage.*')))
 
@@ -235,17 +236,18 @@ exec /bin/cp "$@"
                     (self.fixtures / filename).unlink()
 
     def test_directory_appearing_at_rename_never_contains_the_stage_file(self):
-        self.simulate_platform('CYGWIN_NT-10.0')
-        target = self.home / '.bash_profile'
+        self.simulate_platform('Linux', distro='synology')
+        target = self.home / '.gitconfig'
         target.write_text('original')
         self.mock_command('mv', f"""
 /bin/mv -- {shlex.quote(str(target))} {shlex.quote(str(self.work / 'external-copy'))}
 mkdir {shlex.quote(str(target))}
 exec /bin/mv "$@"
 """)
-        result = self.run_installer('cygwin', '--force', code=1)
+        result = self.run_installer('synology', '--force', code=1)
         self.assertIn('Cannot replace', result.stderr)
         self.assertTrue(target.is_dir())
         self.assertEqual(list(target.iterdir()), [])
-        self.assertEqual((self.backup_runs()[0] / 'home/.bash_profile').read_text(), 'original')
+        self.assertEqual((self.backup_runs()[0] / 'home/.gitconfig').read_text(), 'original')
         self.assertFalse(self.lock().exists())
+        self.assertFalse(list(self.home.glob('.dotfiles-stage.*')))

@@ -14,7 +14,6 @@ platform_facts() {
 classify_platform() {
     case "$1:${2-}" in
         Darwin:*) printf 'macos\n' ;;
-        CYGWIN*:*) printf 'cygwin\n' ;;
         Linux:ubuntu|Linux:synology) printf '%s\n' "$2" ;;
         Linux:*) printf 'linux\n' ;;
         *) printf 'other\n' ;;
@@ -28,13 +27,13 @@ detect_platform() {
     platform=$(classify_platform "$kernel" "$variant")
 }
 
-zsh_platforms=(macos ubuntu linux synology cygwin)
+zsh_platforms=(macos ubuntu linux synology)
 # All possible classifier results, including the fallback used by standalone Vim.
 known_platforms=("${zsh_platforms[@]}" other)
 
 require_platform() {
     case "$1:$platform" in
-        macos:macos|ubuntu:ubuntu|cygwin:cygwin|synology:synology) return 0 ;;
+        macos:macos|ubuntu:ubuntu|synology:synology) return 0 ;;
     esac
     if [[ $1 == zsh ]]; then
         local supported

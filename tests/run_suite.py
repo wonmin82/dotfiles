@@ -92,7 +92,7 @@ def ci_groups(system):
     required = QUICK_GROUPS + RUNTIME_GROUPS + ('test_platforms.PlatformEntryPoints', 'test_run_suite')
     mac = {NATIVE + 'macos_system_bash'}
     ubuntu = {NATIVE + 'ubuntu_user', NATIVE + 'ubuntu_system_in_disposable_container'}
-    optional = {NATIVE + 'cygwin_permissions_and_links', NATIVE + 'synology_tools'}
+    optional = {NATIVE + 'synology_tools'}
     if system == 'Darwin':
         return required + tuple(sorted(mac)), optional | ubuntu
     if system == 'Linux':

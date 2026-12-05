@@ -24,8 +24,8 @@ class ManifestDeclarations(IsolatedTest):
         self.assert_file_matches(target, 'ubuntu/.inputrc')
 
         target.unlink()
-        self.simulate_platform('CYGWIN_NT-10.0')
-        self.assertNotIn(str(target), self.run_installer('cygwin', '-n', '-v').stdout)
+        self.simulate_platform('Linux', distro='synology')
+        self.assertNotIn(str(target), self.run_installer('synology', '-n', '-v').stdout)
         self.simulate_platform('Darwin')
         self.env['BAT_CONFIG_PATH'] = str(target)
         before = snapshot_tree(self.root)
@@ -68,7 +68,7 @@ printf '%s\\n' "${declared_targets[@]}"
 
     def test_catalog_keeps_distinct_xdg_declarations_with_the_same_destination(self):
         self.append('zsh', '''
-if [[ $manifest_platform == cygwin ]]; then
+if [[ $manifest_platform == synology ]]; then
     xdg_file common/.config/liquidpromptrc liquidpromptrc
 fi''')
         target = self.home / '.config/liquidpromptrc'
@@ -118,7 +118,7 @@ fi''')
         self.assertIn('overlaps a declared destination', self.run_installer('zsh', '-n', code=1).stderr)
 
     def test_catalog_covers_each_zsh_platform_and_standalone_macos_scope(self):
-        platforms = ('macos', 'ubuntu', 'linux', 'synology', 'cygwin')
+        platforms = ('macos', 'ubuntu', 'linux', 'synology')
         for platform in platforms:
             self.append('zsh', f'''
 if [[ $manifest_scope == zsh && $manifest_platform == {platform} ]]; then
@@ -148,7 +148,7 @@ fi
         self.assertEqual(before, snapshot_tree(self.root))
 
     def test_catalog_covers_vim_platforms_and_both_install_scopes(self):
-        platforms = ('macos', 'ubuntu', 'linux', 'synology', 'cygwin', 'other')
+        platforms = ('macos', 'ubuntu', 'linux', 'synology', 'other')
         platform_declarations = ''.join(f'''
 if [[ $manifest_platform == {platform} ]]; then
     file vim/coc-settings.json .vim/{platform}/config.toml

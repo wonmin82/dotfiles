@@ -19,7 +19,6 @@ collect_targets() {
             fi
             load_manifest ubuntu-system "$section"
             ;;
-        cygwin) load_manifest cygwin 'Cygwin configuration' ;;
         synology)
             load_manifest common 'Synology configuration' && load_manifest synology 'Synology configuration'
             ;;

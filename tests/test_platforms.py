@@ -12,7 +12,6 @@ from support import IsolatedTest, ROOT, check_cancel, snapshot_tree
 INSTALLS = {
     'mac': ('Darwin', '.gitconfig', 'common/.gitconfig'),
     'ubuntu': ('Linux', '.bash_aliases', 'ubuntu/.bash_aliases'),
-    'cygwin': ('CYGWIN_NT-10.0', '.minttyrc', 'cygwin/.minttyrc'),
     'synology': ('Linux', '.tmux.conf', 'synology/.tmux.conf'),
     'vim': ('Linux', '.vimrc', 'vim/.vimrc'),
     'zsh': ('Linux', '.zshenv', 'zsh/.zshenv'),
@@ -20,19 +19,13 @@ INSTALLS = {
 
 
 class PlatformEntryPoints(IsolatedTest):
-    def test_platform_file_sets(self):
-        cases = (
-            ('cygwin', ('bash_profile', 'bashrc', 'inputrc', 'startxwinrc', 'minttyrc', 'gitconfig', 'tmux.conf')),
-            ('synology', ('gitconfig', 'curlrc', 'wgetrc', 'tmux.conf')),
-        )
-        for name, files in cases:
-            with self.subTest(name=name):
-                kernel, _, _ = INSTALLS[name]
-                self.simulate_platform(kernel, distro=name)
-                preview = self.run_installer(name, '--dry-run').stdout
-                self.assertEqual(preview.count('[DRY-RUN] [NEW]'), len(files))
-                for filename in files:
-                    self.assertIn(f'~/.{filename}', preview)
+    def test_synology_file_set(self):
+        files = ('.gitconfig', '.curlrc', '.wgetrc', '.tmux.conf')
+        self.simulate_platform('Linux', distro='synology')
+        preview = self.run_installer('synology', '--dry-run').stdout
+        self.assertEqual(preview.count('[DRY-RUN] [NEW]'), len(files))
+        for filename in files:
+            self.assertIn(f'~/{filename}', preview)
 
     def test_all_entry_points_apply_same_contract(self):
         if os.geteuid() == 0:
@@ -98,7 +91,7 @@ class PlatformEntryPoints(IsolatedTest):
     def test_classifier_uses_supplied_facts(self):
         for kernel, variant, expected in (('Darwin', 'ubuntu', 'macos'), ('Linux', 'ubuntu', 'ubuntu'),
                                           ('Linux', 'synology', 'synology'), ('Linux', '', 'linux'),
-                                          ('CYGWIN_NT-10.0', '', 'cygwin'), ('FreeBSD', '', 'other')):
+                                          ('FreeBSD', '', 'other')):
             with self.subTest(kernel=kernel, variant=variant):
                 result = self.run_command(['/bin/bash', '-c', 'source "$1"; classify_platform "$2" "$3"',
                                            'classifier', str(ROOT / 'lib/install-platform.sh'), kernel, variant])
@@ -113,7 +106,6 @@ class PlatformEntryPoints(IsolatedTest):
         self.run_installer('ubuntu', code=1)
         self.run_installer('synology', code=1)
         self.run_installer('mac', code=1)
-        self.run_installer('cygwin', code=1)
         self.assertEqual(before, snapshot_tree(self.home))
         self.simulate_platform('Linux', distro='synology')
         self.run_installer('synology', '--dry-run')
@@ -198,14 +190,6 @@ class NativeInstallers(IsolatedTest):
         self.run_installer('ubuntu', '-f')
         self.assert_file_matches(self.home / '.config/fontconfig/fonts.conf', 'ubuntu/fonts.conf')
         self.assert_file_matches(self.home / '.config/python_keyring/keyringrc.cfg', 'ubuntu/keyringrc.cfg')
-
-    def test_cygwin_permissions_and_links(self):
-        if not platform.system().startswith('CYGWIN'):
-            self.skipTest('native Cygwin test')
-        self.run_installer('cygwin', '--force')
-        self.assert_file_matches(self.home / '.minttyrc', 'cygwin/.minttyrc')
-        self.run_installer('zsh', '--force')
-        self.assertTrue((self.home / '.zsh/.zkbd/xterm-256color-unknown-linux-gnu').is_symlink())
 
     def test_synology_tools(self):
         if not Path('/etc/synoinfo.conf').is_file():

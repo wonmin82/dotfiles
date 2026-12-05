@@ -4,7 +4,7 @@ import select
 
 from support import IsolatedTest, snapshot_tree
 
-INSTALLERS = ('mac', 'ubuntu', 'cygwin', 'synology', 'vim', 'zsh')
+INSTALLERS = ('mac', 'ubuntu', 'synology', 'vim', 'zsh')
 OPTIONS = ('--help', '--force', '--dry-run', '--verbose', '--quiet', '--no-color')
 
 

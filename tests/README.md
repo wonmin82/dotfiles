@@ -7,7 +7,7 @@ ShellCheck run separately in CI.
 | Command | Coverage |
 | --- | --- |
 | `./tests/run.sh --quick` | CLI, manifests and tree expansion, file policy, backups, application paths, concurrency, and failure contracts |
-| `./tests/run.sh` | Quick suite, all six simulated entry points, and available native regressions |
+| `./tests/run.sh` | Quick suite, all five simulated entry points, and available native regressions |
 | `./tests/run.sh --ci --verbose` | Require applicable test groups and fail unexpected skips |
 | `./tests/run.sh --ci --parallel 4 --verbose` | Run the same CI selection with up to four module workers |
 | `./tests/run.sh --parallel 1` | Run selected tests sequentially in the discovery process |
@@ -61,14 +61,13 @@ systemd, and boot. Ubuntu 24.04 is outside the current CI coverage. Hosted
 macOS verifies the real installer entry point and default lock in a separate
 required step. The ordinary host suite, including local `--ci`, uses
 test-scoped host locks.
-Cygwin and Synology need their native environments for native coverage.
-Simulated platform identification also checks their installer contracts using
-the host's tools. Catalog fixtures cover every Vim
+The native Synology test requires DSM. Platform simulation checks the
+Synology installer contract using the host's tools. Catalog fixtures cover every Vim
 classification, including `other`, in the standalone scope, and separately
 check the integrated macOS scope. The tree tests exercise NUL-delimited
 `find` output, byte ordering with `LC_ALL=C`, paths with spaces and non-ASCII
 characters, symlinks, unsupported file types, and failures from both `find`
-and `sort`. On Cygwin, keep its tools ahead of Windows tools on `PATH`.
+and `sort`.
 
 Platform simulations inject controlled facts into the test process and use the
 production classifier. Native runs read the host facts. CI requires a passing

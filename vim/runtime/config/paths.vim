@@ -2,7 +2,6 @@
 let g:dotvim_platform = {}
 let g:dotvim_platform.win64 = 0
 let g:dotvim_platform.win32 = 0
-let g:dotvim_platform.cygwin = 0
 let g:dotvim_platform.macos = 0
 let g:dotvim_platform.raspbian = 0
 let g:dotvim_platform.synology = 0
@@ -18,9 +17,6 @@ if has('win32')
 		" Windows 32-bit
 		let g:dotvim_platform.win32 = 1
 	endif
-elseif has('win32unix')
-	" cygwin
-	let g:dotvim_platform.cygwin = 1
 elseif !has('win32') && (has('mac') || has('macunix') || has('gui_macvim') ||
 			\ (!isdirectory('/proc') && executable('sw_vers')))
 	" MacOS
