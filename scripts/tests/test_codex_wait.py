@@ -13,7 +13,7 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'codex_wait.py'
 SPEC = importlib.util.spec_from_file_location('codex_wait', SCRIPT)
@@ -104,6 +104,101 @@ class WatcherTests(unittest.TestCase):
         record = self.command('local', *args)
         self.assertRegex(record['job_id'], watch.JOB_ID)
         return record['job_id']
+
+    def reserved_local_job(self):
+        store = Path(tempfile.mkdtemp(dir=self.root))
+        job = store / ('1' * 32)
+        job.mkdir()
+        request = dict(kind='local', root=str(self.root), fingerprint='fixture', timeout=60,
+                       mode=None, parallel=None, verbose=False)
+        watch.atomic_json(job / 'request.json', dict(request, job_id=job.name))
+        (job / 'output.log').touch()
+        active = watch.reservation(store, request)
+        os.link(job / 'request.json', active)
+        return job, request, active
+
+    def test_runner_stop_failures_preserve_reservation(self):
+        cases = (
+            ('ERROR', 'terminate', PermissionError('terminate denied'), None),
+            ('ERROR', 'kill', PermissionError('kill denied'), None),
+            ('CANCELLED', 'kill', PermissionError('kill denied'), None),
+            ('TIMED_OUT', 'wait', subprocess.TimeoutExpired('forced Runner exit', 2), None),
+            ('TIMED_OUT', 'wait', None, -9),
+            ('ERROR', 'poll', RuntimeError('cannot confirm exit'), None),
+        )
+        for boundary, operation, fault, exit_code in cases:
+            with self.subTest(boundary=boundary, operation=operation, fault=fault):
+                job, request, active = self.reserved_local_job()
+                proc = Mock(pid=123, returncode=None)
+                proc.poll.return_value = None
+                if operation == 'poll':
+                    proc.poll.side_effect = [None, fault]
+                if operation in ('kill', 'terminate'):
+                    getattr(proc, operation).side_effect = fault
+
+                def wait(timeout):
+                    if timeout == watch.RUNNER_GRACE:
+                        raise subprocess.TimeoutExpired('Runner grace', timeout)
+                    if fault is not None:
+                        raise fault
+                    proc.returncode = exit_code
+                    return exit_code
+
+                proc.wait.side_effect = wait
+                trigger = OSError('monitor failed') if boundary == 'ERROR' else boundary
+                with patch.object(watch, 'fingerprint', return_value='fixture'), \
+                     patch.object(watch, 'stopped', side_effect=[None, None, trigger]), \
+                     patch.object(watch.subprocess, 'Popen', return_value=proc) as spawn:
+                    watch.worker(job)
+                    record = watch.terminal_result(job)
+                    self.assertEqual(record['outcome'], 'ERROR')
+                    self.assertEqual(record['original_outcome'], boundary)
+                    self.assertFalse(record['cleanup_confirmed'])
+                    self.assertEqual(record['exit_code'], exit_code)
+                    self.assertEqual(record['runner_pid'], proc.pid)
+                    if fault is not None:
+                        self.assertIn(str(fault), record['detail'])
+                    if boundary == 'ERROR':
+                        self.assertIn('monitor failed', record['detail'])
+                    self.assertTrue(active.samefile(job / 'request.json'))
+                    retry = watch.launch(job.parent, request)
+                    self.assertTrue(retry['reused'])
+                    self.assertFalse(retry['accepted'])
+                    self.assertEqual(retry['job_id'], job.name)
+                    spawn.assert_called_once()
+
+    def test_runner_start_failure_releases_reservation(self):
+        job, _, active = self.reserved_local_job()
+        with patch.object(watch, 'fingerprint', return_value='fixture'), \
+             patch.object(watch.subprocess, 'Popen', side_effect=OSError('cannot start Runner')):
+            watch.worker(job)
+        record = watch.terminal_result(job)
+        self.assertEqual(record['outcome'], 'ERROR')
+        self.assertIn('cannot start Runner', record['detail'])
+        self.assertTrue(record['cleanup_confirmed'])
+        self.assertFalse(active.exists())
+
+    def test_runner_error_can_release_reservation_with_valid_cleanup_evidence(self):
+        job, _, active = self.reserved_local_job()
+        proc = Mock(pid=123, returncode=None)
+        proc.poll.return_value = None
+
+        def finish(timeout):
+            proc.returncode = 1
+            watch.atomic_json(job / 'runner-result.json', watch.result('ERROR', exit_code=1))
+            return proc.returncode
+
+        proc.wait.side_effect = finish
+        with patch.object(watch, 'fingerprint', return_value='fixture'), \
+             patch.object(watch, 'stopped', side_effect=[None, None, OSError('monitor failed')]), \
+             patch.object(watch.subprocess, 'Popen', return_value=proc):
+            watch.worker(job)
+        record = watch.terminal_result(job)
+        self.assertEqual(record['outcome'], 'ERROR')
+        self.assertEqual(record['exit_code'], 1)
+        self.assertIn('monitor failed', record['detail'])
+        self.assertTrue(record['cleanup_confirmed'])
+        self.assertFalse(active.exists())
 
     @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'native local jobs require Linux or macOS')
     def test_wait_cancel_reuse_and_conflicting_inputs(self):

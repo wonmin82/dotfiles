@@ -409,6 +409,45 @@ def stopped(job, deadline):
     return None
 
 
+def runner_completion(path, returncode):
+    data = read_json(path)
+    valid = {'PASSED': (0,), 'FAILED': (1,), 'ERROR': (1,), 'CANCELLED': (130, 143)}
+    if (type(data['exit_code']) is not int or data['exit_code'] != returncode
+            or returncode not in valid.get(data['outcome'], ())
+            or type(data['cleanup_confirmed']) is not bool):
+        raise ValueError('runner completion disagrees with its process exit status')
+    return data
+
+
+def failed_runner(proc, completion, detail, boundary, *, force=False):
+    cleanup = False
+    operation = 'confirm Runner exit'
+    try:
+        if proc.poll() is None:
+            if not force:
+                operation = 'request Runner termination'
+                proc.terminate()
+                operation = 'wait for Runner termination'
+                try:
+                    proc.wait(timeout=RUNNER_GRACE)
+                except subprocess.TimeoutExpired:
+                    force = True
+            if force:
+                operation = 'force-stop Runner'
+                proc.kill()
+                operation = 'wait for forced Runner exit'
+                proc.wait(timeout=2)
+        if not force:
+            operation = 'read Runner completion'
+            cleanup = runner_completion(completion, proc.returncode)['cleanup_confirmed']
+            if not cleanup:
+                detail += '; Runner did not confirm cleanup'
+    except Exception as error:
+        detail += f'; could not {operation}: {error}'
+    return result('ERROR', exit_code=proc.returncode, cleanup=cleanup,
+                  original_outcome=boundary or 'ERROR', runner_pid=proc.pid, detail=detail)
+
+
 def local_job(job, request, deadline):
     root = Path(request['root'])
     boundary = stopped(job, deadline)
@@ -441,58 +480,44 @@ def local_job(job, request, deadline):
     env = dict(os.environ, DOTFILES_TEST_RESULT=str(completion), DOTFILES_TEST_CANCEL=str(marker))
     proc = subprocess.Popen(['bash', str(runner), *options], cwd=root,
                             env=env, stdin=subprocess.DEVNULL, start_new_session=True)
+    boundary = None
     try:
-        boundary = None
         while proc.poll() is None:
             boundary = stopped(job, deadline)
             if boundary:
                 pending = marker.with_suffix('.tmp')
                 pending.write_text('15\n', encoding='ascii')
                 pending.replace(marker)
-                try:
-                    proc.wait(timeout=RUNNER_GRACE)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=2)
-                    return result('ERROR', exit_code=proc.returncode, cleanup=False,
-                                  original_outcome=boundary, detail='Runner cleanup grace period expired')
+                proc.wait(timeout=RUNNER_GRACE)
                 break
             time.sleep(INTERVAL)
         boundary = boundary or stopped(job, deadline)
-        try:
-            data = read_json(completion)
-            original = data['outcome']
-            valid = {'PASSED': (0,), 'FAILED': (1,), 'ERROR': (1,), 'CANCELLED': (130, 143)}
-            if (type(data['exit_code']) is not int or data['exit_code'] != proc.returncode
-                    or proc.returncode not in valid.get(original, ())
-                    or type(data['cleanup_confirmed']) is not bool):
-                raise ValueError('runner completion disagrees with its process exit status')
-        except (OSError, ValueError, KeyError, TypeError, JobError) as error:
-            return result('ERROR', exit_code=proc.returncode, cleanup=False,
-                          original_outcome=boundary, detail=f'Missing or invalid runner completion: {error}')
-        if not data['cleanup_confirmed']:
-            return result('ERROR', exit_code=proc.returncode, cleanup=False,
-                          original_outcome=boundary or original, runner_outcome=original,
-                          detail='Runner did not confirm cleanup')
-        if original == 'ERROR':
-            return result('ERROR', exit_code=proc.returncode, original_outcome=boundary or original)
-        outcome = boundary or original
-        record = result(outcome, exit_code=proc.returncode, original_outcome=original)
-        if outcome == 'PASSED':
-            record = checked_result(request, record, deadline)
+    except subprocess.TimeoutExpired:
+        return failed_runner(proc, completion, 'Runner cleanup grace period expired', boundary, force=True)
+    except Exception as error:
+        return failed_runner(proc, completion, f'Runner execution error: {error}', boundary)
+
+    try:
+        data = runner_completion(completion, proc.returncode)
+    except Exception as error:
+        return result('ERROR', exit_code=proc.returncode, cleanup=False, runner_pid=proc.pid,
+                      original_outcome=boundary, detail=f'Missing or invalid runner completion: {error}')
+    original = data['outcome']
+    if not data['cleanup_confirmed']:
+        return result('ERROR', exit_code=proc.returncode, cleanup=False, runner_pid=proc.pid,
+                      original_outcome=boundary or original, runner_outcome=original,
+                      detail='Runner did not confirm cleanup')
+    if original == 'ERROR':
+        return result('ERROR', exit_code=proc.returncode, original_outcome=boundary or original)
+    outcome = boundary or original
+    record = result(outcome, exit_code=proc.returncode, original_outcome=original)
+    if outcome == 'PASSED':
+        record = checked_result(request, record, deadline)
+        if record['cleanup_confirmed']:
             boundary = stopped(job, deadline)
-            if boundary and record['cleanup_confirmed']:
+            if boundary:
                 record.update(outcome=boundary)
-        return record
-    except (JobError, OSError, subprocess.SubprocessError) as error:
-        if proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=RUNNER_GRACE)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=2)
-        return result('ERROR', exit_code=proc.poll(), cleanup=False, detail=str(error))
+    return record
 
 
 def ci_job(job, request, deadline):
