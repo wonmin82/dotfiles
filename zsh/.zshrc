@@ -230,6 +230,19 @@ if [[ ${_SYSENV_DIST} == "synologydsm" ]]; then
 		print -rn -- "%(?..%F{red}%B%?%b%f )%B%(!.%F{red}#%f.$prompt_mark)%b "
 	)'
 	RPROMPT=''
+else
+	# Work around a path splitting issue observed in Liquidprompt 2.3.0-rc.1.
+	# Reevaluate this workaround when upgrading Liquidprompt.
+	# Remove it once the upstream fix is confirmed.
+	if [[ ${(t)_LP_VERSION-} == array* && ${#_LP_VERSION[@]} == 4 &&
+		"${(j: :)_LP_VERSION[@]}" == '2 3 0 rc.1' ]] &&
+		(( $+functions[_lp_path_format] && ! $+functions[_dotfiles_lp_path_format_original] )) &&
+		functions -c _lp_path_format _dotfiles_lp_path_format_original; then
+		_lp_path_format() {
+			setopt local_options sh_word_split
+			_dotfiles_lp_path_format_original "$@"
+		}
+	fi
 fi
 #}}}
 

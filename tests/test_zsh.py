@@ -34,7 +34,7 @@ class ZshRegression(IsolatedTest):
         self.run_installer('zsh')
         self.shell_dir = self.home / '.zsh'
 
-    def isolate_startup(self):
+    def isolate_startup(self, on_apply=''):
         antigen = self.home / '.zsh_data/antigen'
         antigen.mkdir(parents=True)
         (antigen / 'antigen.zsh').write_text('''
@@ -43,6 +43,7 @@ antigen() {
     if [[ $1 == apply ]]; then
         autoload -Uz compinit
         compinit -D -i
+''' + on_apply + '''
     fi
 }
 ''')
@@ -405,6 +406,135 @@ fi
         config = (self.home / '.config/liquidpromptrc').read_text()
         self.assertEqual(re.findall(r'^LP_COLOR_.*$', config, re.MULTILINE),
                          ['LP_COLOR_CHANGES="$YELLOW"', 'LP_COLOR_ERR="$BOLD_RED"'])
+
+    def test_liquidprompt_path_splitting_and_function_contract(self):
+        self.isolate_startup('''
+        (( $+functions[_lp_path_format] )) || source "$TEST_LP_FIXTURE"
+''')
+        fixture = self.fixtures / 'liquidprompt.zsh'
+        self.env['TEST_LP_FIXTURE'] = str(fixture)
+        fixture.write_text(r'''
+_LP_VERSION=(2 3 0 rc.1)
+_lp_path_format() {
+    (( ++fixture_calls ))
+    fixture_option=$options[shwordsplit]
+    fixture_args=("$@")
+    local IFS=/ display_path=$PWD slashes=${PWD//[^\/]}
+    local -a parts methods
+    parts=($display_path)
+    IFS=,
+    methods=( $LP_PATH_METHOD )
+    case ${methods[-1]} in
+        truncate_to_last_dir) lp_path=${parts[${#slashes}+1]-} ;;
+        truncate_chars_from_path_left)
+            lp_path=$display_path
+            (( ${#parts[@]} > 2 )) && lp_path=".../${parts[-2]}/${parts[-1]}"
+            ;;
+        *) lp_path=$display_path ;;
+    esac
+    lp_path_format="$1${lp_path}$3"
+    return "$fixture_status"
+}
+''')
+        path = self.work / 'long parent directory to shorten' / 'kept' / 'last % [dir]'
+        path.mkdir(parents=True)
+        self.run_command([self.zsh, '-dfi', '-c', r'''
+source "$HOME/.zshenv"
+readonly _SYSENV_OS=macos _SYSENV_DIST=''
+cd -- "$1" || exit 10
+unsetopt sh_word_split
+
+check_path() {
+    local LP_PATH_METHOD=$1 expected=$2 fixture_status=$3 inside_option=$4
+    local caller_option=$options[shwordsplit] fixture_option lp_path lp_path_format
+    local -i fixture_calls=0
+    local -a fixture_args
+    _lp_path_format 'format with spaces: *' '' 'suffix: $[x]'
+    [[ $? == "$fixture_status" && $options[shwordsplit] == "$caller_option" ]] || exit 11
+    [[ $fixture_calls == 1 && $fixture_option == "$inside_option" ]] || exit 12
+    [[ ${#fixture_args[@]} == 3 && ${fixture_args[1]} == 'format with spaces: *' &&
+       -z ${fixture_args[2]} && ${fixture_args[3]} == 'suffix: $[x]' ]] || exit 13
+    [[ $lp_path == "$expected" && $lp_path_format == "format with spaces: *${expected}"'suffix: $[x]' ]] || exit 14
+}
+
+(
+    source "$TEST_LP_FIXTURE"
+    check_path truncate_to_last_dir '' 0 off
+    check_path truncate_chars_from_path_left "$PWD" 0 off
+) || exit 15
+
+source "$ZDOTDIR/.zshrc"
+source "$ZDOTDIR/.zshrc"
+[[ ! -o sh_word_split ]] || exit 16
+check_path truncate_to_last_dir 'last % [dir]' 0 on
+check_path truncate_chars_from_path_left '.../kept/last % [dir]' 23 on
+setopt sh_word_split
+check_path truncate_to_last_dir 'last % [dir]' 23 on
+check_path 'unknown,truncate_chars_from_path_left' '.../kept/last % [dir]' 0 on
+unsetopt sh_word_split
+
+# Manually replacing the plugin function leaves the new definition in use.
+_lp_path_format() { [[ ! -o sh_word_split ]] && lp_path=reloaded; }
+source "$ZDOTDIR/.zshrc"
+_lp_path_format && [[ $lp_path == reloaded ]]
+''', 'liquidprompt', str(path)])
+
+    def test_liquidprompt_workaround_is_limited_to_observed_version_and_platform(self):
+        self.isolate_startup('''
+        [[ $TEST_LP_MODE != no-plugin ]] || return 0
+        case $TEST_LP_VERSION in
+            unset) ;;
+            empty) typeset -ga _LP_VERSION=() ;;
+            scalar) typeset -g _LP_VERSION='2 3 0 rc.1' ;;
+            *) typeset -ga _LP_VERSION=("${(@s:|:)TEST_LP_VERSION}") ;;
+        esac
+        [[ $TEST_LP_MODE != no-function ]] || return 0
+        _lp_path_format() { print -r -- "$options[shwordsplit]"; }
+        typeset -g fixture_original=${functions[_lp_path_format]}
+        if [[ $TEST_LP_MODE == copy-fails ]]; then
+            functions() { fixture_copy_attempted=yes; return 1; }
+        fi
+''')
+        script = '''
+source "$HOME/.zshenv"
+readonly _SYSENV_OS=$1 _SYSENV_DIST=$2
+unsetopt sh_word_split
+source "$ZDOTDIR/.zshrc"
+[[ ! -o sh_word_split ]] || exit 10
+if [[ $TEST_LP_MODE == no-plugin || $TEST_LP_MODE == no-function ]]; then
+    (( ! $+functions[_lp_path_format] && ! $+functions[_dotfiles_lp_path_format_original] ))
+    exit $?
+fi
+if [[ $TEST_LP_MODE == copy-fails ]]; then
+    [[ $fixture_copy_attempted == yes ]] || exit 11
+fi
+if [[ $3 == on ]]; then
+    (( $+functions[_dotfiles_lp_path_format_original] )) || exit 12
+else
+    (( ! $+functions[_dotfiles_lp_path_format_original] )) || exit 13
+    [[ ${functions[_lp_path_format]} == "$fixture_original" ]] || exit 14
+fi
+_lp_path_format
+'''
+        affected = '2|3|0|rc.1'
+        cases = [
+            (version, 'load', 'macos', '', 'off')
+            for version in ('2|3|0|rc.2', '2|3|0', '2|3|1', '2|2|1', '2|4|0', '3|0|0',
+                            'unset', 'empty', 'scalar', '2.3|0|rc|1', '2|3|0 rc.1')
+        ] + [
+            (affected, 'load', 'macos', '', 'on'),
+            (affected, 'load', 'linux', 'ubuntu', 'on'),
+            (affected, 'load', 'linux', 'synologydsm', 'off'),
+            (affected, 'no-function', 'macos', '', ''),
+            (affected, 'no-plugin', 'macos', '', ''),
+            (affected, 'copy-fails', 'macos', '', 'off'),
+        ]
+        for version, mode, os_name, distro, expected in cases:
+            with self.subTest(version=version, mode=mode, os_name=os_name, distro=distro):
+                self.env.update(TEST_LP_VERSION=version, TEST_LP_MODE=mode)
+                run = self.run_command([self.zsh, '-dfi', '-c', script, 'liquidprompt',
+                                        os_name, distro, expected])
+                self.assertEqual(run.stdout.strip(), expected, run.stderr)
 
     def test_risto_expands_git_status_exit_code_jobs_and_truncated_path(self):
         self.isolate_startup()
