@@ -1,7 +1,13 @@
 import io
+import json
+import shutil
+import sys
+import textwrap
+import time
 import unittest
 
 from run_suite import run
+from support import IsolatedTest, ROOT
 
 
 class RunnerPolicy(unittest.TestCase):
@@ -54,3 +60,147 @@ class RunnerPolicy(unittest.TestCase):
         case = Fixture('test_pass')
         self.assertEqual(run(unittest.TestSuite([case]), required_groups=('missing',), allowed_skips={case.id()},
                              stream=io.StringIO()), 1)
+
+
+class ParallelRunner(IsolatedTest):
+    def setUp(self):
+        super().setUp()
+        for name in ('run_suite.py', 'support.py'):
+            shutil.copy2(ROOT / 'tests' / name, self.work)
+        self.env['DOTFILES_TEST_RESULT'] = str(self.work / 'completion.json')
+
+    def suite(self, *args, code=0):
+        return self.run_command([sys.executable, '-B', str(self.work / 'run_suite.py'), *args], code=code)
+
+    def fixture(self, module, source):
+        (self.work / f'test_{module}.py').write_text(textwrap.dedent(source))
+
+    def test_fixture_skip_and_subtest_results_match(self):
+        self.fixture('import_skip', '''
+            import unittest
+            raise unittest.SkipTest('unavailable module import')
+        ''')
+        self.fixture('module_skip', '''
+            import unittest
+            def setUpModule():
+                raise unittest.SkipTest('unavailable module fixture')
+            class Tests(unittest.TestCase):
+                def test_unreachable(self):
+                    self.fail('module fixture should stop this')
+        ''')
+        self.fixture('cases', '''
+            import unittest
+            class Cases(unittest.TestCase):
+                def test_pass(self):
+                    pass
+                @unittest.expectedFailure
+                def test_expected(self):
+                    self.fail('expected')
+                @unittest.expectedFailure
+                def test_unexpected(self):
+                    pass
+                def test_subtest(self):
+                    for value in range(2):
+                        with self.subTest(value=value):
+                            self.fail('subtest')
+            class FixtureError(unittest.TestCase):
+                @classmethod
+                def tearDownClass(cls):
+                    raise RuntimeError('fixture')
+                def test_pass(self):
+                    pass
+        ''')
+        summaries = []
+        for workers in (1, 4):
+            finished = self.suite('--parallel', str(workers), code=1)
+            summaries.extend(line for line in finished.stderr.splitlines() if line.startswith('Discovered:'))
+        self.assertEqual(len(summaries), 2)
+        self.assertEqual(*summaries)
+        self.assertIn('Discovered: 7 | Ran: 6 | Passed: 2 | Failed: 2 | Errors: 1 | Skipped: 2', summaries[0])
+        self.assertIn('Expected failures: 1 | Unexpected successes: 1', summaries[0])
+
+    def test_native_module_selection_and_worker_bound(self):
+        probe = '''
+            import os
+            import time
+            import unittest
+            def observe(event):
+                with open('events', 'a') as log:
+                    log.write(f'{event} {os.getpid()}\\n')
+            class NativeInstallers(unittest.TestCase):
+                def test_selected(self):
+                    observe('start')
+                    from pathlib import Path
+                    deadline = time.monotonic() + 5
+                    while Path('events').read_text().count('start ') < 2:
+                        self.assertLess(time.monotonic(), deadline, 'only one worker started')
+                        time.sleep(0.02)
+                    time.sleep(0.1)
+                    observe('stop')
+        '''
+        self.fixture('platforms', textwrap.dedent(probe) + textwrap.dedent('''
+            class Portable(unittest.TestCase):
+                def test_not_selected(self):
+                    self.fail('native mode must not run the entire module')
+        '''))
+        for module in ('vim', 'zsh', 'tmux'):
+            self.fixture(module, probe)
+        self.suite('--native', '--parallel', '2')
+        active = set()
+        high = 0
+        for event in (self.work / 'events').read_text().splitlines():
+            action, pid = event.split()
+            if action == 'start':
+                active.add(pid)
+                high = max(high, len(active))
+            else:
+                active.remove(pid)
+        self.assertEqual(high, 2)
+        self.assertEqual(active, set())
+
+    def test_worker_crash_cannot_pass(self):
+        self.fixture('crash', '''
+            import os
+            import unittest
+            class Cases(unittest.TestCase):
+                def test_crash(self):
+                    os._exit(7)
+        ''')
+        outcome = self.suite('--parallel', '2', code=1)
+        self.assertIn('test_crash: worker exit 7', outcome.stderr)
+        result = json.loads((self.work / 'completion.json').read_text())
+        self.assertEqual(result, {'outcome': 'ERROR', 'exit_code': 1, 'cleanup_confirmed': False})
+
+    def test_parallel_argument_validation(self):
+        for arguments in (('--parallel',), ('--parallel', '0'), ('--parallel', '1.5')):
+            with self.subTest(arguments=arguments):
+                self.suite(*arguments, code=2)
+
+    def test_parallel_cancel_stops_command_and_runs_cleanup(self):
+        self.fixture('cancel', '''
+            from pathlib import Path
+            import unittest
+            from support import IsolatedTest
+            ready = Path(__file__).with_name('ready')
+            class Cases(IsolatedTest):
+                def test_first(self):
+                    self.addCleanup(ready.with_name('cleaned').touch)
+                    self.run_command(['/bin/bash', '-c', 'touch "$1"; exec /bin/sleep 30',
+                                      'fixture', str(ready)])
+                def test_second(self):
+                    ready.with_name('unexpected').touch()
+        ''')
+        marker = self.work / 'cancel'
+        self.env['DOTFILES_TEST_CANCEL'] = str(marker)
+        runner = self.start_command([sys.executable, '-B', str(self.work / 'run_suite.py'), '--parallel', '2'])
+        deadline = time.monotonic() + 8
+        while not (self.work / 'ready').exists():
+            self.assertLess(time.monotonic(), deadline, 'external command never started')
+            time.sleep(0.05)
+        marker.write_text('15\n')
+        out, err = self.wait_command(runner, 10)
+        self.assertEqual(runner.returncode, 143, out + err)
+        self.assertTrue((self.work / 'cleaned').exists())
+        self.assertFalse((self.work / 'unexpected').exists())
+        result = json.loads((self.work / 'completion.json').read_text())
+        self.assertEqual(result, {'outcome': 'CANCELLED', 'exit_code': 143, 'cleanup_confirmed': True})

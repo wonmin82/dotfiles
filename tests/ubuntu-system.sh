@@ -22,6 +22,12 @@ preview=$(run_system --force --dry-run)
 [[ ! -e $user_home/.inputrc && ! -e /root/.config/pip/pip.conf ]]
 
 # Each invocation owns only its own scope.
+# A preexisting production lock blocks a real entry point inside this container.
+production_lock="/tmp/.dotfiles-install-$EUID.lock"
+mkdir "$production_lock"
+if run_system --force > /tmp/locked-stdout 2> /tmp/locked-stderr; then exit 1; fi
+grep -Fq "Cannot acquire installation lock: $production_lock" /tmp/locked-stderr
+rmdir "$production_lock"
 user_result=$(run_user --force)
 [[ $(grep -c '^==> Installation summary' <<< "$user_result") == 1 ]]
 cmp "$user_home/.gitconfig" /src/common/.gitconfig
@@ -33,6 +39,7 @@ mkdir "$user_home/.inputrc"
 
 chmod 600 /etc/fonts/local.conf
 system_result=$(run_system --force)
+[[ ! -e $production_lock && ! -L $production_lock ]]
 [[ $(grep -c '^==> Installation summary' <<< "$system_result") == 1 ]]
 cmp /etc/fonts/local.conf /src/ubuntu/local.conf
 cmp /etc/apt/apt.conf.d/99retries /src/ubuntu/apt.conf.d/99retries

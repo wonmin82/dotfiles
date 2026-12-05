@@ -71,8 +71,13 @@ installer_setup() {
     if (( system_scope )); then backup_root=$system_backup_root; fi
 }
 
+installation_lock_path() {
+    printf '%s\n' "/tmp/.dotfiles-install-$EUID.lock"
+}
+
 acquire_lock() {
-    local path="/tmp/.dotfiles-install-$EUID.lock"
+    local path
+    path=$(installation_lock_path) || return 1
     if ! (umask 077; mkdir -- "$path") 2>/dev/null; then
         install_log ERROR "Cannot acquire installation lock: $path. See README.md for recovery."
         return 1

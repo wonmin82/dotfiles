@@ -9,6 +9,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +19,37 @@ TOOLS = (
     'mktemp', 'mv', 'ps', 'readlink', 'rm', 'rmdir', 'sed', 'sh', 'sleep', 'sort',
     'stat', 'stty', 'tail', 'touch', 'tr', 'uname', 'wc', 'which', 'whoami',
 )
+
+
+cancel_signal = 0
+cancel_path = None
+cleanup_errors = []
+
+
+class Cancelled(Exception):
+    pass
+
+
+def request_cancel(signum, _frame):
+    global cancel_signal
+    cancel_signal = cancel_signal or signum
+
+
+def cancellation():
+    if not cancel_signal and cancel_path is not None:
+        try:
+            value = cancel_path.read_text().strip()
+        except FileNotFoundError:
+            pass
+        else:
+            if value in ('2', '15'):
+                request_cancel(int(value), None)
+    return cancel_signal
+
+
+def check_cancel():
+    if cancellation():
+        raise Cancelled('test execution cancelled')
 
 
 def snapshot_tree(root):
@@ -37,9 +69,9 @@ def snapshot_tree(root):
 
 class IsolatedTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='dotfiles-test-')
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name).resolve()
+        self.root = Path(tempfile.mkdtemp(prefix='dotfiles-test-')).resolve()
+        self.cleanup_failed = False
+        self.addCleanup(self.remove_test_directory)
         self.home = self.root / 'home 공간'
         self.bin = self.root / 'bin'
         self.work = self.root / 'work'
@@ -102,39 +134,107 @@ fi
         destination.symlink_to(self.require_command(name))
         return destination
 
-    def run_command(self, argv, *, code=0, timeout=30):
-        with self.start_command(argv) as proc:
+    def cleanup_error(self, message):
+        self.cleanup_failed = True
+        message = f'{message}. Recovery directory: {self.root}'
+        cleanup_errors.append(message)
+        raise RuntimeError(message)
+
+    def remove_test_directory(self):
+        if self.cleanup_failed:
+            return
+        if self.lock().exists() or self.lock().is_symlink():
+            self.cleanup_error(f'Installer left its test lock at {self.lock()}')
+        try:
+            shutil.rmtree(self.root)
+        except OSError as error:
+            self.cleanup_error(str(error))
+
+    def signal_command(self, proc, signum):
+        # An unreaped child reserves its PID, even if it has already exited.
+        if proc.returncode is None:
             try:
-                stdout, stderr = proc.communicate(timeout=timeout)
+                os.killpg(proc.pid, signum)
+            except ProcessLookupError:
+                pass
+
+    def stop_command(self, proc):
+        if proc.returncode is not None:
+            return
+        try:
+            self.signal_command(proc, signal.SIGTERM)
+            proc.communicate(timeout=3)
+            end = time.monotonic() + 1
+            while True:
+                try:
+                    os.killpg(proc.pid, 0)
+                except ProcessLookupError:
+                    break
+                if time.monotonic() >= end:
+                    self.cleanup_error(f'Command group {proc.pid} did not exit: {proc.args}')
+                time.sleep(0.05)
+        except subprocess.TimeoutExpired:
+            try:
+                self.signal_command(proc, signal.SIGKILL)
+                proc.communicate(timeout=2)
             except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                stdout, stderr = proc.communicate()
-                self.fail(f'{argv} timed out\nstdout:\n{stdout}\nstderr:\n{stderr}')
-        result = subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
-        self.assertEqual(result.returncode, code, f'{argv}\nstdout:\n{stdout}\nstderr:\n{stderr}')
+                pass
+            finally:
+                self.cleanup_error(f'Graceful shutdown unconfirmed for PID {proc.pid}: {proc.args}')
+        except OSError as error:
+            self.cleanup_error(f'Could not stop PID {proc.pid} ({proc.args}): {error}')
+
+    def wait_command(self, proc, timeout, *, cleanup=False):
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                if not cleanup:
+                    check_cancel()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(proc.args, timeout)
+                try:
+                    return proc.communicate(timeout=min(0.1, remaining))
+                except subprocess.TimeoutExpired:
+                    continue
+        except (Cancelled, subprocess.TimeoutExpired):
+            self.stop_command(proc)
+            raise
+
+    def run_command(self, argv, *, code=0, timeout=30, cleanup=False, stdout=subprocess.PIPE):
+        proc = self.start_command(argv, stdout=stdout, cleanup=cleanup)
+        out, err = self.wait_command(proc, timeout, cleanup=cleanup)
+        result = subprocess.CompletedProcess(argv, proc.returncode, out, err)
+        if code is not None:
+            self.assertEqual(result.returncode, code, f'{argv}\nstdout:\n{out}\nstderr:\n{err}')
         return result
 
-    def start_command(self, argv):
-        return subprocess.Popen(
+    def start_command(self, argv, *, stdout=subprocess.PIPE, cleanup=False):
+        if not cleanup:
+            check_cancel()
+        proc = subprocess.Popen(
             argv, cwd=self.work, env=self.env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            stdout=stdout, stderr=subprocess.PIPE, text=True,
             encoding='utf-8', errors='replace', start_new_session=True,
         )
+        self.addCleanup(self.stop_command, proc)
+        return proc
 
     def installer_command(self, name, *args):
         script = self.checkout / f'install-{name}-config.sh'
-        if self.platform_facts is None:
-            return ['/bin/bash', str(script), *args]
-        # Substitute only the fact-gathering function, in this test process.
+        # Substitute the lock resolver and, when requested, platform facts.
         fixture = """
 source "$1"
-shift
-fixture_kernel=$1 fixture_variant=$2
-shift 2
-platform_facts() { printf '%s %s\n' "$fixture_kernel" "$fixture_variant"; }
+fixture_lock=$2 fixture_kernel=$3 fixture_variant=$4
+shift 4
+installation_lock_path() { printf '%s\\n' "$fixture_lock"; }
+if [[ -n $fixture_kernel ]]; then
+    platform_facts() { printf '%s %s\\n' "$fixture_kernel" "$fixture_variant"; }
+fi
 main "$@"
 """
-        return ['/bin/bash', '-c', fixture, script.name, str(script), *self.platform_facts, *args]
+        return ['/bin/bash', '-c', fixture, script.name, str(script), str(self.lock()),
+                *(self.platform_facts or ('', '')), *args]
 
     def run_installer(self, name, *args, code=0):
         return self.run_command(self.installer_command(name, *args), code=code)
@@ -160,4 +260,4 @@ main "$@"
         return sorted((self.home / '.dotfiles-backup').glob('run.*'))
 
     def lock(self):
-        return Path(f'/tmp/.dotfiles-install-{os.geteuid()}.lock')
+        return self.root / 'install.lock'

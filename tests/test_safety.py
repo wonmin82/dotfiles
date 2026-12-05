@@ -2,9 +2,10 @@ import os
 import select
 import shlex
 import signal
+import time
 import unittest
 
-from support import IsolatedTest, snapshot_tree
+from support import IsolatedTest, check_cancel, snapshot_tree
 
 
 class Safety(IsolatedTest):
@@ -119,13 +120,10 @@ exec /bin/cp "$@"
 """)
         proc = self.start_command(self.installer_command('vim'))
 
-        def stop():
-            if proc.poll() is None:
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate(timeout=5)
-
-        self.addCleanup(stop)
-        self.assertTrue(select.select([ready_fd], [], [], 10)[0], 'installer did not reach staging')
+        deadline = time.monotonic() + 10
+        while not select.select([ready_fd], [], [], 0.1)[0]:
+            check_cancel()
+            self.assertLess(time.monotonic(), deadline, 'installer did not reach staging')
         self.assertEqual(os.read(ready_fd, 1), b'.')
         return proc, resume_fd
 
@@ -141,7 +139,7 @@ exec /bin/cp "$@"
             self.assertEqual(self.lock().stat().st_ino, identity)
         self.run_installer('mac', '--dry-run')
         os.write(resume, b'continue\n')
-        stdout, stderr = proc.communicate(timeout=25)
+        stdout, stderr = self.wait_command(proc, 25)
         self.assertEqual(proc.returncode, 0, stdout + stderr)
         self.assertFalse(self.lock().exists())
 
@@ -149,8 +147,8 @@ exec /bin/cp "$@"
         for sig, expected in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
             with self.subTest(sig=sig):
                 proc, _ = self.hold_installer_in_stage()
-                os.killpg(proc.pid, sig)
-                stdout, stderr = proc.communicate(timeout=10)
+                self.signal_command(proc, sig)
+                stdout, stderr = self.wait_command(proc, 10)
                 self.assertEqual(proc.returncode, expected, stdout + stderr)
                 self.assertFalse(self.lock().exists())
                 self.assertFalse(list(self.home.rglob('.dotfiles-stage.*')))

@@ -1,7 +1,6 @@
 import os
 import pty
 import select
-import subprocess
 
 from support import IsolatedTest, snapshot_tree
 
@@ -60,8 +59,7 @@ class InstallerCLI(IsolatedTest):
         self.addCleanup(os.close, slave)
 
         def terminal_output(*args):
-            proc = subprocess.run(self.installer_command('synology', *args), env=self.env,
-                                  stdout=slave, stderr=subprocess.PIPE, timeout=10)
+            proc = self.run_command(self.installer_command('synology', *args), stdout=slave, timeout=10)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             if select.select([master], [], [], 2)[0]:
                 return os.read(master, 32768)
