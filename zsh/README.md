@@ -37,6 +37,23 @@ root warnings keep their upstream colors. The existing path-shortening method
 uses a 35% terminal-width target. Liquidprompt continues to show its existing
 VCS, command, and system information. [Liquidprompt VCS formatting](https://github.com/liquidprompt/liquidprompt/blob/master/liquidprompt#L2901-L2979)
 
+Liquidprompt 2.3.0-rc.1 (`_LP_VERSION=(2 3 0 rc.1)`) was observed to leave
+paths unsplit under Zsh's default expansion rules. A temporary workaround
+enables `SH_WORD_SPLIT` during `_lp_path_format` and its helper calls, then
+restores the caller's options on return. The version guard limits the change
+because future formatters and helpers may rely on Zsh's default expansion
+rules. [Upstream path-splitting change](https://github.com/liquidprompt/liquidprompt/commit/48c64220807a28f4d3f7ace596b01908fb8826b1)
+
+Start a new shell after updating Liquidprompt. The wrapper is installed once
+per shell, so manually re-sourcing the plugin can replace it for that session.
+Reevaluate the workaround on every Liquidprompt update, including upstream
+changes that retain the same internal version. Check whether the updated
+formatter and its helpers are compatible with the workaround. Once upstream
+path shortening works with `SH_WORD_SPLIT` disabled, remove the wrapper,
+version guard, and their comments, documentation, and dedicated tests. If
+another version still exhibits the issue, review its implementation before
+changing the guard.
+
 Synology DSM uses Risto Original Refined+ Lite. The single-line
 `[user@host:path]` prompt uses the default foreground for regular users, local
 hosts, and paths. Privileged user names are bold yellow and SSH hosts are
