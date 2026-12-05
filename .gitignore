@@ -8,3 +8,4 @@ buildpkg/build/
 !/common/.config/atuin/config.toml
 /.dotfiles-backup/
 __pycache__/
+/work/codex-watch/
