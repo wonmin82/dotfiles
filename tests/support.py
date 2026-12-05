@@ -194,14 +194,28 @@ fi
     def confirm_command_exit(self, proc):
         if proc.group_checked:
             return
+        proc.group_checked = True
         try:
             wait_group_exit(proc.pid)
         except (OSError, RuntimeError) as error:
             self.cleanup_error(f'Could not confirm cleanup of group {proc.pid} ({proc.args}): {error}')
-        finally:
-            proc.group_checked = True
+        if proc.runner_paths is None:
+            return
+        _, result_path = proc.runner_paths
+        try:
+            record = json.loads(result_path.read_text(encoding='utf-8'))
+            outcomes = {'PASSED': (0,), 'FAILED': (1,), 'ERROR': (1,), 'CANCELLED': (130, 143)}
+            if (type(record['exit_code']) is not int or record['exit_code'] != proc.returncode
+                    or proc.returncode not in outcomes.get(record['outcome'], ())):
+                raise ValueError('Runner completion disagrees with its process exit status')
+            if record['cleanup_confirmed'] is not True:
+                raise ValueError('Runner did not confirm its worker cleanup')
+        except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
+            self.cleanup_error(f'Nested Runner PID {proc.pid}, result {result_path}: {error}')
 
     def stop_command(self, proc):
+        if proc.group_checked:
+            return
         if proc.returncode is None:
             try:
                 grace = 3
@@ -221,19 +235,13 @@ fi
                 except (OSError, subprocess.TimeoutExpired):
                     pass
                 finally:
+                    if proc.runner_paths is not None:
+                        proc.group_checked = True
                     self.cleanup_error(f'Graceful shutdown unconfirmed for PID {proc.pid}: {proc.args}')
             except OSError as error:
+                if proc.runner_paths is not None:
+                    proc.group_checked = True
                 self.cleanup_error(f'Could not stop PID {proc.pid} ({proc.args}): {error}')
-            if proc.runner_paths is not None:
-                _, result_path = proc.runner_paths
-                try:
-                    record = json.loads(result_path.read_text(encoding='utf-8'))
-                    outcomes = {0: 'PASSED', 1: 'FAILED', 130: 'CANCELLED', 143: 'CANCELLED'}
-                    if (proc.returncode not in outcomes or record['outcome'] != outcomes[proc.returncode]
-                            or record['exit_code'] != proc.returncode or record['cleanup_confirmed'] is not True):
-                        raise ValueError('Runner did not confirm its worker cleanup')
-                except (OSError, ValueError, TypeError, KeyError) as error:
-                    self.cleanup_error(f'Nested Runner PID {proc.pid}, result {result_path}: {error}')
         self.confirm_command_exit(proc)
 
     def wait_command(self, proc, timeout, *, cleanup=False):
