@@ -17,9 +17,10 @@ ShellCheck run separately in CI.
 | `python3 -B -m unittest discover -s scripts/tests -v` | Exercise the watcher using independent fixtures |
 
 Apple Silicon macOS uses up to four module workers by default with native
-Python. Other hosts default to one worker. CI sets an explicit limit of four
-across the matrix. Use an explicit limit to compare runs with identical
-selections.
+Python. Other hosts default to one worker. The Ubuntu and Apple Silicon macOS
+CI jobs set an explicit limit of four. Intel macOS can run the same direct
+tests with a sequential default. Intel compatibility is best-effort.
+Use the runner's `Worker slots` line to see the limit applied after discovery.
 
 From the repository root, validate installer, manifest, and test shell scripts
 with the same commands as CI.

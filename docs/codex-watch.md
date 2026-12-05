@@ -1,8 +1,11 @@
 # Asynchronous verification
 
-Use Python 3.9+ from a checkout of this repository. Linux and macOS support
-local and CI jobs. Windows Native supports CI watching and job management.
-CI watching also requires a signed-in GitHub CLI with access to the repository.
+Use Python 3.9+ from a checkout of this repository. Linux and macOS can run
+local and CI jobs. CI covers Ubuntu and Apple Silicon macOS. Intel macOS
+compatibility is best-effort and its direct runner defaults to one worker.
+Windows Native CI watching and job management are implemented and await
+native validation. Local watcher jobs require Linux or macOS. CI watching
+also requires a signed-in GitHub CLI with access to the repository.
 
 ```sh
 python3 -B scripts/codex_wait.py local --quick --parallel 4
@@ -24,7 +27,8 @@ the watcher verifies the run's source repository, ref and SHA against the PR
 and checks GitHub's commit-to-PR association. Omit `--pr` and `--pr-head-sha`
 for a run without a PR assertion. Omitting `--attempt` pins the current attempt
 at startup. A new attempt, changed PR HEAD or unverified association invalidates
-success. The watcher reports the conclusion of one pinned workflow. Check
+success. The watcher reads status and conclusion together from the Actions
+Run REST response. The result covers one pinned workflow. Check
 all required PR checks and approval separately.
 
 ## Job results and time limits
@@ -33,7 +37,11 @@ The start command acknowledges worker readiness and prints a job ID. Reuse
 that ID with `wait`. An identical active request returns its existing job ID
 and an incompatible request reports a conflict. Job data lives in the primary
 Git checkout under `work/codex-watch/JOB_ID/`, including for linked worktrees.
-`output.log` holds diagnostics and `result.json` records the terminal result.
+`request.json` holds the submitted options, `output.log` holds diagnostics,
+and `result.json` records the terminal result. New results include UTC start
+and finish timestamps and a monotonic elapsed duration in seconds. Local
+runner logs show the applied worker slots after discovery and the configured
+worker limit.
 Keep the primary checkout and job directory available while work is active.
 
 Statuses are `RUNNING`, `PASSED`, `FAILED`, `STALE`, `CANCELLED`,
@@ -62,8 +70,12 @@ up to its command timeout before the watcher observes cancellation.
 
 A local fingerprint covers HEAD, checkout identity and the contents, types,
 executable bits and link text of paths listed by Git, including nonignored
-untracked files. An unsafe or unstable listed path prevents a valid success.
-Keep source inputs stable until the run finishes. Fingerprints compare
+untracked files. The launcher fingerprints the request to check active Job
+reuse. The worker fingerprints again immediately before running the suite
+to catch changes between request and execution. It verifies the fingerprint
+on successful completion and before reusing a stored success. An unsafe or
+unstable listed path prevents a valid success. Keep source inputs stable
+until the run finishes. Fingerprints compare
 observations at specific times. Transient edits between observations and
 changes to ignored files, external dependencies or the execution environment
 are outside their coverage. A changed input can make a stored success show as
