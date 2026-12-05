@@ -1,15 +1,12 @@
-# Liquidprompt configuration: Modern Classic
+# Liquidprompt configuration: Original Refined+
 
 # Preserve existing system monitoring and path settings.
 LP_ENABLE_TEMP=0
 LP_ENABLE_SHORTEN_PATH=1
 LP_PATH_LENGTH=35
 
-# Improve path and context readability.
-LP_COLOR_PATH="$BLUE"
-LP_COLOR_PATH_LAST_DIR="$BOLD_CYAN"
-LP_COLOR_PATH_VCS_ROOT="$BOLD_BLUE"
-LP_COLOR_SSH="$BOLD_YELLOW"
+# Distinguish repository changes from command failures.
+LP_COLOR_CHANGES="$YELLOW"
 LP_COLOR_ERR="$BOLD_RED"
 
 # Distinguish regular directories from Git repositories.

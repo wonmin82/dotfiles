@@ -206,17 +206,35 @@ ZSH_THEME_TERM_TAB_TITLE_IDLE="%2~"
 
 if [[ ${_SYSENV_OS} == "cygwin" ||
       ${_SYSENV_DIST} == "synologydsm" ]]; then
-	# Modern Classic Lite for Risto.
+	# Original Refined+ Lite for Risto.
 	setopt PROMPT_SUBST
-	ZSH_THEME_GIT_PROMPT_PREFIX='%F{green}'
+	ZSH_THEME_GIT_PROMPT_PREFIX=''
 	ZSH_THEME_GIT_PROMPT_CLEAN=''
-	ZSH_THEME_GIT_PROMPT_DIRTY='%F{yellow}*%f'
-	ZSH_THEME_GIT_PROMPT_SUFFIX='%f %(!.%F{red}#%f.%F{cyan}±%f)'
+	# Oh My Zsh doubles percent signs in branch names, so only its dirty suffix ends in *%f.
+	ZSH_THEME_GIT_PROMPT_DIRTY='*%f'
+	ZSH_THEME_GIT_PROMPT_SUFFIX=''
 
-	PROMPT='[%(!.%F{red}.%F{green})%n%f@%F{yellow}%m%f:%F{blue}%32<…<%~%<<%f] '
-	PROMPT+='%(1j.%F{yellow}J:%j%f .)%(?..%F{red}%?%f )'
+	PROMPT='%b%f[%(!.%F{yellow}%B%n%b%f.%n)@'
+	if [[ -n "${SSH_CONNECTION-}${SSH_CLIENT-}${SSH2_CLIENT-}${SSH_TTY-}" ]]; then
+		PROMPT+='%F{blue}%m%f'
+	else
+		PROMPT+='%m'
+	fi
+	PROMPT+=':%32<…<%~%<<] %(1j.%F{yellow}%BJ:%j%b%f .)'
+
 	# Keep the literal Git substitution for Oh My Zsh's async prompt detection.
-	PROMPT+='${${functions[git_prompt_info]:+$(git_prompt_info)}:-"%(!.%F{red}#%f.%F{cyan}❯%f)"} '
+	PROMPT+='$(git_info=${functions[git_prompt_info]:+$(git_prompt_info)} || :
+		prompt_mark=❯
+		if [[ -n $git_info ]]; then
+			prompt_mark=±
+			if [[ $git_info == *"$ZSH_THEME_GIT_PROMPT_DIRTY" ]]; then
+				print -rn -- "%F{yellow}$git_info "
+			else
+				print -rn -- "%F{green}$git_info%f "
+			fi
+		fi
+		print -rn -- "%(?..%F{red}%B%?%b%f )%B%(!.%F{red}#%f.$prompt_mark)%b "
+	)'
 	RPROMPT=''
 fi
 #}}}

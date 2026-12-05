@@ -383,7 +383,8 @@ source "$ZDOTDIR/.zshrc"
 [[ $ZSH_THEME_TERM_TITLE_IDLE == '%n@%m: %~' &&
    $ZSH_THEME_TERM_TAB_TITLE_IDLE == '%2~' && $DISABLE_AUTO_TITLE == true ]] || exit 10
 if [[ $3 == risto ]]; then
-    [[ -o promptsubst && -z $RPROMPT && $ZSH_THEME_GIT_PROMPT_PREFIX == '%F{green}' ]]
+    [[ -o promptsubst && -z $RPROMPT && -z $ZSH_THEME_GIT_PROMPT_PREFIX &&
+       $PROMPT == *'$(git_prompt_info)'* ]]
 else
     [[ $PROMPT == 'fixture prompt' && $RPROMPT == 'fixture right prompt' &&
        $ZSH_THEME_GIT_PROMPT_PREFIX == fixture ]]
@@ -401,10 +402,14 @@ fi
                                      for call in calls), int(theme == 'liquidprompt'))
         startup = (self.shell_dir / '.zshrc').read_text()
         self.assertNotRegex(startup, r'\bLP_[A-Z_]+\b|title-(?:preexec|precmd|set-\w+)|\btitle_functions\b')
+        config = (self.home / '.config/liquidpromptrc').read_text()
+        self.assertEqual(re.findall(r'^LP_COLOR_.*$', config, re.MULTILINE),
+                         ['LP_COLOR_CHANGES="$YELLOW"', 'LP_COLOR_ERR="$BOLD_RED"'])
 
     def test_risto_expands_git_status_exit_code_jobs_and_truncated_path(self):
         self.isolate_startup()
         self.mock_command('stty', ':')
+        self.mock_command('git', 'touch "$HOME/unexpected-git-call"; exit 99')
         self.env['LANG'] = 'en_US.UTF-8'
         path = self.home / ('界' * 30) / 'tail'
         path.mkdir(parents=True)
@@ -416,57 +421,123 @@ readonly _SYSENV_OS=linux _SYSENV_DIST=synologydsm
 source "$ZDOTDIR/.zshrc"
 unsetopt BGNICE
 cd "$HOME" || exit 10
-print -rP -- '%(!.privileged.regular)'
+print -rP -- '%(!.privileged.regular)|%n|%m'
 
 # No function, as when the Git library is unavailable.
-print -rP -- "$PROMPT"
+print -rP -- "$PROMPT<input>"
+(exit 127); print -rP -- "$PROMPT<input>"
 git_prompt_info() {
     print -r -- "${mode:-empty}" >> "$HOME/git-prompt-calls"
+    local branch state=$ZSH_THEME_GIT_PROMPT_CLEAN
     case $mode in
-        clean) print -rn -- "${ZSH_THEME_GIT_PROMPT_PREFIX}main${ZSH_THEME_GIT_PROMPT_CLEAN}${ZSH_THEME_GIT_PROMPT_SUFFIX}" ;;
-        dirty) print -rn -- "${ZSH_THEME_GIT_PROMPT_PREFIX}topic%%n${ZSH_THEME_GIT_PROMPT_DIRTY}${ZSH_THEME_GIT_PROMPT_SUFFIX}" ;;
+        clean) branch=main ;;
+        lookalike) branch='topic%F{red}*%f' ;;
+        dirty) branch='topic%n'; state=$ZSH_THEME_GIT_PROMPT_DIRTY ;;
+        *) return 23 ;;
     esac
+    print -rn -- "${ZSH_THEME_GIT_PROMPT_PREFIX}${branch//\%/%%}${state}${ZSH_THEME_GIT_PROMPT_SUFFIX}"
     return 23
 }
-:; print -rP -- "$PROMPT"
+:; print -rP -- "$PROMPT<input>"
+(exit 41); print -rP -- "$PROMPT<input>"
 mode=clean
-:; print -rP -- "$PROMPT"
+:; print -rP -- "$PROMPT<input>"
+(exit 42); print -rP -- "$PROMPT<input>"
+mode=lookalike
+:; print -rP -- "$PROMPT<input>"
 mode=dirty
+:; print -rP -- "$PROMPT<input>"
+(exit 127); print -rP -- "$PROMPT<input>"
 cd "$1" || exit 11
 "$2" 30 </dev/null >/dev/null 2>&1 &
 job1=$!
 "$2" 30 </dev/null >/dev/null 2>&1 &
 job2=$!
-(exit 127); print -rP -- "$PROMPT"
+(exit 127); print -rP -- "$PROMPT<input>"
 kill $job1 $job2
 wait $job1 $job2 2>/dev/null
 
 # Exercise the true branch on regular-user hosts using a true native condition.
 if [[ $(print -P '%(!.yes.no)') == no ]]; then
-    PROMPT=${PROMPT//'%(!.'/'%(0?.'}
-    ZSH_THEME_GIT_PROMPT_SUFFIX=${ZSH_THEME_GIT_PROMPT_SUFFIX//'%(!.'/'%(0?.'}
+    psvar[1]=privileged
+    PROMPT=${PROMPT//'%(!.'/'%(1V.'}
 fi
 cd "$HOME" || exit 12
 mode=empty
-:; print -rP -- "$PROMPT"
-mode=clean
-:; print -rP -- "$PROMPT"
+:; print -rP -- "$PROMPT<input>"
+mode=dirty
+(exit 127); print -rP -- "$PROMPT<input>"
 '''
-        result = self.run_command([self.zsh, '-dfi', '-c', script, 'prompt', str(path),
-                                   self.require_command('sleep')])
-        self.assertNotIn('git_prompt_info:', result.stderr)
-        self.assertNotIn('bad substitution', result.stderr)
-        privilege, ordinary, empty, clean, dirty, root, root_git = (
-            re.sub(r'\x1b\[[0-9;]*m', '', line).rstrip() for line in result.stdout.splitlines())
-        marker = '#' if privilege == 'privileged' else '❯'
-        git_marker = '#' if privilege == 'privileged' else '±'
-        self.assertRegex(ordinary, rf'^\[[^@]+@[^:]+:~\] {marker}$')
-        self.assertEqual(empty, ordinary)
-        self.assertEqual(clean, ordinary.removesuffix(marker) + f'main {git_marker}')
-        self.assertRegex(dirty, rf':…界{{13}}/tail\] J:2 127 topic%n\* {git_marker}$')
-        self.assertTrue(root.endswith(':~] #'))
-        self.assertEqual(root_git, root.removesuffix('#') + 'main #')
-        self.assertEqual(trace.read_text().splitlines(), ['empty', 'clean', 'dirty', 'empty', 'clean'])
+        # Track named ANSI foregrounds and bold, independent of the terminal palette.
+        red, green, yellow, blue, default = 31, 32, 33, 34, 39
+
+        def styled_runs(line):
+            foreground, bold = default, False
+            runs = []
+            for part in re.split(r'(\x1b\[[0-9;]*m)', line.replace('\x1b(B', '')):
+                if part.startswith('\x1b['):
+                    for sgr in map(int, (part[2:-1] or '0').split(';')):
+                        if sgr == 0:
+                            foreground, bold = default, False
+                        elif sgr in (1, 22):
+                            bold = sgr == 1
+                        else:
+                            self.assertIn(sgr, (red, green, yellow, blue, default))
+                            foreground = sgr
+                elif part:
+                    runs.extend((char, foreground, bold) for char in part)
+            return runs
+
+        cases = (
+            ('no Git function', {}),
+            ('no Git function and failure', {'status': 127}),
+            ('no Git information', {}),
+            ('no Git information and failure', {'status': 41}),
+            ('clean', {'branch': 'main'}),
+            ('clean and failure', {'branch': 'main', 'status': 42}),
+            ('dirty suffix lookalike', {'branch': 'topic%F{red}*%f'}),
+            ('dirty', {'branch': 'topic%n*', 'dirty': True}),
+            ('dirty and failure', {'branch': 'topic%n*', 'dirty': True, 'status': 127}),
+            ('jobs, dirty and failure', {'branch': 'topic%n*', 'dirty': True, 'status': 127,
+                                         'jobs': 2, 'directory': '…' + '界' * 13 + '/tail'}),
+            ('privileged', {'root': True}),
+            ('privileged, dirty and failure', {'branch': 'topic%n*', 'dirty': True, 'status': 127,
+                                               'root': True}),
+        )
+
+        def check_prompt(line, *, branch='', dirty=False, status=0, jobs=0, directory='~', root=False):
+            root = root or privilege == 'privileged'
+            segments = [('[', default, False), (user, yellow if root else default, root),
+                        ('@', default, False), (host, blue if ssh else default, False),
+                        (f':{directory}] ', default, False)]
+            if jobs:
+                segments.extend([(f'J:{jobs}', yellow, True), (' ', default, False)])
+            if branch:
+                segments.extend([(branch, yellow if dirty else green, False), (' ', default, False)])
+            if status:
+                segments.extend([(str(status), red, True), (' ', default, False)])
+            marker = '#' if root else ('±' if branch else '❯')
+            segments.extend([(marker, red if root else default, True), (' <input>', default, False)])
+            expected = [(char, foreground, bold) for part, foreground, bold in segments for char in part]
+            self.assertEqual(styled_runs(line), expected)
+
+        for ssh in (False, True):
+            if ssh:
+                self.env['SSH_CONNECTION'] = '192.0.2.1 52000 192.0.2.2 22'
+            trace.write_text('')
+            result = self.run_command([self.zsh, '-dfi', '-c', script, 'prompt', str(path),
+                                       self.require_command('sleep')])
+            self.assertEqual(result.stderr, '')
+            identity, *lines = result.stdout.splitlines()
+            privilege, user, host = identity.split('|')
+            self.assertEqual(len(lines), len(cases), result.stdout)
+            for line, (case, attributes) in zip(lines, cases):
+                with self.subTest(ssh=ssh, case=case):
+                    check_prompt(line, **attributes)
+            self.assertEqual(trace.read_text().splitlines(),
+                             ['empty', 'empty', 'clean', 'clean', 'lookalike', 'dirty', 'dirty',
+                              'dirty', 'empty', 'dirty'])
+            self.assertFalse((self.home / 'unexpected-git-call').exists())
 
     def test_homebrew_architecture_preference_fallback_and_path_uniqueness(self):
         fixture = self.fixtures / 'homebrew.zsh'

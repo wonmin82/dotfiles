@@ -28,23 +28,37 @@ Homebrew environment.
 
 ## Prompt styles
 
-macOS and Linux use Liquidprompt Modern Classic with the default Liquidprompt
-theme. A regular prompt uses `❯`, Git uses `±`, and Liquidprompt retains its
-upstream privileged `#` and root warning policy. Its existing path-shortening
-method uses a 35% terminal-width target. The palette highlights the path, its
-final segment, the VCS root when shown, SSH hosts, and failed exit status.
-Liquidprompt continues to provide its existing VCS details, command context,
-and system status.
+macOS and Linux use Liquidprompt Original Refined+ with the default theme.
+The managed palette uses yellow for repository changes and bold red for failed
+commands. `LP_COLOR_CHANGES` applies to the dirty branch, untracked indicator,
+and special repository state across the default theme's VCS providers. Clean
+branches, added and deleted line counts, path emphasis, blue SSH hosts, and
+root warnings keep their upstream colors. The existing path-shortening method
+uses a 35% terminal-width target. Liquidprompt continues to show its existing
+VCS, command, and system information. [Liquidprompt VCS formatting](https://github.com/liquidprompt/liquidprompt/blob/master/liquidprompt#L2901-L2979)
 
-Synology DSM and Cygwin use Risto Modern Classic Lite. It shares the `❯` and
-`±` markers and shows a red `#` for privileged shells, including in Git
-repositories. The single-line `[user@host:path]` prompt shortens the path from
-the left with `…` at 32 display columns. It shows the Git branch and a dirty
-`*`, a job count such as `J:2` when jobs exist, and the exit code on failure.
-When Oh My Zsh has no Git information, including while an asynchronous result
-is pending, the prompt uses the regular or privileged marker. Git line counts,
+Synology DSM and Cygwin use Risto Original Refined+ Lite. The single-line
+`[user@host:path]` prompt uses the default foreground for regular users, local
+hosts, and paths. Privileged user names are bold yellow and SSH hosts are
+blue. The path shortens from the left with `…` at 32 display columns.
+
+After the path, Risto shows a bold yellow job count when jobs exist, then the
+Git branch, then a bold red exit code on failure. Clean branches are green.
+Dirty branches and their `*` are yellow. The prompt ends with a bold `❯` or
+`±` in the default foreground, or a bold red `#` for privileged shells. When
+Oh My Zsh has no Git information, including while an asynchronous result is
+pending, Risto uses the regular or privileged marker. Git line counts,
 ahead/behind and stash counts, other VCS, timing, virtualenv, VCS-root
 highlighting, and system monitoring are outside the Lite display.
+
+```text
+[user@nas:~/work] ❯
+[user@nas:~/work/dotfiles] main ±
+[user@nas:~/work/dotfiles] main* ±
+[user@nas:~/work/dotfiles] J:2 main* 127 ±
+[user@nas:~/work] 127 ❯
+[root@nas:/repo] main* 127 #
+```
 
 The only managed Liquidprompt settings file is installed at
 `${XDG_CONFIG_HOME:-$HOME/.config}/liquidpromptrc`. Liquidprompt sources the
