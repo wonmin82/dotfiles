@@ -55,4 +55,11 @@ jobs:
           done
 
       - name: Run tests and enforce required coverage groups
-        run: ./tests/run.sh --ci --verbose
+        run: ./tests/run.sh --ci --parallel 4 --verbose
+
+      - name: Verify the production installer lock on hosted macOS
+        if: runner.os == 'macOS'
+        run: python3 -B tests/test_platforms.py -v
+
+      - name: Run verification watcher tests
+        run: python3 -B -m unittest discover -s scripts/tests -v

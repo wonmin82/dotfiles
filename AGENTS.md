@@ -49,6 +49,7 @@ Add focused regressions for observable behavior, failures, platform boundaries. 
 Use `tests/README.md` and `.github/workflows/` for commands/coverage. From root: `./tests/run.sh` (quick/native/CI modes as applicable), Bash syntax/ShellCheck, Zsh/Vim/tmux checks, `git diff --check`.
 
 - Select by impact: focused changes use affected checks; broad/uncertain changes focused then full applicable suite once final code ready. Platform/runtime: applicable native checks; performance: comparisons.
+- Use the [verification watcher](docs/codex-watch.md) for supported local tests and CI waits expected to take 30 seconds or longer. Keep the same job ID, keep watched inputs stable, and avoid duplicate jobs and repeated status polling. Use the runner's measured parallel defaults or choose an explicit worker limit for comparisons.
 - Docs only: content, commands, paths, links, diff. Failure fixes: failed/affected checks first. Rebase/conflicts: assess delta since last validation and test affected scope.
 - Commit/push/PR creation/body edits/merge preparation alone do not require repeat tests. Reuse success only if relevant code, dependencies, config, conditions unchanged/applicable. Respect explicit requests and mandatory CI. Group pushes; use CI wait commands rather than frequent polling.
 
