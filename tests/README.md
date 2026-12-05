@@ -27,7 +27,7 @@ The CI check names stay the same across OS version upgrades on each platform.
 | CI check | GitHub-hosted runner | Native validation |
 | --- | --- | --- |
 | `Tests (Ubuntu)` | `ubuntu-26.04` (x64) | Ubuntu user-mode installer and host-side tests |
-| `Tests (macOS ARM64)` | `macos-26` (ARM64) | Apple Silicon installer, runtime, and production-lock checks |
+| `Tests (macOS ARM64)` | `macos-26` (ARM64) | Apple Silicon installer, system Bash 3.2, runtime, and production-lock checks |
 
 From the repository root, validate installer, manifest, and test shell scripts
 with the same commands as CI.
@@ -50,13 +50,17 @@ with a disposable socket. Run tmux tests where Unix-domain sockets are
 available. The tests fail if they cannot create the socket.
 
 Native checks are conditional on the host platform and available commands.
-The Ubuntu root and ownership test uses an already available `ubuntu:24.04`
+The Ubuntu root and ownership test uses an already available `ubuntu:26.04`
 image and the local Docker socket. It creates a uniquely named and labeled
 container with networking disabled and a read-only checkout mount. The Ubuntu
-CI job prepares the image and requires Ubuntu 24.04 system-mode installer and
-production-lock coverage in the container. Hosted macOS verifies the real
-installer entry point and default lock in a separate required step. The
-ordinary host suite, including local `--ci`, uses test-scoped host locks.
+CI job preloads the image and checks the release and amd64 userspace inside
+the same container that exercises system-mode installation, ownership, and
+production locking. The container shares the host kernel. Coverage is
+limited to the Ubuntu 26.04 userspace and excludes kernel-specific behavior,
+systemd, and boot. Ubuntu 24.04 is outside the current CI coverage. Hosted
+macOS verifies the real installer entry point and default lock in a separate
+required step. The ordinary host suite, including local `--ci`, uses
+test-scoped host locks.
 Cygwin and Synology need their native environments for native coverage.
 Simulated platform identification also checks their installer contracts using
 the host's tools. Catalog fixtures cover every Vim

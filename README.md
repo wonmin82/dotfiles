@@ -254,9 +254,12 @@ python3 -B -m unittest discover -s scripts/tests -v
 GitHub Actions runs Bash syntax checks, ShellCheck, and the suite with required
 contract groups for pushes to `main` and PRs targeting `main`. The stable check
 `Tests (Ubuntu)` uses an Ubuntu 26.04 x64 hosted runner for native user-mode
-tests and a disposable Ubuntu 24.04 Docker container for privileged system-mode
-tests. `Tests (macOS ARM64)` uses a macOS 26 ARM64 hosted runner for native
-installer, runtime, and production-lock checks. Each job runs the installer
+installer and host-side tests. A disposable Docker container tests privileged
+system-mode installation, ownership, and production locking in Ubuntu 26.04
+userspace. Ubuntu 24.04 is outside the current CI matrix and container coverage.
+The supported-platform policy remains in effect. `Tests (macOS ARM64)` uses a
+macOS 26 ARM64 hosted runner for native installer, system Bash 3.2, runtime,
+and production-lock checks. Each job runs the installer
 suite with up to four workers and has a 15-minute timeout. Intel macOS
 compatibility is best-effort and direct tests are available. CI simulates the
 Cygwin and Synology entry points. [Test guide](tests/README.md)

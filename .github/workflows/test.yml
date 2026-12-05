@@ -32,8 +32,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends shellcheck tmux zsh vim
-          docker pull ubuntu:24.04
-          docker image inspect ubuntu:24.04 >/dev/null
+          docker pull ubuntu:26.04
+          docker image inspect ubuntu:26.04 >/dev/null
           docker version
 
       - name: Prepare macOS validation tools

@@ -2,6 +2,16 @@
 # Run only in the disposable Ubuntu container, with the checkout mounted read-only.
 set -euo pipefail
 [[ -f /.dockerenv && -r /src/install-ubuntu-config.sh ]]
+
+# shellcheck source=/dev/null
+source /etc/os-release
+if [[ $ID != ubuntu || $VERSION_ID != 26.04 ]]; then
+    printf 'Expected Ubuntu 26.04 inside the integration container, got %s\n' "$PRETTY_NAME" >&2
+    exit 1
+fi
+architecture=$(dpkg --print-architecture)
+printf 'Ubuntu integration container: %s (%s)\n' "$PRETTY_NAME" "$architecture"
+
 useradd -m dotfiles-test
 user_home=/home/dotfiles-test
 installer=/src/install-ubuntu-config.sh

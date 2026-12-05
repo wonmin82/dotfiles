@@ -214,6 +214,7 @@ class NativeInstallers(IsolatedTest):
         self.assert_file_matches(self.home / '.tmux.conf', 'synology/.tmux.conf')
 
     def test_ubuntu_system_in_disposable_container(self):
+        image_tag = 'ubuntu:26.04'
         docker = [self.require_command('docker'), '--config', str(self.fixtures),
                   '--host', 'unix:///var/run/docker.sock']
 
@@ -229,11 +230,11 @@ class NativeInstallers(IsolatedTest):
             return identity
 
         try:
-            image = command('image', 'inspect', 'ubuntu:24.04')
+            image = command('image', 'inspect', image_tag)
         except subprocess.TimeoutExpired:
             self.skipTest('Docker daemon did not respond')
         if image.returncode:
-            self.skipTest('Docker daemon or preloaded ubuntu:24.04 image unavailable')
+            self.skipTest(f'Docker daemon or preloaded {image_tag} image unavailable')
         daemon_id = daemon()
         token = uuid.uuid4().hex
         name = f'dotfiles-test-{token}'
@@ -267,7 +268,7 @@ class NativeInstallers(IsolatedTest):
         check_cancel()
         creating = True
         created = command('create', '--name', name, '--label', f'{label}={token}', '--pull=never',
-                          '--network=none', '-v', f'{ROOT}:/src:ro', 'ubuntu:24.04',
+                          '--network=none', '-v', f'{ROOT}:/src:ro', image_tag,
                           '/bin/bash', '/src/tests/ubuntu-system.sh')
         self.assertEqual(created.returncode, 0, created.stdout + created.stderr)
         identity = created.stdout.strip()
@@ -278,6 +279,10 @@ class NativeInstallers(IsolatedTest):
         self.assertEqual(daemon(), daemon_id, 'Docker daemon changed before start')
         run = command('start', '-a', container, timeout=120)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        container_info = run.stdout.partition('\n')[0]
+        if os.environ.get('RUNNER_ARCH') == 'X64':
+            self.assertRegex(container_info, r'^Ubuntu integration container: .+ \(amd64\)$')
+        print(container_info, flush=True)
 
 
 class HostedMacOSLock(IsolatedTest):
