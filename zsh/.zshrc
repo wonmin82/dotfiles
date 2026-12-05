@@ -638,6 +638,23 @@ fi
 #}}}
 
 # Functions {{{
+if [[ ${_SYSENV_DIST} == ubuntu || ${_SYSENV_DIST} == raspbian ]]; then
+	function package-refresh()
+	{
+		if (( $# )); then
+			print -ru2 -- 'Usage: package-refresh or system-refresh (no arguments). --greedy is macOS-only.'
+			return 2
+		fi
+		retry sudo aptitude update || return $?
+		retry sudo aptitude -d -y upgrade || return $?
+		sudo DEBIAN_FRONTEND="noninteractive" aptitude -y upgrade || return $?
+		package-cleanup || return $?
+		if [[ ${_SYSENV_DIST} == ubuntu ]] && (( $+commands[snap] )); then
+			sudo snap refresh
+		fi
+	}
+fi
+
 if [[ ${_SYSENV_DIST} == "ubuntu" ]]; then
 	function kernel-cleanup()
 	{
@@ -665,15 +682,6 @@ if [[ ${_SYSENV_DIST} == "ubuntu" ]]; then
 		sudo aptitude -y autoclean
 	}
 
-	function package-refresh()
-	{
-		retry sudo aptitude update
-		retry sudo aptitude -d -y upgrade
-		sudo DEBIAN_FRONTEND="noninteractive" aptitude -y upgrade
-		package-cleanup
-		(( $+commands[snap] )) && sudo snap refresh
-	}
-
 	function python-package-refresh()
 	{
 		(
@@ -696,11 +704,11 @@ if [[ ${_SYSENV_DIST} == "ubuntu" ]]; then
 
 	function system-refresh()
 	{
-		package-refresh
+		package-refresh "$@" || return $?
 		python-package-refresh
 		(( $+commands[rustup] )) && rustup update
-		retry antigen selfupdate
-		retry antigen update
+		retry antigen selfupdate || return $?
+		retry antigen update || return $?
 		[[ -v LS_COLORS_DIR ]] && lscolors-refresh
 		[[ -d $HOME/.vim_data/bundle ]] && \
 			vim "+call DeinUpdate()" "+qall"
@@ -711,8 +719,8 @@ if [[ ${_SYSENV_DIST} == "ubuntu" ]]; then
 	{
 		python-package-refresh
 		(( $+commands[rustup] )) && rustup update
-		retry antigen selfupdate
-		retry antigen update
+		retry antigen selfupdate || return $?
+		retry antigen update || return $?
 		[[ -v LS_COLORS_DIR ]] && lscolors-refresh
 		[[ -d $HOME/.vim_data/bundle ]] && \
 			vim "+call DeinUpdate()" "+qall"
@@ -729,14 +737,6 @@ if [[ ${_SYSENV_DIST} == "raspbian" ]]; then
 		sudo aptitude -y autoclean
 	}
 
-	function package-refresh()
-	{
-		retry sudo aptitude update
-		retry sudo aptitude -d -y upgrade
-		sudo DEBIAN_FRONTEND="noninteractive" aptitude -y upgrade
-		package-cleanup
-	}
-
 	function system-clean()
 	{
 		rm -f $HOME/.wget-hsts                                      \
@@ -745,9 +745,9 @@ if [[ ${_SYSENV_DIST} == "raspbian" ]]; then
 
 	function system-refresh()
 	{
-		package-refresh
-		retry antigen selfupdate
-		retry antigen update
+		package-refresh "$@" || return $?
+		retry antigen selfupdate || return $?
+		retry antigen update || return $?
 		[[ -v LS_COLORS_DIR ]] && lscolors-refresh
 		[[ -d $HOME/.vim_data/bundle ]] && \
 			vim "+call DeinUpdate()" "+qall"
@@ -758,15 +758,28 @@ fi
 if [[ ${_SYSENV_OS} == "macos" ]]; then
 	function package-cleanup()
 	{
-		brew cleanup
+		if ! whence -p brew >/dev/null; then
+			print -ru2 -- 'package-cleanup: Homebrew is unavailable. Skipping Homebrew cleanup.'
+			return 0
+		fi
+		command brew cleanup
 	}
 
 	function package-refresh()
 	{
-		retry brew update
-		brew outdated
-		retry brew upgrade
-		brew cleanup
+		if (( $# )) && [[ $# != 1 || $1 != --greedy ]]; then
+			print -ru2 -- 'Usage: package-refresh [--greedy] or system-refresh [--greedy]'
+			return 2
+		fi
+		if ! whence -p brew >/dev/null; then
+			print -ru2 -- 'package-refresh: Homebrew is unavailable. Skipping Homebrew refresh.'
+			return 0
+		fi
+		command brew update || return $?
+		# A successful listing without named packages returns zero even when updates exist.
+		command brew outdated "$@" || return $?
+		command brew upgrade "$@" || return $?
+		command brew cleanup
 	}
 
 	function system-clean()
@@ -776,7 +789,7 @@ if [[ ${_SYSENV_OS} == "macos" ]]; then
 
 	function system-refresh()
 	{
-		package-refresh
+		package-refresh "$@" || return $?
 		antigen selfupdate
 		antigen update
 		[[ -v LS_COLORS_DIR ]] && lscolors-refresh
@@ -786,20 +799,13 @@ if [[ ${_SYSENV_OS} == "macos" ]]; then
 	}
 fi
 
-if [[ ${_SYSENV_OS} == "cygwin" ]]; then
+if [[ ${_SYSENV_OS} == "cygwin" || ${_SYSENV_DIST} == "synologydsm" ]]; then
 	function system-refresh()
 	{
-		antigen selfupdate
-		antigen update
-		[[ -v LS_COLORS_DIR ]] && lscolors-refresh
-		[[ -d $HOME/.vim_data/bundle ]] && \
-			vim "+call DeinUpdate()" "+qall"
-	}
-fi
-
-if [[ ${_SYSENV_DIST} == "synologydsm" ]]; then
-	function system-refresh()
-	{
+		if (( $# )); then
+			print -ru2 -- 'Usage: system-refresh (no arguments). --greedy is macOS-only.'
+			return 2
+		fi
 		antigen selfupdate
 		antigen update
 		[[ -v LS_COLORS_DIR ]] && lscolors-refresh
@@ -859,23 +865,30 @@ fi
 
 function retry()
 {
-	local nTrys=0
-	local maxTrys=20
-	local delayBtwnTrys=3
-	local lastStatus=256
-	until [[ $lastStatus == 0 ]]; do
-		$*
-		lastStatus=$?
-		nTrys=$(($nTrys + 1))
-		if [[ $nTrys -gt $maxTrys ]]; then
-			echo "Number of re-trys exceeded. Exit code: $lastStatus"
-			exit $lastStatus
+	if (( $# == 0 )); then
+		print -ru2 -- 'Usage: retry command [arguments...]'
+		return 2
+	fi
+
+	local -i attempt max_attempts=20 retry_status
+	for (( attempt = 1; attempt <= max_attempts; ++attempt )); do
+		if "$@"; then
+			return 0
+		else
+			retry_status=$?
 		fi
-		if [[ $lastStatus != 0 ]]; then
-			echo "Failed (exit code $lastStatus)... retry count $nTrys/$maxTrys"
-			sleep $delayBtwnTrys
+		if (( attempt == max_attempts || retry_status == 130 || retry_status == 143 )); then
+			break
 		fi
+		print -ru2 -- "retry: attempt $attempt/$max_attempts failed (exit $retry_status). Retrying in 3 seconds."
+		sleep 3 || {
+			retry_status=$?
+			print -ru2 -- "retry: sleep failed (exit $retry_status)"
+			return $retry_status
+		}
 	done
+	print -ru2 -- "retry: stopped after $attempt/$max_attempts attempts (exit $retry_status)"
+	return $retry_status
 }
 #}}}
 

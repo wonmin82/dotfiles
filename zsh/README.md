@@ -25,6 +25,43 @@ by the other prefix if its executable can provide the shell environment. The
 initializer runs once per shell. Non-interactive startup keeps the inherited
 Homebrew environment.
 
+## Package and system refresh
+
+On macOS, use either command with no arguments or with one `--greedy` flag.
+
+```zsh
+package-refresh
+package-refresh --greedy
+system-refresh
+system-refresh --greedy
+```
+
+`package-refresh` runs `brew update`, `brew outdated`, `brew upgrade`, and
+`brew cleanup` in order. Each command runs once at the dotfiles level. A
+failed step returns its exit status and stops the sequence. With no arguments,
+Homebrew uses its normal policy, including any settings you supply.
+`--greedy` applies to both `outdated` and `upgrade` for that invocation and can
+include self-updating casks and casks whose version is `:latest`. This can
+download more installers and take longer. A cask upgrade can quit a running
+application. [Homebrew manual](https://docs.brew.sh/Manpage#outdated-options-formulacask-)
+
+`system-refresh` follows a successful Homebrew refresh with the Antigen,
+LS_COLORS, and Vim update steps and local system cleanup. If Homebrew is
+unavailable on `PATH`, `package-refresh` and `package-cleanup` report the skip
+and return success so `system-refresh` can continue.
+
+Ubuntu and Raspbian support `package-refresh` and `system-refresh` with no
+arguments. Cygwin and Synology DSM support `system-refresh` with no arguments.
+Invalid arguments, including `--greedy` on these platforms, print usage to
+stderr and return status 2 before refresh work begins.
+
+`retry command [arguments...]` runs a command up to 20 times, including the
+first attempt, and waits three seconds between failed attempts. It returns
+immediately on success. On exhaustion it returns the last command status and
+leaves the shell running. Statuses 130 and 143 stop retries immediately, and
+a failed wait returns the sleep status. A missing command argument prints
+usage and returns status 2.
+
 ## tmux terminal types and color
 
 The macOS and Ubuntu installers use `common/.tmux.conf`. It sets `TERM` for
