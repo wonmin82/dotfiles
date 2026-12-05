@@ -1,6 +1,7 @@
 """Isolated homes and a small, explicit PATH for installer and runtime tests."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import shlex
@@ -9,6 +10,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +20,69 @@ TOOLS = (
     'mktemp', 'mv', 'ps', 'readlink', 'rm', 'rmdir', 'sed', 'sh', 'sleep', 'sort',
     'stat', 'stty', 'tail', 'touch', 'tr', 'uname', 'wc', 'which', 'whoami',
 )
+
+
+cancel_signal = 0
+cancel_path = None
+cancel_deadline = None
+cleanup_errors = []
+MODULE_GRACE = 35
+COMPLETION_MARGIN = 4
+
+
+class Cancelled(Exception):
+    pass
+
+
+def request_cancel(signum, _frame):
+    global cancel_signal
+    cancel_signal = cancel_signal or signum
+
+
+def cancellation():
+    global cancel_deadline
+    if not cancel_signal and cancel_path is not None:
+        try:
+            fields = cancel_path.read_text(encoding='ascii').split()
+        except FileNotFoundError:
+            pass
+        else:
+            if fields and fields[0] in ('2', '15'):
+                request_cancel(int(fields[0]), None)
+                if len(fields) == 2:
+                    cancel_deadline = float(fields[1])
+    return cancel_signal
+
+
+def cleanup_deadline():
+    deadline = time.monotonic() + MODULE_GRACE
+    if cancel_deadline is not None:
+        deadline = min(deadline, cancel_deadline - COMPLETION_MARGIN)
+    return deadline
+
+
+def publish_cancel(path, signum, deadline):
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(f'{int(signum)} {deadline}\n', encoding='ascii')
+    temporary.replace(path)
+
+
+def wait_group_exit(pgid, *, timeout=1):
+    """Probe a group after reaping its leader without delivering a signal."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f'Process group {pgid} still exists after its leader exited')
+        time.sleep(0.05)
+
+
+def check_cancel():
+    if cancellation():
+        raise Cancelled('test execution cancelled')
 
 
 def snapshot_tree(root):
@@ -37,9 +102,9 @@ def snapshot_tree(root):
 
 class IsolatedTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='dotfiles-test-')
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name).resolve()
+        self.root = Path(tempfile.mkdtemp(prefix='dotfiles-test-')).resolve()
+        self.cleanup_failed = False
+        self.addCleanup(self.remove_test_directory)
         self.home = self.root / 'home 공간'
         self.bin = self.root / 'bin'
         self.work = self.root / 'work'
@@ -102,39 +167,138 @@ fi
         destination.symlink_to(self.require_command(name))
         return destination
 
-    def run_command(self, argv, *, code=0, timeout=30):
-        with self.start_command(argv) as proc:
+    def cleanup_error(self, message):
+        self.cleanup_failed = True
+        message = f'{message}. Recovery directory: {self.root}'
+        cleanup_errors.append(message)
+        raise RuntimeError(message)
+
+    def remove_test_directory(self):
+        if self.cleanup_failed:
+            return
+        if self.lock().exists() or self.lock().is_symlink():
+            self.cleanup_error(f'Installer left its test lock at {self.lock()}')
+        try:
+            shutil.rmtree(self.root)
+        except OSError as error:
+            self.cleanup_error(str(error))
+
+    def signal_command(self, proc, signum):
+        # An unreaped child reserves its PID, even if it has already exited.
+        if proc.returncode is None:
             try:
-                stdout, stderr = proc.communicate(timeout=timeout)
+                os.killpg(proc.pid, signum)
+            except ProcessLookupError:
+                pass
+
+    def confirm_command_exit(self, proc):
+        if proc.group_checked:
+            return
+        proc.group_checked = True
+        try:
+            wait_group_exit(proc.pid)
+        except (OSError, RuntimeError) as error:
+            self.cleanup_error(f'Could not confirm cleanup of group {proc.pid} ({proc.args}): {error}')
+        if proc.runner_paths is None:
+            return
+        _, result_path = proc.runner_paths
+        try:
+            record = json.loads(result_path.read_text(encoding='utf-8'))
+            outcomes = {'PASSED': (0,), 'FAILED': (1,), 'ERROR': (1,), 'CANCELLED': (130, 143)}
+            if (type(record['exit_code']) is not int or record['exit_code'] != proc.returncode
+                    or proc.returncode not in outcomes.get(record['outcome'], ())):
+                raise ValueError('Runner completion disagrees with its process exit status')
+            if record['cleanup_confirmed'] is not True:
+                raise ValueError('Runner did not confirm its worker cleanup')
+        except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
+            self.cleanup_error(f'Nested Runner PID {proc.pid}, result {result_path}: {error}')
+
+    def stop_command(self, proc):
+        if proc.group_checked:
+            return
+        if proc.returncode is None:
+            try:
+                grace = 3
+                if proc.runner_paths is None:
+                    self.signal_command(proc, signal.SIGTERM)
+                else:
+                    marker, _ = proc.runner_paths
+                    signum = cancellation() or signal.SIGTERM
+                    deadline = cleanup_deadline() - COMPLETION_MARGIN
+                    publish_cancel(marker, signum, deadline)
+                    grace = max(0, deadline - time.monotonic())
+                proc.communicate(timeout=grace)
             except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                stdout, stderr = proc.communicate()
-                self.fail(f'{argv} timed out\nstdout:\n{stdout}\nstderr:\n{stderr}')
-        result = subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
-        self.assertEqual(result.returncode, code, f'{argv}\nstdout:\n{stdout}\nstderr:\n{stderr}')
+                try:
+                    self.signal_command(proc, signal.SIGKILL)
+                    proc.communicate(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                finally:
+                    if proc.runner_paths is not None:
+                        proc.group_checked = True
+                    self.cleanup_error(f'Graceful shutdown unconfirmed for PID {proc.pid}: {proc.args}')
+            except OSError as error:
+                if proc.runner_paths is not None:
+                    proc.group_checked = True
+                self.cleanup_error(f'Could not stop PID {proc.pid} ({proc.args}): {error}')
+        self.confirm_command_exit(proc)
+
+    def wait_command(self, proc, timeout, *, cleanup=False):
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                if not cleanup:
+                    check_cancel()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(proc.args, timeout)
+                try:
+                    output = proc.communicate(timeout=min(0.1, remaining))
+                except subprocess.TimeoutExpired:
+                    continue
+                self.confirm_command_exit(proc)
+                return output
+        except (Cancelled, subprocess.TimeoutExpired):
+            self.stop_command(proc)
+            raise
+
+    def run_command(self, argv, *, code=0, timeout=30, cleanup=False, stdout=subprocess.PIPE):
+        proc = self.start_command(argv, stdout=stdout, cleanup=cleanup)
+        out, err = self.wait_command(proc, timeout, cleanup=cleanup)
+        result = subprocess.CompletedProcess(argv, proc.returncode, out, err)
+        if code is not None:
+            self.assertEqual(result.returncode, code, f'{argv}\nstdout:\n{out}\nstderr:\n{err}')
         return result
 
-    def start_command(self, argv):
-        return subprocess.Popen(
+    def start_command(self, argv, *, stdout=subprocess.PIPE, cleanup=False, runner_paths=None):
+        if not cleanup:
+            check_cancel()
+        proc = subprocess.Popen(
             argv, cwd=self.work, env=self.env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            stdout=stdout, stderr=subprocess.PIPE, text=True,
             encoding='utf-8', errors='replace', start_new_session=True,
         )
+        proc.group_checked = False
+        proc.runner_paths = runner_paths
+        self.addCleanup(self.stop_command, proc)
+        return proc
 
     def installer_command(self, name, *args):
         script = self.checkout / f'install-{name}-config.sh'
-        if self.platform_facts is None:
-            return ['/bin/bash', str(script), *args]
-        # Substitute only the fact-gathering function, in this test process.
+        # Substitute the lock resolver and, when requested, platform facts.
         fixture = """
 source "$1"
-shift
-fixture_kernel=$1 fixture_variant=$2
-shift 2
-platform_facts() { printf '%s %s\n' "$fixture_kernel" "$fixture_variant"; }
+fixture_lock=$2 fixture_kernel=$3 fixture_variant=$4
+shift 4
+installation_lock_path() { printf '%s\\n' "$fixture_lock"; }
+if [[ -n $fixture_kernel ]]; then
+    platform_facts() { printf '%s %s\\n' "$fixture_kernel" "$fixture_variant"; }
+fi
 main "$@"
 """
-        return ['/bin/bash', '-c', fixture, script.name, str(script), *self.platform_facts, *args]
+        return ['/bin/bash', '-c', fixture, script.name, str(script), str(self.lock()),
+                *(self.platform_facts or ('', '')), *args]
 
     def run_installer(self, name, *args, code=0):
         return self.run_command(self.installer_command(name, *args), code=code)
@@ -160,4 +324,4 @@ main "$@"
         return sorted((self.home / '.dotfiles-backup').glob('run.*'))
 
     def lock(self):
-        return Path(f'/tmp/.dotfiles-install-{os.geteuid()}.lock')
+        return self.root / 'install.lock'

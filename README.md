@@ -246,15 +246,22 @@ Use the file-level output and backup manifest for recovery.
 ./tests/run.sh --quick
 ./tests/run.sh
 ./tests/run.sh --native --verbose
-./tests/run.sh --ci
+./tests/run.sh --ci --parallel 4
 python3 -B -m unittest discover -s tests -v
+python3 -B -m unittest discover -s scripts/tests -v
 ```
 
 See the test guide for dependencies, isolation, and skips. GitHub Actions runs
 Bash syntax checks, ShellCheck, and the suite with required contract groups on Ubuntu and
-macOS (Apple Silicon and Intel) for pushes to `main` and PRs targeting `main`. Ubuntu
-privileged checks use a disposable container. Cygwin and Synology entry points
+macOS Apple Silicon for pushes to `main` and PRs targeting `main`. macOS Intel
+compatibility is best-effort and direct tests are available. Ubuntu privileged
+checks use a disposable container. Cygwin and Synology entry points
 are simulated in CI. [Test guide](tests/README.md)
+
+Use the verification watcher for longer local tests and to wait for a pinned
+Actions run. Windows Native CI watching and job management are implemented
+and await native validation. Local watcher jobs require Linux or macOS.
+[Watcher guide](docs/codex-watch.md)
 
 ## Updating an existing clone
 

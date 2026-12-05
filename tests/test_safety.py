@@ -2,12 +2,92 @@ import os
 import select
 import shlex
 import signal
+import subprocess
+import sys
+import textwrap
+import time
 import unittest
+from unittest.mock import patch
 
-from support import IsolatedTest, snapshot_tree
+import support
+from support import IsolatedTest, check_cancel, snapshot_tree
 
 
 class Safety(IsolatedTest):
+    def test_command_and_waited_descendant_exit(self):
+        self.run_command([sys.executable, '-B', '-c',
+                          'import os; pid = os.fork(); os._exit(0) if pid == 0 else os.waitpid(pid, 0)'])
+
+    def test_exited_command_with_live_descendant_fails_without_signalling(self):
+        release = self.fixtures / 'release'
+        script = textwrap.dedent('''
+            import os
+            from pathlib import Path
+            import sys
+            import time
+            if os.fork() == 0:
+                os.close(1)
+                os.close(2)
+                end = time.monotonic() + 8
+                while time.monotonic() < end and not Path(sys.argv[1]).exists():
+                    time.sleep(0.02)
+                os._exit(0)
+        ''')
+        proc = self.start_command([sys.executable, '-B', '-c', script, str(release)])
+        try:
+            with patch.object(support, 'cleanup_errors', []) as errors:
+                with self.assertRaisesRegex(RuntimeError, 'still exists after its leader exited'):
+                    self.wait_command(proc, 5)
+                self.assertEqual(proc.returncode, 0)
+                self.assertTrue(errors)
+                self.assertTrue(self.cleanup_failed)
+        finally:
+            release.touch()
+            support.wait_group_exit(proc.pid, timeout=4)
+        self.cleanup_failed = False
+
+    def test_unverifiable_group_is_a_cleanup_error(self):
+        with patch.object(support, 'cleanup_errors', []) as errors:
+            with patch('support.os.killpg', side_effect=PermissionError('probe denied')) as probe:
+                with self.assertRaisesRegex(RuntimeError, 'Could not confirm cleanup'):
+                    self.run_command([sys.executable, '-B', '-c', 'pass'])
+                (pgid, signum), _ = probe.call_args
+                self.assertEqual(signum, 0)
+                self.assertEqual(probe.call_count, 1)
+            self.assertTrue(errors)
+            self.assertTrue(self.cleanup_failed)
+        support.wait_group_exit(pgid)
+        self.cleanup_failed = False
+
+    def test_timeout_stops_owned_group(self):
+        ready = self.fixtures / 'ready-pid'
+        script = textwrap.dedent('''
+            import os
+            from pathlib import Path
+            import signal
+            import sys
+            child = os.fork()
+            if child == 0:
+                os.close(1)
+                os.close(2)
+                signal.pause()
+                os._exit(0)
+            signal.signal(signal.SIGTERM, lambda *_: None)
+            Path(sys.argv[1]).write_text(str(child))
+            os.waitpid(child, 0)
+        ''')
+        proc = self.start_command([sys.executable, '-B', '-c', script, str(ready)])
+        deadline = time.monotonic() + 5
+        while not ready.exists():
+            self.assertLess(time.monotonic(), deadline, 'process group did not start')
+            time.sleep(0.02)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.wait_command(proc, 0.1)
+        self.assertTrue(proc.group_checked)
+        self.assertIsNotNone(proc.returncode)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(ready.read_text()), 0)
+
     def test_unsafe_target_types_and_parent_links(self):
         external = self.work / 'outside'
         external.mkdir()
@@ -119,13 +199,10 @@ exec /bin/cp "$@"
 """)
         proc = self.start_command(self.installer_command('vim'))
 
-        def stop():
-            if proc.poll() is None:
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate(timeout=5)
-
-        self.addCleanup(stop)
-        self.assertTrue(select.select([ready_fd], [], [], 10)[0], 'installer did not reach staging')
+        deadline = time.monotonic() + 10
+        while not select.select([ready_fd], [], [], 0.1)[0]:
+            check_cancel()
+            self.assertLess(time.monotonic(), deadline, 'installer did not reach staging')
         self.assertEqual(os.read(ready_fd, 1), b'.')
         return proc, resume_fd
 
@@ -141,7 +218,7 @@ exec /bin/cp "$@"
             self.assertEqual(self.lock().stat().st_ino, identity)
         self.run_installer('mac', '--dry-run')
         os.write(resume, b'continue\n')
-        stdout, stderr = proc.communicate(timeout=25)
+        stdout, stderr = self.wait_command(proc, 25)
         self.assertEqual(proc.returncode, 0, stdout + stderr)
         self.assertFalse(self.lock().exists())
 
@@ -149,8 +226,8 @@ exec /bin/cp "$@"
         for sig, expected in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
             with self.subTest(sig=sig):
                 proc, _ = self.hold_installer_in_stage()
-                os.killpg(proc.pid, sig)
-                stdout, stderr = proc.communicate(timeout=10)
+                self.signal_command(proc, sig)
+                stdout, stderr = self.wait_command(proc, 10)
                 self.assertEqual(proc.returncode, expected, stdout + stderr)
                 self.assertFalse(self.lock().exists())
                 self.assertFalse(list(self.home.rglob('.dotfiles-stage.*')))

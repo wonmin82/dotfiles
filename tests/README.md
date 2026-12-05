@@ -9,9 +9,18 @@ ShellCheck run separately in CI.
 | `./tests/run.sh --quick` | CLI, manifests and tree expansion, file policy, backups, application paths, concurrency, and failure contracts |
 | `./tests/run.sh` | Quick suite, all six simulated entry points, and available native regressions |
 | `./tests/run.sh --ci --verbose` | Require applicable test groups and fail unexpected skips |
+| `./tests/run.sh --ci --parallel 4 --verbose` | Run the same CI selection with up to four module workers |
+| `./tests/run.sh --parallel 1` | Run selected tests sequentially in the discovery process |
 | `./tests/run.sh --native` | Native installer checks and available Vim, Zsh, and tmux runtime regressions |
 | `./tests/run.sh --verbose` | Report individual tests and skip reasons |
 | `python3 -B -m unittest discover -s tests -v` | Standard discovery for the complete suite |
+| `python3 -B -m unittest discover -s scripts/tests -v` | Exercise the watcher using independent fixtures |
+
+Apple Silicon macOS uses up to four module workers by default with native
+Python. Other hosts default to one worker. The Ubuntu and Apple Silicon macOS
+CI jobs set an explicit limit of four. Intel macOS can run the same direct
+tests with a sequential default. Intel compatibility is best-effort.
+Use the runner's `Worker slots` line to see the limit applied after discovery.
 
 From the repository root, validate installer, manifest, and test shell scripts
 with the same commands as CI.
@@ -24,21 +33,25 @@ shellcheck -x install-*-config.sh manifests/*.sh tests/*.sh
 git diff --check
 ```
 
-Each test uses a temporary home and a controlled command path. Installer race
-tests use command fixtures and FIFOs. The test harness blocks real `chsh`, sudo,
-and network tools, and application integration tests use local, deterministic
-fixtures. Vim tests run without retrieving plugins. Zsh uses temporary Antigen,
-Homebrew, and CLI fixtures. tmux uses a disposable socket and server. An
-environment that blocks Unix-domain sockets needs to run the tmux tests outside
-that restriction. The tests report failures if the socket can't be created.
+Each installer test uses a temporary home, a controlled command path and a
+private lock. Deliberately competing installers share the lock within a test.
+Installer race tests use command fixtures and FIFOs. The test harness blocks
+real `chsh`, sudo, and network tools. Application integration tests use local,
+deterministic fixtures. Vim tests run without retrieving plugins. Zsh uses
+temporary Antigen, Homebrew, and CLI fixtures. tmux uses an identified server
+with a disposable socket. Run tmux tests where Unix-domain sockets are
+available. The tests fail if they cannot create the socket.
 
 Native checks are conditional on the host platform and available commands.
 The Ubuntu root and ownership test uses an already available `ubuntu:24.04`
-image and the local Docker socket. It starts a disposable container with
-networking disabled and a read-only checkout mount. The Ubuntu CI job prepares
-the image. Cygwin and Synology require their native environments for native
-coverage. Their installer contracts are also tested with simulated platform
-identification, using the host's tools. Catalog fixtures cover every Vim
+image and the local Docker socket. It creates a uniquely named and labeled
+container with networking disabled and a read-only checkout mount. The Ubuntu
+CI job prepares the image and requires the container check, which exercises the
+production lock. Hosted macOS verifies the real installer entry point and default
+lock in a separate required step. The ordinary host suite, including local
+`--ci`, uses test-scoped host locks. Cygwin and Synology need their native
+environments for native coverage. Simulated platform identification also
+checks their installer contracts using the host's tools. Catalog fixtures cover every Vim
 classification, including `other`, in the standalone scope, and separately
 check the integrated macOS scope. The tree tests exercise NUL-delimited
 `find` output, byte ordering with `LC_ALL=C`, paths with spaces and non-ASCII
@@ -50,5 +63,8 @@ production classifier. Native runs read the host facts. CI requires a passing
 test in each core contract group and the applicable native installer checks. It
 fails on discovery errors, missing groups, and unexpected skips. The allowed
 CI skips are native tests for other operating systems. Discovery detects
-missing groups and the named native checks. Deleting one ordinary test from
-an existing group does not trigger a separate registry check.
+missing groups and the named native checks. The module queue keeps the exact
+discovered test IDs, including partial modules under `--native`. Fixture and
+subtest outcomes feed the same coverage checks in both modes. Expected failures
+have their own count and cannot supply passing coverage. Use the verification
+watcher for longer runs. [Usage and recovery](../docs/codex-watch.md)

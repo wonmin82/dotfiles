@@ -1,10 +1,12 @@
 import os
 from pathlib import Path
 import platform
+import shlex
 import subprocess
 import unittest
+import uuid
 
-from support import IsolatedTest, ROOT, snapshot_tree
+from support import IsolatedTest, ROOT, check_cancel, snapshot_tree
 
 
 INSTALLS = {
@@ -214,17 +216,88 @@ class NativeInstallers(IsolatedTest):
     def test_ubuntu_system_in_disposable_container(self):
         docker = [self.require_command('docker'), '--config', str(self.fixtures),
                   '--host', 'unix:///var/run/docker.sock']
+
+        def command(*args, timeout=10, cleanup=False):
+            return self.run_command(docker + list(args), code=None,
+                                    timeout=min(timeout, 4) if cleanup else timeout, cleanup=cleanup)
+
+        def daemon(*, cleanup=False):
+            info = command('info', '--format', '{{.ID}}', cleanup=cleanup)
+            self.assertEqual(info.returncode, 0, info.stderr)
+            identity = info.stdout.strip()
+            self.assertTrue(identity, 'Docker daemon ID is missing')
+            return identity
+
         try:
-            image = subprocess.run(docker + ['image', 'inspect', 'ubuntu:24.04'], cwd=self.work,
-                                   capture_output=True, timeout=10)
+            image = command('image', 'inspect', 'ubuntu:24.04')
         except subprocess.TimeoutExpired:
             self.skipTest('Docker daemon did not respond')
         if image.returncode:
             self.skipTest('Docker daemon or preloaded ubuntu:24.04 image unavailable')
-        # Native container only. Host files are mounted read-only and networking is disabled.
-        run = subprocess.run(
-            docker + ['run', '--rm', '--pull=never', '--network=none', '-v', f'{ROOT}:/src:ro',
-                      'ubuntu:24.04', '/bin/bash', '/src/tests/ubuntu-system.sh'],
-            capture_output=True, text=True, timeout=120,
-        )
+        daemon_id = daemon()
+        token = uuid.uuid4().hex
+        name = f'dotfiles-test-{token}'
+        label = 'org.dotfiles.test-owner'
+        recovery = self.root / 'docker-container'
+        recovery.write_text(f'daemon={daemon_id}\ncommand={docker!r}\nname={name}\n{label}={token}\n')
+        container = None
+        creating = False
+
+        def remove_container():
+            if not creating:
+                return
+            try:
+                self.assertIsNotNone(container, 'Docker create outcome is uncertain')
+                self.assertEqual(daemon(cleanup=True), daemon_id, 'Docker daemon changed')
+                owned = command('inspect', '--type=container', '--format',
+                                '{{.Id}} {{index .Config.Labels "' + label + '"}}', container,
+                                cleanup=True)
+                self.assertEqual(owned.returncode, 0, owned.stderr)
+                self.assertEqual(owned.stdout.strip(), f'{container} {token}')
+                removed = command('rm', '-f', container, cleanup=True)
+                self.assertEqual(removed.returncode, 0, removed.stderr)
+                remaining = command('ps', '-aq', '--no-trunc', '--filter', f'id={container}', cleanup=True)
+                self.assertEqual(remaining.returncode, 0, remaining.stderr)
+                self.assertFalse(remaining.stdout.strip(), remaining.stdout)
+                self.assertEqual(daemon(cleanup=True), daemon_id, 'Docker daemon changed')
+            except Exception as error:
+                self.cleanup_error(f'Docker cleanup unconfirmed for {name}: {error}')
+
+        self.addCleanup(remove_container)
+        check_cancel()
+        creating = True
+        created = command('create', '--name', name, '--label', f'{label}={token}', '--pull=never',
+                          '--network=none', '-v', f'{ROOT}:/src:ro', 'ubuntu:24.04',
+                          '/bin/bash', '/src/tests/ubuntu-system.sh')
+        self.assertEqual(created.returncode, 0, created.stdout + created.stderr)
+        identity = created.stdout.strip()
+        self.assertRegex(identity, r'^[0-9a-f]{64}$')
+        container = identity
+        with recovery.open('a') as record:
+            record.write(f'id={container}\n')
+        self.assertEqual(daemon(), daemon_id, 'Docker daemon changed before start')
+        run = command('start', '-a', container, timeout=120)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+
+class HostedMacOSLock(IsolatedTest):
+    def verify_production_lock(self):
+        self.assertEqual(platform.system(), 'Darwin')
+        self.assertEqual(os.environ.get('GITHUB_ACTIONS'), 'true')
+        self.assertEqual(os.environ.get('RUNNER_ENVIRONMENT'), 'github-hosted')
+        expected = Path(f'/tmp/.dotfiles-install-{os.geteuid()}.lock')
+        trace = self.fixtures / 'lock-path'
+        self.assertFalse(expected.exists() or expected.is_symlink())
+        self.mock_command('mkdir', f"""
+if [[ $1 == -- && $2 == /tmp/.dotfiles-install-* ]]; then
+    printf '%s\\n' "$2" >> {shlex.quote(str(trace))}
+fi
+exec /bin/mkdir "$@"
+""")
+        self.run_command(['/bin/bash', str(ROOT / 'install-mac-config.sh'), '--force'])
+        self.assertEqual(trace.read_text().splitlines(), [str(expected)])
+        self.assertFalse(expected.exists() or expected.is_symlink())
+
+
+if __name__ == '__main__':
+    unittest.main(defaultTest='HostedMacOSLock.verify_production_lock')
