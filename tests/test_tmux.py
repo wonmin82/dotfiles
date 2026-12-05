@@ -9,7 +9,7 @@ from support import IsolatedTest, check_cancel
 
 
 class TmuxRegression(IsolatedTest):
-    def launch(self, platform_name, *, has_monitor=False, terminfo=True, pane_command=''):
+    def launch(self, platform_name, *, has_monitor=False, terminfo=True, pane_command=('',)):
         tmux = self.require_command('tmux')
         kernel = 'Darwin' if platform_name == 'mac' else 'Linux'
         self.simulate_platform(kernel, distro=platform_name)
@@ -75,7 +75,7 @@ class TmuxRegression(IsolatedTest):
         check_cancel()
         starting = True
         # Finish the bounded startup handshake so cleanup can confirm ownership.
-        self.run_command(invocation + ['-f', str(config), 'new-session', '-d', '-s', 'dotfiles', pane_command],
+        self.run_command(invocation + ['-f', str(config), 'new-session', '-d', '-s', 'dotfiles', *pane_command],
                          timeout=5, cleanup=True)
         identity = identify(cleanup=True)
         with recovery.open('a') as record:
@@ -118,7 +118,7 @@ class TmuxRegression(IsolatedTest):
         self.assert_title_options(query)
 
     def test_window_names_and_pane_titles_are_independent(self):
-        query = self.launch('ubuntu', pane_command='/bin/bash --noprofile --norc')
+        query = self.launch('ubuntu', pane_command=('/bin/bash', '--noprofile', '--norc'))
 
         def wait_for(pane, field, expected):
             deadline = time.monotonic() + 5
@@ -132,7 +132,7 @@ class TmuxRegression(IsolatedTest):
 
         first = query('display-message', '-p', '-t', 'dotfiles:1.1', '#{pane_id}')
         second = query('split-window', '-d', '-P', '-F', '#{pane_id}', '-t', first, '/bin/sh')
-        sleeping = query('split-window', '-dh', '-P', '-F', '#{pane_id}', '-t', first, '/bin/sleep 30')
+        sleeping = query('split-window', '-dh', '-P', '-F', '#{pane_id}', '-t', first, '/bin/sleep', '30')
         # Select the pane after its process has started to trigger auto naming.
         wait_for(sleeping, '#{pane_current_command}', 'sleep')
         query('select-pane', '-t', sleeping)
