@@ -9,7 +9,7 @@ from support import IsolatedTest, check_cancel
 
 
 class TmuxRegression(IsolatedTest):
-    def launch(self, platform_name, *, has_monitor=False, terminfo=True):
+    def launch(self, platform_name, *, has_monitor=False, terminfo=True, pane_command=''):
         tmux = self.require_command('tmux')
         kernel = 'Darwin' if platform_name == 'mac' else 'Linux'
         self.simulate_platform(kernel, distro=platform_name)
@@ -75,13 +75,22 @@ class TmuxRegression(IsolatedTest):
         check_cancel()
         starting = True
         # Finish the bounded startup handshake so cleanup can confirm ownership.
-        self.run_command(invocation + ['-f', str(config), 'new-session', '-d', '-s', 'dotfiles', ''],
+        self.run_command(invocation + ['-f', str(config), 'new-session', '-d', '-s', 'dotfiles', pane_command],
                          timeout=5, cleanup=True)
         identity = identify(cleanup=True)
         with recovery.open('a') as record:
             record.write(f'pid={identity[0]}\n')
         check_cancel()
         return lambda *args: self.run_command(invocation + list(args)).stdout.strip()
+
+    def assert_title_options(self, query, *, pane_border=True):
+        self.assertEqual(query('show-options', '-gwv', 'automatic-rename'), 'on')
+        self.assertEqual(query('show-options', '-gwv', 'allow-rename'), 'off')
+        if pane_border:
+            self.assertEqual(query('show-options', '-gwv', 'pane-border-status'), 'top')
+            self.assertEqual(query('show-options', '-gwv', 'pane-border-format'), '#{pane_title}')
+        self.assertEqual(query('show-options', '-gv', 'set-titles'), 'on')
+        self.assertEqual(query('show-options', '-gv', 'set-titles-string'), '#S:#I:#W')
 
     def test_common_config_and_monitor(self):
         query = self.launch('ubuntu', has_monitor=True)
@@ -91,6 +100,7 @@ class TmuxRegression(IsolatedTest):
         self.assertEqual(query('show-options', '-gv', 'default-terminal'), terminal)
         self.assertIn('tmux-mem-cpu-load', query('show-options', '-gv', 'status-right'))
         self.assertIn('copy-mode', query('list-keys'))
+        self.assert_title_options(query, pane_border=tuple(map(int, version.groups())) >= (2, 3))
 
     def test_common_fallbacks_and_macos_passthrough(self):
         query = self.launch('mac', terminfo=False)
@@ -105,3 +115,43 @@ class TmuxRegression(IsolatedTest):
         self.assertEqual(query('show-options', '-gv', 'default-terminal'), 'screen-256color')
         self.assertIn('select-pane', query('list-keys'))
         self.assertNotIn('tmux-mem-cpu-load', query('show-options', '-gv', 'status-right'))
+        self.assert_title_options(query)
+
+    def test_window_names_and_pane_titles_are_independent(self):
+        query = self.launch('ubuntu', pane_command='/bin/bash --noprofile --norc')
+
+        def wait_for(pane, field, expected):
+            deadline = time.monotonic() + 5
+            while True:
+                value = query('display-message', '-p', '-t', pane, field)
+                if value == expected:
+                    return
+                if time.monotonic() >= deadline:
+                    self.assertEqual(value, expected, f'{pane} {field}')
+                time.sleep(0.05)
+
+        first = query('display-message', '-p', '-t', 'dotfiles:1.1', '#{pane_id}')
+        second = query('split-window', '-d', '-P', '-F', '#{pane_id}', '-t', first, '/bin/sh')
+        sleeping = query('split-window', '-dh', '-P', '-F', '#{pane_id}', '-t', first, '/bin/sleep 30')
+        # Select the pane after its process has started to trigger auto naming.
+        wait_for(sleeping, '#{pane_current_command}', 'sleep')
+        query('select-pane', '-t', sleeping)
+        wait_for(sleeping, '#{window_name}', 'sleep')
+        wait_for(first, '#{pane_current_command}', 'bash')
+        query('select-pane', '-t', first)
+        wait_for(first, '#{window_name}', 'bash')
+        for pane, title in ((first, 'first-pane'), (second, 'second-pane')):
+            # ESC k tries to rename the window. OSC 2 then sets that pane's title.
+            query('send-keys', '-t', pane, '-l', rf"printf '\033kblocked\033\\\033]2;{title}\033\\'")
+            query('send-keys', '-t', pane, 'Enter')
+            wait_for(pane, '#{pane_title}', title)
+        self.assertEqual(query('display-message', '-p', '-t', first, '#{window_name}'), 'bash')
+        self.assertEqual(query('display-message', '-p', '-t', first, '#{pane_title}'), 'first-pane')
+        self.assertEqual(query('display-message', '-p', '-t', second, '#{pane_title}'), 'second-pane')
+
+        window = query('display-message', '-p', '-t', first, '#{window_id}')
+        query('rename-window', '-t', window, 'manual-window')
+        query('select-pane', '-t', first, '-T', 'manual-pane')
+        self.assertEqual(query('display-message', '-p', '-t', first, '#{window_name}'), 'manual-window')
+        self.assertEqual(query('display-message', '-p', '-t', first, '#{pane_title}'), 'manual-pane')
+        self.assertEqual(query('display-message', '-p', '-t', second, '#{pane_title}'), 'second-pane')

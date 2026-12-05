@@ -61,14 +61,16 @@ keyboard maps and aliases. [Zsh startup and keyboard policy](zsh/README.md)
 
 The Bash files under `manifests/` define which files each installer manages.
 The engine loads them to build the selected installation plan and to collect
-static destinations across installers for application-path conflict checks.
+declared destinations across installers for application-path conflict checks.
 The plan evaluates the selected platform and checks its installation sources.
 The catalog evaluates standalone Zsh for macOS, Ubuntu, Linux, Synology DSM
 and Cygwin. It evaluates standalone Vim for the same classifications plus
 the classifier's fallback value `other`. The integrated
-macOS installer is evaluated separately. The catalog reserves declared static
-paths even if their sources are missing, requires every deployment tree to be
-enumerated safely, and records exact duplicate destinations only once.
+macOS installer is evaluated separately. The catalog reserves declared paths
+even if their sources are missing and requires every deployment tree to be
+enumerated safely. Exact static destinations and repeated instances of the same
+XDG declaration are deduplicated. Distinct XDG declarations can conflict with
+one another and with static destinations.
 Atuin and bat resolution and login-shell checks run only for the selected plan.
 
 | Manifest | Scope |
@@ -79,7 +81,7 @@ Atuin and bat resolution and login-shell checks run only for the selected plan.
 | `cygwin.sh` | Cygwin settings, including its own Git and tmux files |
 | `synology.sh` | DSM tmux configuration, alongside the DSM subset of `common.sh` |
 | `vim.sh` | Vim templates, deployment tree, and final loader |
-| `zsh.sh` | Standalone Zsh and the Zsh portion of the macOS installer, including platform-specific targets |
+| `zsh.sh` | Standalone Zsh and the Zsh portion of the macOS installer, including platform-specific targets and Liquidprompt settings |
 
 Place a new setting in the repository, then add a declaration to the manifest
 for its scope. Quote paths with spaces. File sources are relative to the
@@ -93,6 +95,7 @@ evaluated independently of the selected plan.
 | Declaration | Use |
 | --- | --- |
 | `file SOURCE DESTINATION` | Install and maintain an ordinary file |
+| `xdg_file SOURCE DESTINATION` | Manage an application file relative to `${XDG_CONFIG_HOME:-$HOME/.config}` using the application path checks |
 | `initial SOURCE DESTINATION` | Install a template only when its destination is absent |
 | `tree SOURCE_DIR DESTINATION_DIR` | Discover regular files recursively and preserve their relative paths |
 | `link LINK_TARGET DESTINATION` | Install a symbolic link whose target is given relative to HOME and recorded as an absolute path |
@@ -109,7 +112,9 @@ Deployable regular files are discovered in byte order regardless of Git tracking
 and installed individually with the same validation and backup policy as explicit
 files. Existing destination directories and unmanaged files are preserved.
 An incomplete catalog stops installation before writes because app paths can
-only be checked against a complete set of destinations.
+only be checked against a complete set of destinations. An invalid XDG base
+blocks a selected `xdg_file` target. Catalog-only variants with an invalid XDG
+base contribute no XDG destination.
 
 Preview changes with the relevant installer, for example
 `./install-vim-config.sh --dry-run --verbose`. Add `--force` to preview
@@ -131,8 +136,12 @@ rejects managed files with foreign ownership, special mode bits or group/other
 write access. Ubuntu system files use root ownership, the root group and mode
 `0644`. Symlinks are compared by their literal destination.
 
-The Zsh and macOS installers manage the Atuin TOML and bat options. Set
-`ATUIN_CONFIG_DIR` to an absolute directory to select its `config.toml` for any
+The Zsh and macOS installers manage the Atuin TOML and bat options. On
+Liquidprompt platforms they also manage `${XDG_CONFIG_HOME:-$HOME/.config}/liquidpromptrc`,
+including when the plugin is absent. Synology DSM and Cygwin use Risto and omit
+that file. [Prompt styles and configuration](zsh/README.md#prompt-styles)
+
+Set `ATUIN_CONFIG_DIR` to an absolute directory to select its `config.toml` for any
 Atuin version. This also skips executable lookup and ignores `ATUIN_HOME`.
 Otherwise, the installer applies the following rules.
 
@@ -169,14 +178,17 @@ force verifies backups before replacing differing files.
 bat uses `BAT_CONFIG_PATH`, then `BAT_CONFIG_DIR/config`, then
 `${XDG_CONFIG_HOME:-$HOME/.config}/bat/config`. Applicable Atuin and bat overrides
 must be non-empty and absolute. An unset or empty `XDG_CONFIG_HOME` uses
-`$HOME/.config`. An unsafe XDG path is rejected unless both apps have explicit
-configuration paths. The installer checks bat for overlap with potential Atuin
+`$HOME/.config`. When the selected scope has a Liquidprompt target, XDG must
+be safe and absolute. In other Zsh scopes, the installer accepts an invalid
+XDG base only when both Atuin and bat have explicit configuration paths.
+The installer checks bat for overlap with potential Atuin
 paths even when Atuin is skipped, including a valid `ATUIN_HOME` under legacy
 Atuin unless `ATUIN_CONFIG_DIR` is set.
 
 Choose paths with real parent directories. Existing app configuration files
 must be regular and single-link. External directories must be installer-owned
-and protected from other writers. Declared destinations across installers,
+and protected from other writers. Root can install app configuration only
+inside HOME. Declared destinations across installers,
 repository sources and installer backup, lock and staging paths are protected.
 With a custom override, you designate the file to manage. An incorrectly chosen
 path to an otherwise eligible file can be backed up and replaced by force.

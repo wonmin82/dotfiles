@@ -47,7 +47,7 @@ exit {code}
     def test_missing_programs_choose_fresh_legacy_and_bat_defaults(self):
         self.env['XDG_CONFIG_HOME'] = str(self.xdg / 'config')
         self.run_installer('zsh')
-        for source in ('atuin/config.toml', 'bat/config'):
+        for source in ('atuin/config.toml', 'bat/config', 'liquidpromptrc'):
             self.assert_file_matches(self.xdg / 'config' / source, f'common/.config/{source}')
 
     def test_empty_xdg_uses_the_same_defaults_as_unset_xdg(self):
@@ -56,8 +56,100 @@ exit {code}
         empty = self.run_installer('zsh', '--force', '--dry-run')
         self.assertEqual(unset.stdout, empty.stdout)
         self.run_installer('zsh', '--force')
-        for source in ('atuin/config.toml', 'bat/config'):
+        for source in ('atuin/config.toml', 'bat/config', 'liquidpromptrc'):
             self.assert_file_matches(self.home / '.config' / source, f'common/.config/{source}')
+
+    def test_liquidprompt_preserves_and_backs_up_existing_settings(self):
+        target = self.home / '.config/liquidpromptrc'
+        target.parent.mkdir()
+        target.write_text('existing settings\n')
+        target.chmod(0o600)
+        self.run_installer('zsh')
+        self.assertEqual(target.read_text(), 'existing settings\n')
+        self.assertEqual(self.backup_runs(), [])
+        before = snapshot_tree(self.root)
+        preview = self.run_installer('zsh', '--force', '--dry-run')
+        self.assertIn('[OVERWRITE] ~/.config/liquidpromptrc', preview.stdout)
+        self.assertEqual(before, snapshot_tree(self.root))
+        self.run_installer('zsh', '--force')
+        self.assert_file_matches(target, 'common/.config/liquidpromptrc', mode=0o600)
+        backup, = self.backup_runs()
+        saved = backup / 'home/.config/liquidpromptrc'
+        self.assertEqual(saved.read_text(), 'existing settings\n')
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        before = snapshot_tree(self.root)
+        self.run_installer('zsh', '--force')
+        self.assertEqual(before, snapshot_tree(self.root))
+
+    def test_liquidprompt_targets_only_prompt_installations(self):
+        for script, kernel, distro, expected in (
+            ('mac', 'Darwin', '', True), ('zsh', 'Darwin', '', True),
+            ('zsh', 'Linux', 'ubuntu', True), ('zsh', 'Linux', 'linux', True),
+            ('zsh', 'Linux', 'synology', False), ('zsh', 'CYGWIN_NT', '', False),
+            ('ubuntu', 'Linux', 'ubuntu', False), ('vim', 'Linux', 'linux', False),
+        ):
+            with self.subTest(script=script, kernel=kernel, distro=distro):
+                self.simulate_platform(kernel, distro=distro)
+                command = self.installer_command(script, '-n', '-v')
+                if script == 'zsh' and distro == 'ubuntu':
+                    # The catalog needs an Ubuntu root home, including on macOS hosts.
+                    command[2] = command[2].replace('main "$@"', '''
+root_account_home() { printf '%s\\n' "$HOME/root fixture"; }
+main "$@"
+''')
+                result = self.run_command(command)
+                self.assertEqual('liquidpromptrc ->' in result.stdout, expected)
+
+    def test_liquidprompt_rejects_unsafe_xdg_even_with_explicit_app_overrides(self):
+        self.env.update(ATUIN_CONFIG_DIR=str(self.home / 'atuin'),
+                        BAT_CONFIG_PATH=str(self.home / 'bat'))
+        before = snapshot_tree(self.root)
+        for xdg in ('relative', f'{self.home}/../outside', f'{self.home}/.dotfiles-backup',
+                    str(self.checkout)):
+            with self.subTest(xdg=xdg):
+                self.env['XDG_CONFIG_HOME'] = xdg
+                result = self.run_installer('zsh', '-n', code=1)
+                self.assertRegex(result.stderr, 'Unsafe (XDG_CONFIG_HOME|installation target)')
+                self.assertEqual(before, snapshot_tree(self.root))
+
+    def test_liquidprompt_uses_app_file_safety(self):
+        target = self.home / '.config/liquidpromptrc'
+        target.parent.mkdir()
+        original = self.work / 'private'
+        original.write_text('private settings')
+        for setup, error in (
+            (lambda: target.symlink_to(original), 'symbolic link'),
+            (lambda: os.link(original, target), 'single-link'),
+            (lambda: (target.touch(), target.chmod(0o666)), 'Unsafe owner or permissions'),
+        ):
+            with self.subTest(error=error):
+                setup()
+                before = snapshot_tree(self.root)
+                self.assertIn(error, self.run_installer('zsh', '-f', code=1).stderr)
+                self.assertEqual(before, snapshot_tree(self.root))
+                target.unlink()
+        target.mkdir()
+        self.assertIn('unsupported file type', self.run_installer('zsh', '-f', code=1).stderr)
+        target.rmdir()
+        target.parent.rmdir()
+        target.parent.symlink_to(self.work, target_is_directory=True)
+        self.assertIn('Unsafe parent directory', self.run_installer('zsh', '-n', code=1).stderr)
+
+    def test_liquidprompt_conflicts_with_atuin_and_bat_targets(self):
+        target = self.home / '.config/liquidpromptrc'
+        for kernel, variable, override in (
+            ('Linux', 'ATUIN_CONFIG_DIR', target), ('Linux', 'BAT_CONFIG_PATH', target),
+            ('CYGWIN_NT', 'BAT_CONFIG_PATH', target),
+        ):
+            with self.subTest(kernel=kernel, variable=variable):
+                self.simulate_platform(kernel)
+                self.env[variable] = str(override)
+                before = snapshot_tree(self.root)
+                result = self.run_installer('zsh', '-f', code=1)
+                self.assertIn('overlaps a declared destination', result.stderr)
+                self.assertIn(str(target), result.stderr)
+                self.assertEqual(before, snapshot_tree(self.root))
+                del self.env[variable]
 
     def test_invalid_selected_overrides_fail_before_any_changes(self):
         self.forbid_app_execution()
@@ -92,6 +184,7 @@ exit {code}
 
     def test_explicit_precedence_and_preview_use_the_same_destinations(self):
         self.forbid_app_execution()
+        self.simulate_platform('Linux', distro='synology')
         locations = self.work / '사용자 경로'
         self.env.update(
             ATUIN_CONFIG_DIR=str(locations / 'atuin'),

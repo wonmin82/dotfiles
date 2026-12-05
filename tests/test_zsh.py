@@ -1,3 +1,4 @@
+import re
 import shlex
 
 from support import IsolatedTest, ROOT, snapshot_tree
@@ -369,6 +370,103 @@ print -r -- "$ZSH_TMUX_CONFIG"
         self.run_command([self.zsh, '-dic', """
 [[ -n ${terminfo[khome]} && ${key[Home]} == "${terminfo[khome]}" ]]
 """])
+
+    def test_prompt_selection_and_idle_titles(self):
+        self.isolate_startup()
+        script = '''
+source "$HOME/.zshenv"
+readonly _SYSENV_OS=$1 _SYSENV_DIST=$2
+DISABLE_AUTO_TITLE=true
+PROMPT='fixture prompt' RPROMPT='fixture right prompt'
+ZSH_THEME_GIT_PROMPT_PREFIX=fixture
+source "$ZDOTDIR/.zshrc"
+[[ $ZSH_THEME_TERM_TITLE_IDLE == '%n@%m: %~' &&
+   $ZSH_THEME_TERM_TAB_TITLE_IDLE == '%2~' && $DISABLE_AUTO_TITLE == true ]] || exit 10
+if [[ $3 == risto ]]; then
+    [[ -o promptsubst && -z $RPROMPT && $ZSH_THEME_GIT_PROMPT_PREFIX == '%F{green}' ]]
+else
+    [[ $PROMPT == 'fixture prompt' && $RPROMPT == 'fixture right prompt' &&
+       $ZSH_THEME_GIT_PROMPT_PREFIX == fixture ]]
+fi
+'''
+        trace = self.home / 'antigen-calls'
+        for os_name, distro, theme in (('macos', '', 'liquidprompt'), ('linux', 'ubuntu', 'liquidprompt'),
+                                        ('linux', 'synologydsm', 'risto'), ('cygwin', '', 'risto')):
+            with self.subTest(os_name=os_name, distro=distro):
+                trace.unlink(missing_ok=True)
+                self.run_command([self.zsh, '-dfi', '-c', script, 'prompt', os_name, distro, theme])
+                calls = trace.read_text().splitlines()
+                self.assertEqual(calls.count('theme risto'), int(theme == 'risto'))
+                self.assertEqual(sum(call.startswith('bundle ') and call.endswith('/liquidprompt')
+                                     for call in calls), int(theme == 'liquidprompt'))
+        startup = (self.shell_dir / '.zshrc').read_text()
+        self.assertNotRegex(startup, r'\bLP_[A-Z_]+\b|title-(?:preexec|precmd|set-\w+)|\btitle_functions\b')
+
+    def test_risto_expands_git_status_exit_code_jobs_and_truncated_path(self):
+        self.isolate_startup()
+        self.mock_command('stty', ':')
+        self.env['LANG'] = 'en_US.UTF-8'
+        path = self.home / ('界' * 30) / 'tail'
+        path.mkdir(parents=True)
+        trace = self.home / 'git-prompt-calls'
+        trace.touch()
+        script = r'''
+source "$HOME/.zshenv"
+readonly _SYSENV_OS=linux _SYSENV_DIST=synologydsm
+source "$ZDOTDIR/.zshrc"
+unsetopt BGNICE
+cd "$HOME" || exit 10
+print -rP -- '%(!.privileged.regular)'
+
+# No function, as when the Git library is unavailable.
+print -rP -- "$PROMPT"
+git_prompt_info() {
+    print -r -- "${mode:-empty}" >> "$HOME/git-prompt-calls"
+    case $mode in
+        clean) print -rn -- "${ZSH_THEME_GIT_PROMPT_PREFIX}main${ZSH_THEME_GIT_PROMPT_CLEAN}${ZSH_THEME_GIT_PROMPT_SUFFIX}" ;;
+        dirty) print -rn -- "${ZSH_THEME_GIT_PROMPT_PREFIX}topic%%n${ZSH_THEME_GIT_PROMPT_DIRTY}${ZSH_THEME_GIT_PROMPT_SUFFIX}" ;;
+    esac
+    return 23
+}
+:; print -rP -- "$PROMPT"
+mode=clean
+:; print -rP -- "$PROMPT"
+mode=dirty
+cd "$1" || exit 11
+"$2" 30 </dev/null >/dev/null 2>&1 &
+job1=$!
+"$2" 30 </dev/null >/dev/null 2>&1 &
+job2=$!
+(exit 127); print -rP -- "$PROMPT"
+kill $job1 $job2
+wait $job1 $job2 2>/dev/null
+
+# Exercise the true branch on regular-user hosts using a true native condition.
+if [[ $(print -P '%(!.yes.no)') == no ]]; then
+    PROMPT=${PROMPT//'%(!.'/'%(0?.'}
+    ZSH_THEME_GIT_PROMPT_SUFFIX=${ZSH_THEME_GIT_PROMPT_SUFFIX//'%(!.'/'%(0?.'}
+fi
+cd "$HOME" || exit 12
+mode=empty
+:; print -rP -- "$PROMPT"
+mode=clean
+:; print -rP -- "$PROMPT"
+'''
+        result = self.run_command([self.zsh, '-dfi', '-c', script, 'prompt', str(path),
+                                   self.require_command('sleep')])
+        self.assertNotIn('git_prompt_info:', result.stderr)
+        self.assertNotIn('bad substitution', result.stderr)
+        privilege, ordinary, empty, clean, dirty, root, root_git = (
+            re.sub(r'\x1b\[[0-9;]*m', '', line).rstrip() for line in result.stdout.splitlines())
+        marker = '#' if privilege == 'privileged' else '❯'
+        git_marker = '#' if privilege == 'privileged' else '±'
+        self.assertRegex(ordinary, rf'^\[[^@]+@[^:]+:~\] {marker}$')
+        self.assertEqual(empty, ordinary)
+        self.assertEqual(clean, ordinary.removesuffix(marker) + f'main {git_marker}')
+        self.assertRegex(dirty, rf':…界{{13}}/tail\] J:2 127 topic%n\* {git_marker}$')
+        self.assertTrue(root.endswith(':~] #'))
+        self.assertEqual(root_git, root.removesuffix('#') + 'main #')
+        self.assertEqual(trace.read_text().splitlines(), ['empty', 'clean', 'dirty', 'empty', 'clean'])
 
     def test_homebrew_architecture_preference_fallback_and_path_uniqueness(self):
         fixture = self.fixtures / 'homebrew.zsh'

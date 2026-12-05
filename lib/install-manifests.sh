@@ -34,7 +34,7 @@ load_manifest() {
     local manifest_name=$1 manifest_section=$2 manifest_failed=0
     local config transfer_configs terminal mapping runtime_path runtime_source runtime_destination
     local script="$repo_dir/manifests/$manifest_name.sh" restore_errexit=0
-    local app_index=-1 app_sources=()
+    local app_index=-1 app_sources=() catalog_built=0
     if ! inspect_source "$script" file; then install_log ERROR "$file_error"; return 1; fi
     # Bash 3.2 can exit from a nested source before the catalog caller can
     # report failure. Declarations latch errors for this sourcing context.
@@ -68,6 +68,19 @@ file() { manifest_entry file "$@"; }
 initial() { manifest_entry initial "$@"; }
 link() { manifest_entry link "$@"; }
 system_file() { manifest_entry system_file "$@"; }
+
+catalog_target() {
+    local destination=$1 declaration=${2-} index
+    # Merge exact repeats from alternative scopes, retaining distinct XDG declarations.
+    for index in ${declared_targets[@]+"${!declared_targets[@]}"}; do
+        if [ "${declared_targets[index]}" = "$destination" ] &&
+            [ "${declared_target_ids[index]}" = "$declaration" ]; then
+            return 0
+        fi
+    done
+    declared_targets+=("$destination")
+    declared_target_ids+=("$declaration")
+}
 
 manifest_entry() {
     (( ! manifest_failed )) || return 1
@@ -117,13 +130,7 @@ manifest_entry() {
         return 1
     fi
     if [[ $manifest_collection == catalog ]]; then
-        # Merge exact repeats from alternative scopes. Preserve distinct spellings
-        # for the app collision checks, including filesystem identity checks.
-        local declared
-        for declared in ${declared_targets[@]+"${declared_targets[@]}"}; do
-            if [ "$declared" = "$destination" ]; then return 0; fi
-        done
-        declared_targets+=("$destination")
+        catalog_target "$destination"
         return 0
     fi
 
@@ -142,6 +149,30 @@ manifest_entry() {
             ;;
     esac
     if ! plan_entry "$manifest_section" "$kind" "$source" "$destination"; then
+        manifest_failed=1
+        return 1
+    fi
+}
+
+xdg_file() {
+    (( ! manifest_failed )) || return 1
+    if (( $# != 2 )) || ! absolute_path "/${1-}" || ! absolute_path "/${2-}"; then
+        manifest_error 'Expected xdg_file SOURCE DESTINATION with repository- and XDG-relative paths.'
+        return 1
+    fi
+    local xdg=${XDG_CONFIG_HOME:-$manifest_home/.config}
+    xdg=${xdg%/}
+    if ! absolute_path "$xdg"; then
+        # An alternate scope may have no usable XDG destination in this run.
+        if [[ $manifest_collection == catalog ]]; then return 0; fi
+        manifest_error "Unsafe XDG_CONFIG_HOME: $xdg"
+        return 1
+    fi
+    # Match the same call site and source when its manifest is evaluated in other scopes.
+    local destination="$xdg/$2" declaration="$manifest_name:${BASH_LINENO[0]}:$1"
+    if [[ $manifest_collection == catalog ]]; then
+        catalog_target "$destination" "$declaration"
+    elif ! ensure_declared_targets || ! plan_app_file "$1" "$destination" "$declaration"; then
         manifest_failed=1
         return 1
     fi

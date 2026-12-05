@@ -57,6 +57,44 @@ printf '%s\\n' "${declared_targets[@]}"
         self.assertEqual(before, snapshot_tree(self.root))
         return result.stdout.splitlines()
 
+    def test_catalog_reserves_xdg_file_once_across_applicable_scopes(self):
+        self.env['XDG_CONFIG_HOME'] = str(self.home / 'custom config')
+        target = self.home / 'custom config/liquidpromptrc'
+        self.assertEqual(self.catalog().count(str(target)), 1)
+        preview = self.run_installer('zsh', '-n', '-v')
+        self.assertIn(f'liquidpromptrc -> {target}', preview.stdout)
+        self.env['XDG_CONFIG_HOME'] = 'relative'
+        self.assertNotIn(str(target), self.catalog())
+
+    def test_catalog_keeps_distinct_xdg_declarations_with_the_same_destination(self):
+        self.append('zsh', '''
+if [[ $manifest_platform == cygwin ]]; then
+    xdg_file common/.config/liquidpromptrc liquidpromptrc
+fi''')
+        target = self.home / '.config/liquidpromptrc'
+        self.assertEqual(self.catalog().count(str(target)), 2)
+        before = snapshot_tree(self.root)
+        result = self.run_installer('zsh', '-f', code=1)
+        self.assertIn(f'overlaps a declared destination: {target} ({target})', result.stderr)
+        self.assertEqual(before, snapshot_tree(self.root))
+
+    def test_xdg_file_overlaps_static_targets_in_alternate_scopes(self):
+        manifest = self.copy_checkout() / 'manifests/ubuntu.sh'
+        original = manifest.read_text()
+        target = self.home / '.config/liquidpromptrc'
+        target.parent.mkdir()
+        target.write_text('existing config')
+        os.link(target, self.home / 'hard link')
+        for alternate in ('.config/liquidpromptrc', '.config/LIQUIDPROMPTRC', '.config',
+                          '.config/liquidpromptrc/child', 'hard link'):
+            with self.subTest(alternate=alternate):
+                manifest.write_text(original + f'file ubuntu/.inputrc "{alternate}"\n')
+                before = snapshot_tree(self.root)
+                result = self.run_installer('zsh', '-f', code=1)
+                self.assertIn(f'overlaps a declared destination: {target} ({self.home / alternate})',
+                              result.stderr)
+                self.assertEqual(before, snapshot_tree(self.root))
+
     def test_catalog_expands_runtime_and_reserves_platform_alternatives_without_probes(self):
         checkout = self.copy_checkout()
         added = checkout / 'vim/runtime/after/plugin/example.vim'
@@ -266,6 +304,7 @@ fi
             ('link self self', 'Link target must be outside'),
             ('system_file vim/.vimrc /etc/example', 'requires the Ubuntu system manifest'),
             ('tree vim/runtime', 'Expected tree'),
+            ('xdg_file vim/.vimrc ../escape', 'Expected xdg_file'),
             ('require_source vim/.vimrc /etc/example', 'Expected require_source'),
             ('file vim/missing missing', 'Missing or unreadable source'),
             ('file ../private escaped', 'Invalid repository-relative source'),
