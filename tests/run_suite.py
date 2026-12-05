@@ -30,7 +30,7 @@ class SuiteResult(unittest.TextTestResult):
 
     @property
     def shouldStop(self):
-        return self._stop or bool(support.cancellation())
+        return self._stop or bool(support.cancellation()) or bool(support.cleanup_errors)
 
     @shouldStop.setter
     def shouldStop(self, value):
@@ -176,10 +176,9 @@ def parallel(groups, limit, verbosity):
     deadline = None
 
     def stop_workers(signum):
-        marker = directory / 'cancel'
-        marker.with_suffix('.tmp').write_text(str(int(signum)), encoding='ascii')
-        marker.with_suffix('.tmp').replace(marker)
-        return time.monotonic() + 35
+        until = support.cleanup_deadline()
+        support.publish_cancel(directory / 'cancel', signum, until)
+        return until
 
     try:
         while active or not exhausted:
@@ -213,6 +212,8 @@ def parallel(groups, limit, verbosity):
                     shutil.copyfileobj(output, sys.stderr.buffer)
                     sys.stderr.buffer.flush()
                 try:
+                    probe_timeout = 1 if deadline is None else max(0, min(1, deadline - time.monotonic()))
+                    support.wait_group_exit(proc.pid, timeout=probe_timeout)
                     payload = json.loads(request.with_suffix('.result').read_text())
                     expected = ((code == 0 and payload['outcome'] == 'COMPLETE')
                                 or (deadline is not None and code in (130, 143)
@@ -221,7 +222,7 @@ def parallel(groups, limit, verbosity):
                         raise ValueError('inconsistent completion or unconfirmed cleanup')
                     for key, values in read_counts(payload, ids).items():
                         counts[key].update(values)
-                except (OSError, ValueError, KeyError, TypeError) as error:
+                except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
                     support.cleanup_errors.append(f'{module}: worker exit {code}, {error}')
             if active:
                 if deadline is not None and time.monotonic() >= deadline:
@@ -233,16 +234,20 @@ def parallel(groups, limit, verbosity):
                 deadline = stop_workers(signal.SIGTERM)
             except OSError:
                 deadline = time.monotonic()
+        forced = []
         for proc, (module, _, _, _) in active.items():
             try:
                 proc.wait(timeout=max(0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 proc.kill()
-                try:
-                    proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    pass
+                forced.append(proc)
             support.cleanup_errors.append(f'{module}: worker PID {proc.pid}, cleanup unconfirmed')
+        reap_deadline = time.monotonic() + 2
+        for proc in forced:
+            try:
+                proc.wait(timeout=max(0, reap_deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                pass
         if support.cleanup_errors:
             print(f'Module logs and results retained in {directory}', file=sys.stderr)
         else:
@@ -320,6 +325,8 @@ def main():
                 groups[type(test).__module__].append(case)
         required, allowed = ci_groups(platform.system()) if args.ci else ((), ())
         verbosity = 2 if args.verbose else 1
+        slots = int(bool(selected)) if args.parallel == 1 else min(args.parallel, len(groups))
+        print(f'Worker slots: {slots} (configured limit: {args.parallel})', file=sys.stderr, flush=True)
         if args.parallel == 1:
             code = run(suite, verbosity=verbosity, required_groups=required, allowed_skips=allowed)
         else:

@@ -1,11 +1,14 @@
 import io
 import json
+import os
 import shutil
 import sys
 import textwrap
 import time
 import unittest
+from unittest.mock import patch
 
+import support
 from run_suite import run
 from support import IsolatedTest, ROOT
 
@@ -68,9 +71,20 @@ class ParallelRunner(IsolatedTest):
         for name in ('run_suite.py', 'support.py'):
             shutil.copy2(ROOT / 'tests' / name, self.work)
         self.env['DOTFILES_TEST_RESULT'] = str(self.work / 'completion.json')
+        self.env['DOTFILES_TEST_CANCEL'] = str(self.work / 'cancel')
+
+    def start_runner(self, *args):
+        paths = (self.work / 'cancel', self.work / 'completion.json')
+        for path in paths:
+            path.unlink(missing_ok=True)
+        return self.start_command([sys.executable, '-B', str(self.work / 'run_suite.py'), *args],
+                                  runner_paths=paths)
 
     def suite(self, *args, code=0):
-        return self.run_command([sys.executable, '-B', str(self.work / 'run_suite.py'), *args], code=code)
+        proc = self.start_runner(*args)
+        out, err = self.wait_command(proc, 30)
+        self.assertEqual(proc.returncode, code, out + err)
+        return err
 
     def fixture(self, module, source):
         (self.work / f'test_{module}.py').write_text(textwrap.dedent(source))
@@ -112,8 +126,8 @@ class ParallelRunner(IsolatedTest):
         ''')
         summaries = []
         for workers in (1, 4):
-            finished = self.suite('--parallel', str(workers), code=1)
-            summaries.extend(line for line in finished.stderr.splitlines() if line.startswith('Discovered:'))
+            stderr = self.suite('--parallel', str(workers), code=1)
+            summaries.extend(line for line in stderr.splitlines() if line.startswith('Discovered:'))
         self.assertEqual(len(summaries), 2)
         self.assertEqual(*summaries)
         self.assertIn('Discovered: 7 | Ran: 6 | Passed: 2 | Failed: 2 | Errors: 1 | Skipped: 2', summaries[0])
@@ -166,8 +180,8 @@ class ParallelRunner(IsolatedTest):
                 def test_crash(self):
                     os._exit(7)
         ''')
-        outcome = self.suite('--parallel', '2', code=1)
-        self.assertIn('test_crash: worker exit 7', outcome.stderr)
+        stderr = self.suite('--parallel', '2', code=1)
+        self.assertIn('test_crash: worker exit 7', stderr)
         result = json.loads((self.work / 'completion.json').read_text())
         self.assertEqual(result, {'outcome': 'ERROR', 'exit_code': 1, 'cleanup_confirmed': False})
 
@@ -176,30 +190,40 @@ class ParallelRunner(IsolatedTest):
             with self.subTest(arguments=arguments):
                 self.suite(*arguments, code=2)
 
-    def test_parallel_cancel_stops_command_and_runs_cleanup(self):
+    def test_nested_parallel_cancel_stops_worker_and_command_before_returning(self):
         self.fixture('cancel', '''
+            import os
             from pathlib import Path
-            import unittest
+            import time
             from support import IsolatedTest
             ready = Path(__file__).with_name('ready')
             class Cases(IsolatedTest):
                 def test_first(self):
-                    self.addCleanup(ready.with_name('cleaned').touch)
-                    self.run_command(['/bin/bash', '-c', 'touch "$1"; exec /bin/sleep 30',
+                    ready.with_name('worker-pid').write_text(str(os.getpid()))
+                    def clean():
+                        time.sleep(3.3)
+                        ready.with_name('cleaned').touch()
+                    self.addCleanup(clean)
+                    self.run_command(['/bin/bash', '-c', 'printf "%s\\\\n" "$$" > "$1"; exec /bin/sleep 30',
                                       'fixture', str(ready)])
                 def test_second(self):
                     ready.with_name('unexpected').touch()
         ''')
-        marker = self.work / 'cancel'
-        self.env['DOTFILES_TEST_CANCEL'] = str(marker)
-        runner = self.start_command([sys.executable, '-B', str(self.work / 'run_suite.py'), '--parallel', '2'])
+        runner = self.start_runner('--parallel', '2')
         deadline = time.monotonic() + 8
         while not (self.work / 'ready').exists():
             self.assertLess(time.monotonic(), deadline, 'external command never started')
             time.sleep(0.05)
-        marker.write_text('15\n')
-        out, err = self.wait_command(runner, 10)
-        self.assertEqual(runner.returncode, 143, out + err)
+        marker = self.work / 'parent-cancel'
+        support.publish_cancel(marker, 15, time.monotonic() + 16)
+        with patch.multiple(support, cancel_path=marker, cancel_signal=0, cancel_deadline=None):
+            with self.assertRaises(support.Cancelled):
+                self.wait_command(runner, 10)
+        self.assertEqual(runner.returncode, 143)
+        for name in ('worker-pid', 'ready'):
+            pid = int((self.work / name).read_text())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
         self.assertTrue((self.work / 'cleaned').exists())
         self.assertFalse((self.work / 'unexpected').exists())
         result = json.loads((self.work / 'completion.json').read_text())

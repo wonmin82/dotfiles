@@ -1,6 +1,7 @@
 """Isolated homes and a small, explicit PATH for installer and runtime tests."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import shlex
@@ -23,7 +24,10 @@ TOOLS = (
 
 cancel_signal = 0
 cancel_path = None
+cancel_deadline = None
 cleanup_errors = []
+MODULE_GRACE = 35
+COMPLETION_MARGIN = 4
 
 
 class Cancelled(Exception):
@@ -36,15 +40,44 @@ def request_cancel(signum, _frame):
 
 
 def cancellation():
+    global cancel_deadline
     if not cancel_signal and cancel_path is not None:
         try:
-            value = cancel_path.read_text().strip()
+            fields = cancel_path.read_text(encoding='ascii').split()
         except FileNotFoundError:
             pass
         else:
-            if value in ('2', '15'):
-                request_cancel(int(value), None)
+            if fields and fields[0] in ('2', '15'):
+                request_cancel(int(fields[0]), None)
+                if len(fields) == 2:
+                    cancel_deadline = float(fields[1])
     return cancel_signal
+
+
+def cleanup_deadline():
+    deadline = time.monotonic() + MODULE_GRACE
+    if cancel_deadline is not None:
+        deadline = min(deadline, cancel_deadline - COMPLETION_MARGIN)
+    return deadline
+
+
+def publish_cancel(path, signum, deadline):
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(f'{int(signum)} {deadline}\n', encoding='ascii')
+    temporary.replace(path)
+
+
+def wait_group_exit(pgid, *, timeout=1):
+    """Probe a group after reaping its leader without delivering a signal."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f'Process group {pgid} still exists after its leader exited')
+        time.sleep(0.05)
 
 
 def check_cancel():
@@ -158,31 +191,50 @@ fi
             except ProcessLookupError:
                 pass
 
-    def stop_command(self, proc):
-        if proc.returncode is not None:
+    def confirm_command_exit(self, proc):
+        if proc.group_checked:
             return
         try:
-            self.signal_command(proc, signal.SIGTERM)
-            proc.communicate(timeout=3)
-            end = time.monotonic() + 1
-            while True:
-                try:
-                    os.killpg(proc.pid, 0)
-                except ProcessLookupError:
-                    break
-                if time.monotonic() >= end:
-                    self.cleanup_error(f'Command group {proc.pid} did not exit: {proc.args}')
-                time.sleep(0.05)
-        except subprocess.TimeoutExpired:
+            wait_group_exit(proc.pid)
+        except (OSError, RuntimeError) as error:
+            self.cleanup_error(f'Could not confirm cleanup of group {proc.pid} ({proc.args}): {error}')
+        finally:
+            proc.group_checked = True
+
+    def stop_command(self, proc):
+        if proc.returncode is None:
             try:
-                self.signal_command(proc, signal.SIGKILL)
-                proc.communicate(timeout=2)
+                grace = 3
+                if proc.runner_paths is None:
+                    self.signal_command(proc, signal.SIGTERM)
+                else:
+                    marker, _ = proc.runner_paths
+                    signum = cancellation() or signal.SIGTERM
+                    deadline = cleanup_deadline() - COMPLETION_MARGIN
+                    publish_cancel(marker, signum, deadline)
+                    grace = max(0, deadline - time.monotonic())
+                proc.communicate(timeout=grace)
             except subprocess.TimeoutExpired:
-                pass
-            finally:
-                self.cleanup_error(f'Graceful shutdown unconfirmed for PID {proc.pid}: {proc.args}')
-        except OSError as error:
-            self.cleanup_error(f'Could not stop PID {proc.pid} ({proc.args}): {error}')
+                try:
+                    self.signal_command(proc, signal.SIGKILL)
+                    proc.communicate(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                finally:
+                    self.cleanup_error(f'Graceful shutdown unconfirmed for PID {proc.pid}: {proc.args}')
+            except OSError as error:
+                self.cleanup_error(f'Could not stop PID {proc.pid} ({proc.args}): {error}')
+            if proc.runner_paths is not None:
+                _, result_path = proc.runner_paths
+                try:
+                    record = json.loads(result_path.read_text(encoding='utf-8'))
+                    outcomes = {0: 'PASSED', 1: 'FAILED', 130: 'CANCELLED', 143: 'CANCELLED'}
+                    if (proc.returncode not in outcomes or record['outcome'] != outcomes[proc.returncode]
+                            or record['exit_code'] != proc.returncode or record['cleanup_confirmed'] is not True):
+                        raise ValueError('Runner did not confirm its worker cleanup')
+                except (OSError, ValueError, TypeError, KeyError) as error:
+                    self.cleanup_error(f'Nested Runner PID {proc.pid}, result {result_path}: {error}')
+        self.confirm_command_exit(proc)
 
     def wait_command(self, proc, timeout, *, cleanup=False):
         deadline = time.monotonic() + timeout
@@ -194,9 +246,11 @@ fi
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired(proc.args, timeout)
                 try:
-                    return proc.communicate(timeout=min(0.1, remaining))
+                    output = proc.communicate(timeout=min(0.1, remaining))
                 except subprocess.TimeoutExpired:
                     continue
+                self.confirm_command_exit(proc)
+                return output
         except (Cancelled, subprocess.TimeoutExpired):
             self.stop_command(proc)
             raise
@@ -209,7 +263,7 @@ fi
             self.assertEqual(result.returncode, code, f'{argv}\nstdout:\n{out}\nstderr:\n{err}')
         return result
 
-    def start_command(self, argv, *, stdout=subprocess.PIPE, cleanup=False):
+    def start_command(self, argv, *, stdout=subprocess.PIPE, cleanup=False, runner_paths=None):
         if not cleanup:
             check_cancel()
         proc = subprocess.Popen(
@@ -217,6 +271,8 @@ fi
             stdout=stdout, stderr=subprocess.PIPE, text=True,
             encoding='utf-8', errors='replace', start_new_session=True,
         )
+        proc.group_checked = False
+        proc.runner_paths = runner_paths
         self.addCleanup(self.stop_command, proc)
         return proc
 
