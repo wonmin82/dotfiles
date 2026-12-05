@@ -20,8 +20,6 @@ function __determine_sysenv()
 		_SYSENV_OS=windows
 	elif [[ "${_SYSENV_OS}" == "darwin" ]]; then
 		_SYSENV_OS=macos
-	elif [[ "${_SYSENV_OS}" =~ "^cygwin" ]]; then
-		_SYSENV_OS=cygwin
 	else
 		_SYSENV_OS=$(uname)
 		if [[ "${_SYSENV_OS}" == "SunOS" ]]; then
@@ -127,7 +125,7 @@ antigen bundle git
 antigen bundle gitignore
 if (( $+commands[tmux] )); then
 	antigen bundle tmux
-	if [[ ${_SYSENV_OS} != "cygwin" && ${_SYSENV_DIST} != "synologydsm" && ${_SYSENV_OS} != "macos" ]]; then
+	if [[ ${_SYSENV_DIST} != "synologydsm" && ${_SYSENV_OS} != "macos" ]]; then
 		antigen bundle thewtex/tmux-mem-cpu-load
 	fi
 fi
@@ -136,12 +134,10 @@ antigen bundle screen
 # Syntax highlighting bundle.
 antigen bundle zsh-users/zsh-syntax-highlighting
 
-if [[ ${_SYSENV_OS} != "cygwin" ]]; then
-	ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="fg=8"
-	ZSH_AUTOSUGGEST_STRATEGY=(history completion)
-	ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE=80
-	antigen bundle zsh-users/zsh-autosuggestions
-fi
+ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="fg=8"
+ZSH_AUTOSUGGEST_STRATEGY=(history completion)
+ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE=80
+antigen bundle zsh-users/zsh-autosuggestions
 
 if [[ ${_SYSENV_DIST} == "ubuntu" ]]; then
 	antigen bundle sudo
@@ -179,8 +175,7 @@ if (( $+commands[docker] )); then
 fi
 
 # Load the prompt.
-if [[ ${_SYSENV_OS} == "cygwin" ||
-      ${_SYSENV_DIST} == "synologydsm" ]]; then
+if [[ ${_SYSENV_DIST} == "synologydsm" ]]; then
 	antigen theme risto
 else
 	antigen bundle liquidprompt/liquidprompt
@@ -204,8 +199,7 @@ antigen apply
 ZSH_THEME_TERM_TITLE_IDLE="%n@%m: %~"
 ZSH_THEME_TERM_TAB_TITLE_IDLE="%2~"
 
-if [[ ${_SYSENV_OS} == "cygwin" ||
-      ${_SYSENV_DIST} == "synologydsm" ]]; then
+if [[ ${_SYSENV_DIST} == "synologydsm" ]]; then
 	# Original Refined+ Lite for Risto.
 	setopt PROMPT_SUBST
 	ZSH_THEME_GIT_PROMPT_PREFIX=''
@@ -833,7 +827,7 @@ if [[ ${_SYSENV_OS} == "macos" ]]; then
 	}
 fi
 
-if [[ ${_SYSENV_OS} == "cygwin" || ${_SYSENV_DIST} == "synologydsm" ]]; then
+if [[ ${_SYSENV_DIST} == "synologydsm" ]]; then
 	function system-refresh()
 	{
 		if (( $# )); then
@@ -948,7 +942,7 @@ alias lsa='ls -lah'
 # Default to human readable figures
 alias df='df -h'
 alias du='du -h'
-if [[ ${_SYSENV_OS} == "linux" || ${_SYSENV_OS} == "cygwin" ]]; then
+if [[ ${_SYSENV_OS} == "linux" ]]; then
 	alias ls='ls -hF --color=auto'
 elif [[ ${_SYSENV_OS} == "macos" ]]; then
 	if (( $+commands[gls] )); then

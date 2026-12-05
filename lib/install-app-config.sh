@@ -5,7 +5,7 @@ collect_declared_targets() {
         return 1
     fi
     declared_targets=() declared_target_ids=()
-    for scope in ubuntu cygwin synology macos; do
+    for scope in ubuntu synology macos; do
         collect_targets catalog "$scope" "$scope" || return 1
     done
     for variant in "${zsh_platforms[@]}"; do

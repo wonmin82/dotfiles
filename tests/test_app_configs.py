@@ -85,7 +85,7 @@ exit {code}
         for script, kernel, distro, expected in (
             ('mac', 'Darwin', '', True), ('zsh', 'Darwin', '', True),
             ('zsh', 'Linux', 'ubuntu', True), ('zsh', 'Linux', 'linux', True),
-            ('zsh', 'Linux', 'synology', False), ('zsh', 'CYGWIN_NT', '', False),
+            ('zsh', 'Linux', 'synology', False),
             ('ubuntu', 'Linux', 'ubuntu', False), ('vim', 'Linux', 'linux', False),
         ):
             with self.subTest(script=script, kernel=kernel, distro=distro):
@@ -137,13 +137,13 @@ main "$@"
 
     def test_liquidprompt_conflicts_with_atuin_and_bat_targets(self):
         target = self.home / '.config/liquidpromptrc'
-        for kernel, variable, override in (
-            ('Linux', 'ATUIN_CONFIG_DIR', target), ('Linux', 'BAT_CONFIG_PATH', target),
-            ('CYGWIN_NT', 'BAT_CONFIG_PATH', target),
+        for distro, variable in (
+            ('linux', 'ATUIN_CONFIG_DIR'), ('linux', 'BAT_CONFIG_PATH'),
+            ('synology', 'BAT_CONFIG_PATH'),
         ):
-            with self.subTest(kernel=kernel, variable=variable):
-                self.simulate_platform(kernel)
-                self.env[variable] = str(override)
+            with self.subTest(distro=distro, variable=variable):
+                self.simulate_platform('Linux', distro=distro)
+                self.env[variable] = str(target)
                 before = snapshot_tree(self.root)
                 result = self.run_installer('zsh', '-f', code=1)
                 self.assertIn('overlaps a declared destination', result.stderr)
@@ -447,7 +447,7 @@ atuin_config_layout "$2"
     def test_preflight_and_unrelated_installers_do_not_run_atuin(self):
         self.forbid_app_execution()
         for script, kernel, distro in (('vim', 'Linux', 'linux'), ('ubuntu', 'Linux', 'ubuntu'),
-                                       ('cygwin', 'CYGWIN_NT', 'linux'), ('synology', 'Linux', 'synology')):
+                                       ('synology', 'Linux', 'synology')):
             with self.subTest(script=script):
                 self.simulate_platform(kernel, distro=distro)
                 self.run_installer(script, '-n')

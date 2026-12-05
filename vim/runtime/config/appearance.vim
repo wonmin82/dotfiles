@@ -56,8 +56,6 @@ else
 		set t_Co=88
 	elseif $TERM =~ '^linux'
 		set t_Co=8
-	elseif $TERM =~ '^cygwin'
-		set t_Co=8
 	else
 		set t_Co=16
 	endif

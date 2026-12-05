@@ -37,7 +37,7 @@ root warnings keep their upstream colors. The existing path-shortening method
 uses a 35% terminal-width target. Liquidprompt continues to show its existing
 VCS, command, and system information. [Liquidprompt VCS formatting](https://github.com/liquidprompt/liquidprompt/blob/master/liquidprompt#L2901-L2979)
 
-Synology DSM and Cygwin use Risto Original Refined+ Lite. The single-line
+Synology DSM uses Risto Original Refined+ Lite. The single-line
 `[user@host:path]` prompt uses the default foreground for regular users, local
 hosts, and paths. Privileged user names are bold yellow and SSH hosts are
 blue. The path shortens from the left with `…` at 32 display columns.
@@ -93,9 +93,9 @@ global defaults, and manually named windows keep their names. tmux sets the
 outer terminal title to `session:window-index:window-name`.
 
 Synology targets tmux 3.6b. The pane-border options are available from tmux
-2.3. The common and Cygwin configurations skip those two options on older
-versions and keep the window naming and outer title settings. Cygwin keeps its
-legacy copy-mode key bindings. The top title border uses a row of pane space.
+2.3. The common configuration skips those two options on older versions and
+keeps the window naming and outer title settings. The top title border uses
+a row of pane space.
 On tmux versions with pane borders, put this setting after the existing title
 settings to reclaim that row.
 
@@ -129,7 +129,7 @@ unavailable on `PATH`, `package-refresh` and `package-cleanup` report the skip
 and return success so `system-refresh` can continue.
 
 Ubuntu and Raspbian support `package-refresh` and `system-refresh` with no
-arguments. Cygwin and Synology DSM support `system-refresh` with no arguments.
+arguments. Synology DSM supports `system-refresh` with no arguments.
 Invalid arguments, including `--greedy` on these platforms, print usage to
 stderr and return status 2 before refresh work begins.
 
@@ -151,8 +151,8 @@ The macOS and Ubuntu installers use `common/.tmux.conf`. It sets `TERM` for
 new panes to `tmux-256color` on tmux 3.2 and later when `infocmp` can find its
 terminfo entry. On macOS, `/usr/bin/infocmp` must also find it so that software
 using the system database can read it. Older tmux, a missing lookup command,
-or a failed lookup leaves `screen-256color` in use. Synology and Cygwin use
-their platform configs with `screen-256color`.
+or a failed lookup leaves `screen-256color` in use. Synology uses its own tmux
+configuration with `screen-256color`.
 
 The Oh My Zsh plugin retains `ZSH_TMUX_FIXTERM` for its legacy compatibility
 path, including terminals with fewer than 256 colors when no config supplies a

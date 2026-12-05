@@ -1,7 +1,7 @@
 # Dotfiles
 
 The default branch is `main`. These installers maintain configuration for macOS
-(Apple Silicon and Intel), Ubuntu, Cygwin, Synology DSM, Vim, and Zsh.
+(Apple Silicon and Intel), Ubuntu, Synology DSM, Vim, and Zsh.
 
 Run the appropriate script from this checkout. An absolute script path also works
 from another directory. Installation requires Bash 3.2 or later and the usual
@@ -12,7 +12,6 @@ shell tools and plugins separately. Python is needed only to run tests.
 | --- | --- |
 | `install-mac-config.sh` | Shared macOS configuration, Vim, and Zsh in a single run |
 | `install-ubuntu-config.sh` | Ubuntu user settings by default. `--system` selects only system settings, including the root pip and fontconfig copies |
-| `install-cygwin-config.sh` | Bash, Readline, XWin, mintty, Git, and tmux on Cygwin |
 | `install-synology-config.sh` | Git, wget, curl, and the Synology tmux configuration on Synology DSM |
 | `install-vim-config.sh` | Vim loader, runtime, and initial local templates |
 | `install-zsh-config.sh` | Auto-detected platform settings, keyboard maps, Atuin, and bat |
@@ -36,7 +35,7 @@ shell tools and plugins separately. Python is needed only to run tests.
 sudo ./install-ubuntu-config.sh --system --dry-run
 ```
 
-Zsh auto-detects macOS, Linux, Synology DSM, and Cygwin. Both the standalone Zsh
+Zsh auto-detects macOS, Linux, and Synology DSM. Both the standalone Zsh
 installer and the macOS installer preserve the current login shell by default.
 Synology retains its login profile for accounts that start in a different shell.
 Ubuntu user installation requires a regular user. Ubuntu system installation
@@ -63,8 +62,8 @@ The Bash files under `manifests/` define which files each installer manages.
 The engine loads them to build the selected installation plan and to collect
 declared destinations across installers for application-path conflict checks.
 The plan evaluates the selected platform and checks its installation sources.
-The catalog evaluates standalone Zsh for macOS, Ubuntu, Linux, Synology DSM
-and Cygwin. It evaluates standalone Vim for the same classifications plus
+The catalog evaluates standalone Zsh for macOS, Ubuntu, Linux, and Synology DSM.
+It evaluates standalone Vim for the same classifications plus
 the classifier's fallback value `other`. The integrated
 macOS installer is evaluated separately. The catalog reserves declared paths
 even if their sources are missing and requires every deployment tree to be
@@ -78,7 +77,6 @@ Atuin and bat resolution and login-shell checks run only for the selected plan.
 | `common.sh` | Shared settings for macOS and Ubuntu users, a subset for DSM, and pip configuration for the Ubuntu root user |
 | `ubuntu.sh` | Ubuntu user files and the font configuration shared with the root scope |
 | `ubuntu-system.sh` | Privileged Ubuntu files under `/etc` |
-| `cygwin.sh` | Cygwin settings, including its own Git and tmux files |
 | `synology.sh` | DSM tmux configuration, alongside the DSM subset of `common.sh` |
 | `vim.sh` | Vim templates, deployment tree, and final loader |
 | `zsh.sh` | Standalone Zsh and the Zsh portion of the macOS installer, including platform-specific targets and Liquidprompt settings |
@@ -138,7 +136,7 @@ write access. Ubuntu system files use root ownership, the root group and mode
 
 The Zsh and macOS installers manage the Atuin TOML and bat options. On
 Liquidprompt platforms they also manage `${XDG_CONFIG_HOME:-$HOME/.config}/liquidpromptrc`,
-including when the plugin is absent. Synology DSM and Cygwin use Risto and omit
+including when the plugin is absent. Synology DSM uses Risto and omits
 that file. [Prompt styles and configuration](zsh/README.md#prompt-styles)
 
 Set `ATUIN_CONFIG_DIR` to an absolute directory to select its `config.toml` for any
@@ -274,7 +272,7 @@ macOS 26 ARM64 hosted runner for native installer, system Bash 3.2, runtime,
 and production-lock checks. Each job runs the installer
 suite with up to four workers and has a 15-minute timeout. Intel macOS
 compatibility is best-effort and direct tests are available. CI simulates the
-Cygwin and Synology entry points. [Test guide](tests/README.md)
+Synology entry point. [Test guide](tests/README.md)
 
 Use the verification watcher for longer local tests and to wait for a pinned
 Actions run. Windows Native CI watching and job management are implemented

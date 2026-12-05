@@ -223,7 +223,7 @@ augroup END
 "}}}
 " Function: Generating tags. {{{
 function! MakeTagsAndCscope()
-	if g:dotvim_platform.cygwin || g:dotvim_platform.macos || g:dotvim_platform.linux64 || g:dotvim_platform.linux32 || g:dotvim_platform.unix
+	if g:dotvim_platform.macos || g:dotvim_platform.linux64 || g:dotvim_platform.linux32 || g:dotvim_platform.unix
 		let more_save = &more
 		set nomore
 		let currentdir = getcwd()
@@ -284,7 +284,7 @@ endfunction
 
 " Function: Cleaning tags. {{{
 function! CleaningTagsAndCscope()
-	if g:dotvim_platform.cygwin || g:dotvim_platform.macos || g:dotvim_platform.linux64 || g:dotvim_platform.linux32 || g:dotvim_platform.unix
+	if g:dotvim_platform.macos || g:dotvim_platform.linux64 || g:dotvim_platform.linux32 || g:dotvim_platform.unix
 		let more_save = &more
 		set nomore
 		let currentdir = getcwd()

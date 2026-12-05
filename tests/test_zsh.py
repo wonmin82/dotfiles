@@ -240,7 +240,7 @@ attempt_command() {
         self.isolate_maintenance()
         for platform, has_package_refresh in (
                 (('linux', 'ubuntu'), True), (('linux', 'raspbian'), True),
-                (('cygwin', ''), False), (('linux', 'synologydsm'), False)):
+                (('linux', 'synologydsm'), False)):
             commands = ('system-refresh', 'package-refresh') if has_package_refresh else ('system-refresh',)
             for command in commands:
                 with self.subTest(platform=platform, command=command):
@@ -392,7 +392,7 @@ fi
 '''
         trace = self.home / 'antigen-calls'
         for os_name, distro, theme in (('macos', '', 'liquidprompt'), ('linux', 'ubuntu', 'liquidprompt'),
-                                        ('linux', 'synologydsm', 'risto'), ('cygwin', '', 'risto')):
+                                        ('linux', 'synologydsm', 'risto')):
             with self.subTest(os_name=os_name, distro=distro):
                 trace.unlink(missing_ok=True)
                 self.run_command([self.zsh, '-dfi', '-c', script, 'prompt', os_name, distro, theme])

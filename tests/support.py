@@ -310,7 +310,7 @@ main "$@"
         self.checkout.mkdir()
         for path in ROOT.glob('install-*-config.sh'):
             shutil.copy2(path, self.checkout)
-        for name in ('lib', 'manifests', 'vim', 'zsh', 'common', 'ubuntu', 'cygwin', 'synology'):
+        for name in ('lib', 'manifests', 'vim', 'zsh', 'common', 'ubuntu', 'synology'):
             shutil.copytree(ROOT / name, self.checkout / name)
         return self.checkout
 
