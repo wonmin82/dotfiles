@@ -1,11 +1,28 @@
-buildpkg/build/
-/.atuin/
-/.zsh_data/
-/.zsh_history
-/.local/share/atuin/
-/.local/share/zoxide/
-/common/.config/atuin/*
-!/common/.config/atuin/config.toml
-/.dotfiles-backup/
-__pycache__/
+# Build artifacts
+/buildpkg/build/
+
+# Verification artifacts
 /work/codex-watch/
+
+# Python bytecode
+__pycache__/
+*.pyc
+*.pyo
+
+# Operating system artifacts
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Editor temporary and backup files
+*~
+*~.vim
+*.bak
+*.bak.vim
+*.tmp
+*.tmp.vim
+*.orig
+*.rej
+*.swp
+*.swo
+\#*\#
