@@ -3,6 +3,23 @@ import shlex
 from support import IsolatedTest, ROOT, snapshot_tree
 
 
+APT_UPGRADE_CALLS = (
+    'sudo <aptitude> <update>',
+    'sudo <aptitude> <-d> <-y> <upgrade>',
+    'sudo <DEBIAN_FRONTEND=noninteractive> <aptitude> <-y> <upgrade>',
+)
+APT_CLEANUP_CALLS = (
+    'dpkg <--get-selections>',
+    'sudo <aptitude> <-y> <purge> <fixture-obsolete> <fixture-library:armhf>',
+    'sudo <aptitude> <-y> <autoclean>',
+)
+APT_REFRESH_CALLS = APT_UPGRADE_CALLS + APT_CLEANUP_CALLS
+KEPT_PACKAGE_SELECTIONS = 'fixture-deinstall-helper\tinstall\nfixture-held\thold\n'
+PLUGIN_REFRESH_CALLS = (
+    'antigen selfupdate', 'antigen update', 'lscolors-refresh', 'vim <+call DeinUpdate() +qall>',
+)
+
+
 class ZshRegression(IsolatedTest):
     def setUp(self):
         super().setUp()
@@ -36,6 +53,274 @@ antigen() {
                         .replace('/opt/homebrew', str(self.work / 'arm'))
                         .replace('/usr/local', str(self.work / 'intel'))
                         .replace('/usr/bin/uname -m', 'uname -m'))
+
+    def isolate_maintenance(self):
+        self.isolate_startup()
+        self.mock_command('stty', ':')
+        self.mock_command('ps', ':')
+        self.mock_command('sleep', '''
+printf 'sleep <%s>\\n' "$@"
+exit "$TEST_SLEEP_STATUS"
+''')
+        self.mock_command('vim', '''printf 'vim <%s>\\n' "$*"''')
+        self.add_command('xargs')
+        self.mock_command('python3', '''
+case "$*" in
+    '-m pip list --user --outdated --format=freeze') printf '%s\\n' 'fixture-package==1' ;;
+    '-m pip install --user -U fixture-package') printf '%s\\n' 'pip refresh' ;;
+    *) exit 99 ;;
+esac
+''')
+        self.env['TEST_DPKG_SELECTIONS'] = (
+            KEPT_PACKAGE_SELECTIONS + 'fixture-obsolete\tdeinstall\nfixture-library:armhf  deinstall\n'
+        )
+        self.mock_command('dpkg', '''
+[[ $# == 1 && $1 == --get-selections ]]
+# Report the invocation separately from the captured package selections.
+printf 'dpkg <%s>\\n' "$1" >&3
+printf '%s' "$TEST_DPKG_SELECTIONS"
+if [[ 'dpkg <--get-selections>' == "$TEST_FAIL_STEP" ]]; then exit "$TEST_FAIL_STATUS"; fi
+''')
+        self.mock_command('sudo', '''
+printf -v arguments ' <%s>' "$@"
+call="sudo$arguments"
+printf '%s\\n' "$call"
+if [[ $call == "$TEST_FAIL_STEP" ]]; then exit "$TEST_FAIL_STATUS"; fi
+''')
+        (self.home / '.vim_data/bundle').mkdir(parents=True)
+
+    def run_maintenance(self, command, *args, calls=(), code=0, platform=('macos', ''), setup=''):
+        # Supply platform facts before loading the installed code. Keep startup
+        # command resolution inside the fixture PATH even on other native hosts.
+        script = '''
+fixture_path=$PATH
+source "$HOME/.zshenv"
+path=("$fixture_path")
+readonly _SYSENV_OS=$1 _SYSENV_DIST=$2
+shift 2
+source "$ZDOTDIR/.zshrc"
+function antigen() {
+    print -r -- "antigen $*"
+    if [[ "antigen $*" == "$TEST_FAIL_STEP" ]]; then return "$TEST_FAIL_STATUS"; fi
+}
+function lscolors-refresh() { print -r -- 'lscolors-refresh'; }
+function command_not_found_handler() { print -ru2 -- "Unexpected command: $1"; return 127; }
+print -r -- fixture >| "$HOME/.wget-hsts"
+exec 3>&1
+''' + setup + '''
+"$@"
+call_status=$?
+[[ -e $HOME/.wget-hsts ]] || print -r -- 'system-clean'
+print -r -- "status $call_status"
+'''
+        self.env.setdefault('TEST_FAIL_STEP', '')
+        self.env.setdefault('TEST_FAIL_STATUS', '0')
+        self.env.setdefault('TEST_SLEEP_STATUS', '0')
+        run = self.run_command([self.zsh, '-dfi', '-c', script, 'maintenance',
+                                *platform, command, *args])
+        self.assertNotIn('Unexpected command:', run.stderr)
+        self.assertEqual(run.stdout.splitlines(), [*calls, f'status {code}'], run.stderr)
+        return run.stderr
+
+    def mock_brew(self):
+        return self.mock_command('brew', '''
+printf 'brew'
+printf ' <%s>' "$@"
+printf '\\n'
+if [[ "brew $1" == "$TEST_FAIL_STEP" ]]; then exit "$TEST_FAIL_STATUS"; fi
+# Homebrew returns zero when listing updates without named packages.
+if [[ $1 == outdated ]]; then printf '%s\\n' 'outdated-package'; fi
+''')
+
+    def test_retry_preserves_arguments_and_stops_at_success_or_attempt_limit(self):
+        self.isolate_maintenance()
+        setup = '''
+calls=0
+attempt_command() {
+    (( ++calls ))
+    printf 'command <%s>\\n' "$@"
+    if (( calls >= TEST_SUCCEED_ON )); then return 0; fi
+    if (( calls == 20 )); then return 47; fi
+    return 9
+}
+'''
+        args = ('two words', '', '*?;$[x]"')
+        attempt = [f'command <{arg}>' for arg in args]
+        for succeed_on, calls, code in ((1, 1, 0), (3, 3, 0), (20, 20, 0), (21, 20, 47)):
+            with self.subTest(succeed_on=succeed_on):
+                self.env['TEST_SUCCEED_ON'] = str(succeed_on)
+                trace = (attempt + ['sleep <3>']) * (calls - 1) + attempt
+                stderr = self.run_maintenance('retry', 'attempt_command', *args,
+                                              calls=trace, code=code, setup=setup)
+                self.assertEqual(stderr.count('Retrying in 3 seconds'), calls - 1)
+                if code:
+                    self.assertIn('stopped after 20/20 attempts (exit 47)', stderr)
+                else:
+                    self.assertNotIn('stopped after', stderr)
+
+    def test_retry_usage_and_interrupt_statuses(self):
+        self.isolate_maintenance()
+        stderr = self.run_maintenance('retry', code=2)
+        self.assertIn('Usage: retry command [arguments...]', stderr)
+        setup = '''
+attempt_command() {
+    print -r -- command
+    return "$TEST_COMMAND_STATUS"
+}
+'''
+        for command_status, sleep_status, trace in (
+                (130, 0, ['command']), (143, 0, ['command']),
+                (9, 62, ['command', 'sleep <3>']), (9, 130, ['command', 'sleep <3>'])):
+            with self.subTest(command_status=command_status, sleep_status=sleep_status):
+                self.env['TEST_COMMAND_STATUS'] = str(command_status)
+                self.env['TEST_SLEEP_STATUS'] = str(sleep_status)
+                code = sleep_status or command_status
+                stderr = self.run_maintenance('retry', 'attempt_command', setup=setup,
+                                              calls=trace, code=code)
+                self.assertIn(f'exit {code}', stderr)
+
+    def test_macos_refresh_default_and_greedy_command_order(self):
+        self.isolate_maintenance()
+        self.mock_brew()
+        for command in ('package-refresh', 'system-refresh'):
+            for args in ((), ('--greedy',)):
+                with self.subTest(command=command, args=args):
+                    flag = ' <--greedy>' if args else ''
+                    calls = ['brew <update>', f'brew <outdated>{flag}', 'outdated-package',
+                             f'brew <upgrade>{flag}', 'brew <cleanup>']
+                    if command == 'system-refresh':
+                        calls += (*PLUGIN_REFRESH_CALLS, 'system-clean')
+                    self.run_maintenance(command, *args, calls=calls)
+
+    def test_macos_refresh_returns_brew_failure_and_stops(self):
+        self.isolate_maintenance()
+        self.mock_brew()
+        trace = []
+        for step, code in (('update', 41), ('outdated', 1), ('upgrade', 43), ('cleanup', 44)):
+            self.env.update(TEST_FAIL_STEP=f'brew {step}', TEST_FAIL_STATUS=str(code))
+            flag = ' <--greedy>' if step in ('outdated', 'upgrade') else ''
+            trace.append(f'brew <{step}>{flag}')
+            for command in ('package-refresh', 'system-refresh'):
+                with self.subTest(command=command, step=step):
+                    self.run_maintenance(command, '--greedy', calls=trace, code=code)
+            if step == 'outdated':
+                trace.append('outdated-package')
+        self.run_maintenance('package-cleanup', calls=['brew <cleanup>'], code=44)
+
+    def test_macos_refresh_and_cleanup_skip_unavailable_brew(self):
+        self.isolate_maintenance()
+        for command in ('package-refresh', 'package-cleanup', 'system-refresh'):
+            with self.subTest(command=command):
+                calls = ()
+                if command == 'system-refresh':
+                    calls = (*PLUGIN_REFRESH_CALLS, 'system-clean')
+                stderr = self.run_maintenance(command, calls=calls)
+                self.assertIn('Homebrew is unavailable', stderr)
+        self.mock_brew().chmod(0o644)
+        stderr = self.run_maintenance('package-refresh', '--greedy')
+        self.assertIn('Homebrew is unavailable', stderr)
+
+    def test_macos_refresh_rejects_invalid_arguments_before_side_effects(self):
+        self.isolate_maintenance()
+        for command in ('package-refresh', 'system-refresh'):
+            with self.subTest(command=command, brew=False):
+                stderr = self.run_maintenance(command, '--unknown', code=2)
+                self.assertIn('Usage:', stderr)
+                self.assertNotIn('Skipping', stderr)
+        self.mock_brew()
+        for command in ('package-refresh', 'system-refresh'):
+            for args in (('--unknown',), ('--greedy', '--greedy'), ('unexpected',),
+                         ('--greedy', 'unexpected'), ('--greedy=true',), ('',)):
+                with self.subTest(command=command, args=args):
+                    stderr = self.run_maintenance(command, *args, code=2)
+                    self.assertIn(f'{command} [--greedy]', stderr)
+
+    def test_other_platform_refresh_arguments_and_default_behavior(self):
+        self.isolate_maintenance()
+        for platform, has_package_refresh in (
+                (('linux', 'ubuntu'), True), (('linux', 'raspbian'), True),
+                (('cygwin', ''), False), (('linux', 'synologydsm'), False)):
+            commands = ('system-refresh', 'package-refresh') if has_package_refresh else ('system-refresh',)
+            for command in commands:
+                with self.subTest(platform=platform, command=command):
+                    stderr = self.run_maintenance(command, '--greedy', platform=platform, code=2)
+                    self.assertIn('--greedy is macOS-only', stderr)
+                    calls = APT_REFRESH_CALLS if has_package_refresh else ()
+                    if command == 'system-refresh':
+                        if platform[1] == 'ubuntu':
+                            calls += ('pip refresh',)
+                        calls += PLUGIN_REFRESH_CALLS
+                        if has_package_refresh:
+                            calls += ('system-clean',)
+                    self.run_maintenance(command, platform=platform, calls=calls)
+
+    def test_aptitude_and_antigen_retry_failures_stop_dependent_refresh_steps(self):
+        self.isolate_maintenance()
+        update = APT_UPGRADE_CALLS[0]
+        for distro in ('ubuntu', 'raspbian'):
+            self.env.update(TEST_FAIL_STEP=update, TEST_FAIL_STATUS='37')
+            for command in ('package-refresh', 'system-refresh'):
+                with self.subTest(distro=distro, command=command):
+                    self.run_maintenance(
+                        command, platform=('linux', distro), code=37,
+                        calls=(update, 'sleep <3>') * 19 + (update,))
+            self.env.update(TEST_FAIL_STEP='antigen selfupdate', TEST_FAIL_STATUS='31')
+            with self.subTest(distro=distro, step='selfupdate'):
+                preceding_calls = APT_REFRESH_CALLS + (('pip refresh',) if distro == 'ubuntu' else ())
+                self.run_maintenance(
+                    'system-refresh', platform=('linux', distro), code=31,
+                    calls=preceding_calls + ('antigen selfupdate', 'sleep <3>') * 19 + ('antigen selfupdate',))
+        self.env.update(TEST_FAIL_STEP='antigen update', TEST_FAIL_STATUS='32')
+        self.run_maintenance(
+            'local-refresh', platform=('linux', 'ubuntu'), code=32,
+            calls=('pip refresh', 'antigen selfupdate') + ('antigen update', 'sleep <3>') * 19 + ('antigen update',))
+
+    def test_aptitude_upgrade_failures_propagate(self):
+        self.isolate_maintenance()
+        platform = ('linux', 'ubuntu')
+        for index in (1, 2):
+            step = APT_UPGRADE_CALLS[index]
+            self.env.update(TEST_FAIL_STEP=step, TEST_FAIL_STATUS='39')
+            calls = APT_UPGRADE_CALLS[:index]
+            if index == 1:
+                calls += (step, 'sleep <3>') * 19
+            with self.subTest(step=step):
+                self.run_maintenance('system-refresh', platform=platform, calls=(*calls, step), code=39)
+
+    def test_package_cleanup_purges_only_deinstall_selections(self):
+        self.isolate_maintenance()
+        for distro in ('ubuntu', 'raspbian'):
+            with self.subTest(distro=distro):
+                self.run_maintenance('package-cleanup', platform=('linux', distro), calls=APT_CLEANUP_CALLS)
+
+        self.env['TEST_DPKG_SELECTIONS'] = KEPT_PACKAGE_SELECTIONS
+        query, _, autoclean = APT_CLEANUP_CALLS
+        for distro in ('ubuntu', 'raspbian'):
+            with self.subTest(distro=distro, removable=False):
+                self.run_maintenance('package-cleanup', platform=('linux', distro), calls=(query, autoclean))
+
+    def test_package_cleanup_failures_stop_dependent_refresh_steps(self):
+        self.isolate_maintenance()
+        self.mock_command('snap', 'exit 99')
+        self.mock_command('rustup', '''printf 'rustup <%s>\\n' "$@"''')
+        for index, code in enumerate((45, 46, 47)):
+            step = APT_CLEANUP_CALLS[index]
+            self.env.update(TEST_FAIL_STEP=step, TEST_FAIL_STATUS=str(code))
+            cleanup_calls = APT_CLEANUP_CALLS[:index + 1]
+            for distro in ('ubuntu', 'raspbian'):
+                for command in ('package-cleanup', 'package-refresh', 'system-refresh'):
+                    with self.subTest(distro=distro, command=command, step=step):
+                        calls = cleanup_calls if command == 'package-cleanup' else APT_UPGRADE_CALLS + cleanup_calls
+                        self.run_maintenance(command, platform=('linux', distro), calls=calls, code=code)
+
+    def test_ubuntu_snap_failure_propagates_to_system_refresh(self):
+        self.isolate_maintenance()
+        self.mock_command('snap', 'exit 99')
+        snap_refresh = 'sudo <snap> <refresh>'
+        self.env.update(TEST_FAIL_STEP=snap_refresh, TEST_FAIL_STATUS='38')
+        self.run_maintenance(
+            'system-refresh', platform=('linux', 'ubuntu'), code=38,
+            calls=(*APT_REFRESH_CALLS, snap_refresh))
 
     def test_zdotdir_guidance_never_runs_startup_hooks(self):
         for startup in (self.home / '.zshenv.path', self.work / '.zshenv'):
