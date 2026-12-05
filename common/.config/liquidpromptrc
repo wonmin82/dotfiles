@@ -1,0 +1,18 @@
+# Liquidprompt configuration: Original Refined+
+
+# Preserve existing system monitoring and path settings.
+LP_ENABLE_TEMP=0
+LP_ENABLE_SHORTEN_PATH=1
+LP_PATH_LENGTH=35
+
+# Distinguish repository changes from command failures.
+LP_COLOR_CHANGES="$YELLOW"
+LP_COLOR_ERR="$BOLD_RED"
+
+# Distinguish regular directories from Git repositories.
+LP_MARK_DEFAULT="❯"
+LP_MARK_GIT="±"
+
+# Delegate terminal titles to Oh My Zsh and tmux.
+LP_ENABLE_TITLE=0
+LP_ENABLE_SCREEN_TITLE=0

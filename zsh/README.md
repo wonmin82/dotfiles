@@ -2,15 +2,16 @@
 
 Run `./install-zsh-config.sh` to install the settings for the detected platform.
 The default preserves existing files. `--force` backs up and replaces differing
-managed files, including Atuin and bat. Preview sources and resolved paths with
-`--dry-run --verbose`.
+managed files, including application settings. Preview sources and resolved
+paths with `--dry-run --verbose`.
 
 The [Zsh manifest](../manifests/zsh.sh) serves both the standalone and macOS
 installers. Add managed files and keyboard aliases explicitly to keep each
 platform's scope visible. The manifest selects the macOS startup-loader policy,
 keeps the Synology login profile conditional, and installs `~/.zshenv` last.
-The installer checks Atuin and bat against the catalog of all supported Zsh
-variants and other installers, including Vim. Zsh can proceed when a required
+The installer checks Liquidprompt, Atuin and bat destinations against the
+catalog of all supported Zsh variants and other installers, including Vim.
+Zsh can proceed when a required
 Vim file is missing and its destination is still reserved. An unreadable or
 unsafe Vim tree stops Zsh preflight because the other destinations cannot be
 enumerated safely.
@@ -24,6 +25,83 @@ architecture. The standard prefix for that architecture takes priority, followed
 by the other prefix if its executable can provide the shell environment. The
 initializer runs once per shell. Non-interactive startup keeps the inherited
 Homebrew environment.
+
+## Prompt styles
+
+macOS and Linux use Liquidprompt Original Refined+ with the default theme.
+The managed palette uses yellow for repository changes and bold red for failed
+commands. `LP_COLOR_CHANGES` applies to the dirty branch, untracked indicator,
+and special repository state across the default theme's VCS providers. Clean
+branches, added and deleted line counts, path emphasis, blue SSH hosts, and
+root warnings keep their upstream colors. The existing path-shortening method
+uses a 35% terminal-width target. Liquidprompt continues to show its existing
+VCS, command, and system information. [Liquidprompt VCS formatting](https://github.com/liquidprompt/liquidprompt/blob/master/liquidprompt#L2901-L2979)
+
+Synology DSM and Cygwin use Risto Original Refined+ Lite. The single-line
+`[user@host:path]` prompt uses the default foreground for regular users, local
+hosts, and paths. Privileged user names are bold yellow and SSH hosts are
+blue. The path shortens from the left with `…` at 32 display columns.
+
+After the path, Risto shows a bold yellow job count when jobs exist, then the
+Git branch, then a bold red exit code on failure. Clean branches are green.
+Dirty branches and their `*` are yellow. The prompt ends with a bold `❯` or
+`±` in the default foreground, or a bold red `#` for privileged shells. When
+Oh My Zsh has no Git information, including while an asynchronous result is
+pending, Risto uses the regular or privileged marker. Git line counts,
+ahead/behind and stash counts, other VCS, timing, virtualenv, VCS-root
+highlighting, and system monitoring are outside the Lite display.
+
+```text
+[user@nas:~/work] ❯
+[user@nas:~/work/dotfiles] main ±
+[user@nas:~/work/dotfiles] main* ±
+[user@nas:~/work/dotfiles] J:2 main* 127 ±
+[user@nas:~/work] 127 ❯
+[root@nas:/repo] main* 127 #
+```
+
+The only managed Liquidprompt settings file is installed at
+`${XDG_CONFIG_HOME:-$HOME/.config}/liquidpromptrc`. Liquidprompt sources the
+first existing file in this order.
+
+1. `~/.liquidpromptrc`
+2. `${XDG_CONFIG_HOME:-$HOME/.config}/liquidpromptrc`
+3. `liquidpromptrc` in each `XDG_CONFIG_DIRS` directory in order, defaulting to `/etc/xdg`
+4. `/etc/liquidpromptrc`
+
+An existing legacy user file takes precedence over the managed file. When the
+managed file is absent, Liquidprompt uses the first available configuration
+in its search order or its defaults. For rollback, restore the affected files
+from the installer's verified backup. [Liquidprompt configuration search order](https://liquidprompt.readthedocs.io/en/stable/config.html#config-options) · [Recovering files and locks](../README.md#recovering-files-and-locks)
+
+## Terminal and tmux titles
+
+Oh My Zsh sets idle window and pane titles to `user@host: path` and idle tab
+titles to the last two path components. During commands it uses its built-in
+running-command titles, which can expose command arguments in the title.
+`DISABLE_AUTO_TITLE=true` disables these Oh My Zsh updates. The managed
+Liquidprompt file disables its own title updates. A separate active Liquidprompt
+configuration that enables titles can also update them. Set `LP_ENABLE_TITLE=0`
+in that file to delegate to Oh My Zsh, or use `DISABLE_AUTO_TITLE=true` to
+delegate shell titles to Liquidprompt.
+
+tmux names windows from their active processes and blocks application sequences
+that rename windows by default. Applications can set individual pane titles,
+which appear on the top border. `tmux rename-window` and `tmux select-pane -T`
+still set names and titles explicitly. Existing per-window options override
+global defaults, and manually named windows keep their names. tmux sets the
+outer terminal title to `session:window-index:window-name`.
+
+Synology targets tmux 3.6b. The pane-border options are available from tmux
+2.3. The common and Cygwin configurations skip those two options on older
+versions and keep the window naming and outer title settings. Cygwin keeps its
+legacy copy-mode key bindings. The top title border uses a row of pane space.
+On tmux versions with pane borders, put this setting after the existing title
+settings to reclaim that row.
+
+```tmux
+set -wg pane-border-status off
+```
 
 ## Package and system refresh
 

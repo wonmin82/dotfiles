@@ -17,5 +17,8 @@ fi
 file zsh/cli-tools.zsh .zsh/cli-tools.zsh
 file zsh/.zshrc .zsh/.zshrc
 app_files common/.config/atuin/config.toml common/.config/bat/config
+if [[ $manifest_platform != synology && $manifest_platform != cygwin ]]; then
+    xdg_file common/.config/liquidpromptrc liquidpromptrc
+fi
 file zsh/.profile.synology .profile synology-login
 file zsh/.zshenv .zshenv macos-loader

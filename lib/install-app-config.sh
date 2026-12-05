@@ -4,7 +4,7 @@ collect_declared_targets() {
         install_log ERROR 'Cannot resolve the root account home for the Ubuntu system destinations.'
         return 1
     fi
-    declared_targets=()
+    declared_targets=() declared_target_ids=()
     for scope in ubuntu cygwin synology macos; do
         collect_targets catalog "$scope" "$scope" || return 1
     done
@@ -17,14 +17,28 @@ collect_declared_targets() {
     collect_targets catalog ubuntu-system ubuntu "$root_home"
 }
 
+ensure_declared_targets() {
+    if (( catalog_built )); then return 0; fi
+    if ! collect_declared_targets; then
+        install_log ERROR "Cannot complete destination conflict checks for the $manifest_scope installation because its catalog could not be built."
+        return 1
+    fi
+    catalog_built=1
+}
+
 validate_app_file() {
-    local target=$1 declared
+    local target=$1 declaration=${2-} index declared
     validate_destination_path "$target" || return 1
     if (( EUID == 0 )) && [[ $target != "$HOME/"* ]]; then
         install_log ERROR "Application paths outside HOME require a regular user: $target"
         return 1
     fi
-    for declared in "${declared_targets[@]}"; do
+    for index in "${!declared_targets[@]}"; do
+        declared=${declared_targets[index]}
+        if [[ -n $declaration ]] && [ "$declaration" = "${declared_target_ids[index]}" ] &&
+            [ "$target" = "$declared" ]; then
+            continue
+        fi
         if paths_overlap "$target" "$declared"; then
             install_log ERROR "Application configuration overlaps a declared destination: $target ($declared)"
             return 1
@@ -33,7 +47,7 @@ validate_app_file() {
 }
 
 plan_app_file() {
-    validate_app_file "$2" && plan_entry 'Application configuration' app "$repo_dir/$1" "$2"
+    validate_app_file "$2" "${3-}" && plan_entry 'Application configuration' app "$repo_dir/$1" "$2"
 }
 
 atuin_config_layout() {
@@ -152,11 +166,7 @@ plan_app_configs() {
         bat="$xdg/bat/config"
     fi
 
-    if ! collect_declared_targets; then
-        declared_targets=()
-        install_log ERROR "Cannot complete destination conflict checks for the $manifest_scope installation because its catalog could not be built."
-        return 1
-    fi
+    ensure_declared_targets || return 1
     validate_app_file "$bat" || return 1
     for candidate in "$modern" "$default_legacy" "$legacy"; do
         if paths_overlap "$bat" "$candidate"; then

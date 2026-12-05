@@ -178,16 +178,12 @@ if (( $+commands[docker] )); then
 	antigen bundle akarzim/zsh-docker-aliases
 fi
 
-# Load the theme.
-if [[ ${_SYSENV_OS} == "cygwin" ]]; then
-	antigen theme risto
-elif [[ ${_SYSENV_DIST} == "synologydsm" ]]; then
+# Load the prompt.
+if [[ ${_SYSENV_OS} == "cygwin" ||
+      ${_SYSENV_DIST} == "synologydsm" ]]; then
 	antigen theme risto
 else
-	export LP_ENABLE_TEMP="0"
-	export LP_ENABLE_SHORTEN_PATH="1"
-	export LP_PATH_LENGTH="35"
-	antigen bundle nojhan/liquidprompt
+	antigen bundle liquidprompt/liquidprompt
 fi
 
 # Distinguish compinit's default Ctrl-X d from a key that was already in use.
@@ -203,6 +199,44 @@ fi
 
 # Tell antigen that you're done.
 antigen apply
+
+# Configure Oh My Zsh terminal titles.
+ZSH_THEME_TERM_TITLE_IDLE="%n@%m: %~"
+ZSH_THEME_TERM_TAB_TITLE_IDLE="%2~"
+
+if [[ ${_SYSENV_OS} == "cygwin" ||
+      ${_SYSENV_DIST} == "synologydsm" ]]; then
+	# Original Refined+ Lite for Risto.
+	setopt PROMPT_SUBST
+	ZSH_THEME_GIT_PROMPT_PREFIX=''
+	ZSH_THEME_GIT_PROMPT_CLEAN=''
+	# Oh My Zsh doubles percent signs in branch names, so only its dirty suffix ends in *%f.
+	ZSH_THEME_GIT_PROMPT_DIRTY='*%f'
+	ZSH_THEME_GIT_PROMPT_SUFFIX=''
+
+	PROMPT='%b%f[%(!.%F{yellow}%B%n%b%f.%n)@'
+	if [[ -n "${SSH_CONNECTION-}${SSH_CLIENT-}${SSH2_CLIENT-}${SSH_TTY-}" ]]; then
+		PROMPT+='%F{blue}%m%f'
+	else
+		PROMPT+='%m'
+	fi
+	PROMPT+=':%32<…<%~%<<] %(1j.%F{yellow}%BJ:%j%b%f .)'
+
+	# Keep the literal Git substitution for Oh My Zsh's async prompt detection.
+	PROMPT+='$(git_info=${functions[git_prompt_info]:+$(git_prompt_info)} || :
+		prompt_mark=❯
+		if [[ -n $git_info ]]; then
+			prompt_mark=±
+			if [[ $git_info == *"$ZSH_THEME_GIT_PROMPT_DIRTY" ]]; then
+				print -rn -- "%F{yellow}$git_info "
+			else
+				print -rn -- "%F{green}$git_info%f "
+			fi
+		fi
+		print -rn -- "%(?..%F{red}%B%?%b%f )%B%(!.%F{red}#%f.$prompt_mark)%b "
+	)'
+	RPROMPT=''
+fi
 #}}}
 
 # LS_COLORS configuration {{{
@@ -963,102 +997,6 @@ if type -p -a mc > /dev/null; then
 				;;
 		esac
 	fi
-fi
-#}}}
-
-# Window title setting {{{
-# Disable if liquid prompt is enabled
-if [[ -z $LP_ENABLE_TITLE ]]; then
-	# try to give the window a meaningful title, at least some of the time
-
-	# use terminfo data to set title. this works with urxvt and probably others
-	title-set-terminfo()
-	{
-		print -nR "$terminfo[tsl]$1 ${*[2,$]}$terminfo[fsl]"
-	}
-
-	# xterm doesn't work with terminfo -> special treatment
-	title-set-xterm()
-	{
-		print -nR $'\033]0;'$1 ${*[2,$]}$'\007'
-	}
-
-	# set tab title in screen
-	title-set-screen()
-	{
-		# tab title only uses $1
-		print -nR $'\033k'$1$'\033\\'
-	}
-
-	# run some application, maybe? set title to "command (pwd)"
-	title-preexec()
-	{
-		# don't bother if nopony's listening anyways
-		(( $#title_functions > 0 )) || return
-
-		local -a buf
-		buf=( ${(z)1} )
-
-		# straight from zsh-syntax-highlighting :)
-		precommands=( 'builtin' 'command' 'exec' 'nocorrect' 'noglob' 'sudo' 'time' )
-
-		# first is a precommand? shift dis shit.
-		local prefix
-		while (( $+precommands[(r)$buf[1]] )); do
-			if [[ $buf[1] == sudo ]]; then
-				# show sudo as a prefix
-				prefix="sudo "
-
-				# shift away all sudo-args, so the next one should be the command
-				shift buf
-				while [[ $buf[1] == -* ]]; do
-					shift buf
-				done
-			else
-				shift buf
-			fi
-		done
-
-		# only care for a couple of command-type types. "for" is hardly a useful title
-		local typ=${"$(LC_ALL=C builtin whence -w $buf[1] 2>/dev/null)"#*: }
-		[[ $typ == "function" || $typ == "command" || $typ == "alias" ]] || return
-
-		local f
-		for f in $title_functions; do
-			$f "$prefix${buf[1]:t}" "(${(D)PWD})"
-		done
-	}
-
-	# back to the prompt, title is "zsh (pwd)"
-	title-precmd()
-	{
-		local f
-		for f in $title_functions; do
-			$f zsh "(${(D)PWD})"
-		done
-	}
-
-	# array of functions to call for title setting
-	typeset -aH title_functions
-
-	# if we can get tsl from terminfo, that'd be perfect. works with urxvt.
-	zmodload zsh/terminfo
-	if (( $+terminfo[tsl] && $+terminfo[fsl] )); then
-		title_functions+=( title-set-terminfo )
-		# otherwise, fallback for specific terminals (maybe expand this list?)
-	elif [[ $TERM == xterm* ]]; then
-		title_functions+=( title-set-xterm )
-	fi
-
-	# Send the multiplexer window name independently of the pane title.
-	if [[ -n $TMUX || $TERM == screen* ]]; then
-		title_functions+=( title-set-screen )
-	fi
-
-	# we do this regardless, to always provide title_functions functionality
-	autoload -U add-zsh-hook
-	add-zsh-hook preexec title-preexec
-	add-zsh-hook precmd title-precmd
 fi
 #}}}
 

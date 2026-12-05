@@ -99,4 +99,7 @@ preview=$(ATUIN_CONFIG_DIR="$app_test/home/explicit" ATUIN_HOME=relative run_roo
 grep -Fq -- "-> $app_test/home/explicit/config.toml (" <<< "$preview"
 if ATUIN_CONFIG_DIR="$app_test/outside" run_root_zsh --dry-run 2> "$app_test/err"; then exit 1; fi
 grep -Fq 'Application paths outside HOME require a regular user' "$app_test/err"
+if XDG_CONFIG_HOME="$app_test/outside" ATUIN_CONFIG_DIR="$app_test/home/explicit" \
+    BAT_CONFIG_PATH="$app_test/home/bat" run_root_zsh --dry-run 2> "$app_test/err"; then exit 1; fi
+grep -Fq "Application paths outside HOME require a regular user: $app_test/outside/liquidpromptrc" "$app_test/err"
 [[ ! -e $APP_TEST_TRACE && ! -e $app_test/home/.zshenv && ! -e $app_test/home/.config/bat/config ]]
