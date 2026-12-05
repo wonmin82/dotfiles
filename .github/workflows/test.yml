@@ -11,13 +11,17 @@ permissions:
 
 jobs:
   test:
-    name: Tests (${{ matrix.os }})
+    name: Tests (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        include:
+          - platform: Ubuntu
+            os: ubuntu-26.04
+          - platform: macOS ARM64
+            os: macos-26
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,6 +34,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends shellcheck tmux zsh vim
           docker pull ubuntu:24.04
           docker image inspect ubuntu:24.04 >/dev/null
+          docker version
 
       - name: Prepare macOS validation tools
         if: runner.os == 'macOS'
@@ -40,6 +45,7 @@ jobs:
             command -v "$tool" >/dev/null || brew install "$tool"
           done
           /bin/bash --version
+          brew --version
 
       - name: Check Bash syntax and lint installers and their libraries
         run: |
@@ -53,6 +59,13 @@ jobs:
           for tool in bash python3 shellcheck vim zsh tmux; do
             command -v "$tool"
           done
+          uname -m
+          bash --version | sed -n '1p'
+          python3 --version
+          shellcheck --version
+          vim --version | sed -n '1p'
+          zsh --version
+          tmux -V
 
       - name: Run tests and enforce required coverage groups
         run: ./tests/run.sh --ci --parallel 4 --verbose

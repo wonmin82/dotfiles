@@ -1,8 +1,11 @@
 # Asynchronous verification
 
 Use Python 3.9+ from a checkout of this repository. Linux and macOS can run
-local and CI jobs. CI covers Ubuntu and Apple Silicon macOS. Intel macOS
-compatibility is best-effort and its direct runner defaults to one worker.
+local and CI watcher jobs. The watched `Installer tests` workflow uses stable
+check names `Tests (Ubuntu)` on Ubuntu 26.04 x64 and `Tests (macOS ARM64)` on
+macOS 26 ARM64. Intel macOS compatibility is best-effort and its direct runner
+defaults to one worker. The test guide describes CI coverage, including the
+Ubuntu 24.04 disposable Docker tests. [Test guide](../tests/README.md)
 Windows Native CI watching and job management are implemented and await
 native validation. Local watcher jobs require Linux or macOS. CI watching
 also requires a signed-in GitHub CLI with access to the repository.
