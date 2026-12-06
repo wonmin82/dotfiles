@@ -114,8 +114,14 @@ export ZSH_TMUX_CONFIG="$HOME/.tmux.conf"
 #}}}
 
 # Plugin configuration and completion search paths {{{
+typeset -g _dotfiles_failed_plugin_config=''
+
 function __dotfiles_require_plugin_config()
 {
+	if [[ -n $_dotfiles_failed_plugin_config ]]; then
+		print -ru2 -- "dotfiles: could not load $_dotfiles_failed_plugin_config. Restore it with the dotfiles installer and start a new Zsh session."
+		return 1
+	fi
 	local config=${ZDOTDIR:-$HOME}
 	if [[ -f $config/plugins.zsh && -r $config/plugins.zsh &&
 		  -f $config/plugin-bundles.zsh && -r $config/plugin-bundles.zsh ]] &&
@@ -131,17 +137,15 @@ function __dotfiles_require_plugin_config()
 
 for _dotfiles_config_file in plugins.zsh plugin-bundles.zsh; do
 	_dotfiles_config_file="${ZDOTDIR:-$HOME}/$_dotfiles_config_file"
-	if [[ -f $_dotfiles_config_file && -r $_dotfiles_config_file ]]; then
-		if ! builtin source "$_dotfiles_config_file"; then
-			print -ru2 -- "dotfiles: could not load $_dotfiles_config_file. Restore it with the dotfiles installer and start a new Zsh session."
-			_dotfiles_startup_error=1
-		fi
+	if [[ -f $_dotfiles_config_file && -r $_dotfiles_config_file ]] &&
+			! builtin source "$_dotfiles_config_file"; then
+		_dotfiles_failed_plugin_config=$_dotfiles_config_file
 	fi
 done
 unset _dotfiles_config_file
 if ! __dotfiles_require_plugin_config; then
 	_dotfiles_startup_error=1
-elif (( ! _dotfiles_startup_error )); then
+else
 	__dotfiles_read_loader || :
 fi
 if ! __ensure_dir_exists "$ZSHDATADIR"; then

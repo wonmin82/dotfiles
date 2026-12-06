@@ -112,6 +112,7 @@ function __dotfiles_compinit()
 
 function __dotfiles_plugin_command()
 (
+	__dotfiles_require_plugin_config || return $?
 	# Do not propagate interactive autoload paths, aliases, functions or options.
 	builtin typeset +x FPATH
 	\command \zsh -df "${ZDOTDIR:-$HOME}/plugins.zsh" "$1" "$ZSHDATADIR" "$_SYSENV_OS" "$_SYSENV_DIST"

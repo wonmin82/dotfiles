@@ -385,8 +385,47 @@ attempt_command() {
         self.assertIn('Restore it with the dotfiles installer', self.run_maintenance(
             'update-system', code=1, setup='unfunction __dotfiles_plugin_command\n'))
 
+    def test_failed_plugin_config_load_stops_before_maintenance(self):
+        self.isolate_maintenance()
+        self.mock_brew()
+        self.mock_command('snap', 'exit 99')
+        self.mock_command('zsh', "printf '%s\\n' 'unexpected maintenance process'; exit 99")
+        for manager_installed in (True, False):
+            if not manager_installed:
+                (self.plugin_root / 'manager').rmdir()
+            for filename in ('plugins.zsh', 'plugin-bundles.zsh'):
+                config = self.shell_dir / filename
+                original = config.read_text()
+                # plugins.zsh returns early when sourced, after defining its functions.
+                if filename == 'plugins.zsh':
+                    guard = '[[ $ZSH_EVAL_CONTEXT == toplevel ]] || return 0'
+                    self.assertIn(guard, original)
+                    config.write_text(original.replace(guard, guard.removesuffix('0') + '27', 1))
+                else:
+                    config.write_text(original + '\nreturn 27\n')
+                try:
+                    for command, platform in (
+                        ('update-system', ('macos', '')),
+                        ('update-system', ('linux', 'ubuntu')),
+                        ('update-user', ('macos', '')),
+                        ('install-plugins', ('macos', '')),
+                    ):
+                        with self.subTest(manager=manager_installed, file=filename,
+                                          command=command, platform=platform):
+                            diagnostic = self.run_maintenance(
+                                command, platform=platform, code=1,
+                                setup='source "$ZDOTDIR/.zshrc"\n[[ $? == 1 ]] || exit 90\n')
+                            self.assertIn(f'could not load {config}', diagnostic)
+                            self.assertIn('Restore it with the dotfiles installer', diagnostic)
+                            self.assertNotIn('Skipping plugins', diagnostic)
+                finally:
+                    config.write_text(original)
+        diagnostic = self.run_maintenance('update-user', calls=(*USER_UPDATE_CALLS[1:], 'clean-system'))
+        self.assertIn('Skipping plugins. Run install-plugins', diagnostic)
+
     def test_partial_startup_is_reported_and_is_not_repeated(self):
         self.isolate_startup()
+        self.add_command('zsh')
         run = self.run_command([self.zsh, '-dfi', '-c', '''
 source "$HOME/.zshenv"
 readonly _SYSENV_OS=macos _SYSENV_DIST=''
@@ -395,14 +434,18 @@ source "$ZDOTDIR/.zshrc"
 [[ $? == 1 && -n $HISTFILE ]] || exit 10
 (( $+functions[update-user] && $+functions[install-plugins] )) || exit 11
 source "$ZDOTDIR/.zshrc"
+[[ $? == 1 ]] || exit 12
+update-plugins
 [[ $? == 1 ]]
 '''])
         self.assertEqual(run.stdout.splitlines(), ['attempted'])
         self.assertIn('completion initialization failed', run.stderr)
+        self.assertIn('Antidote is missing. Run install-plugins first.', run.stderr)
         self.assertNotIn('plugins', (self.home / 'startup-trace').read_text().splitlines())
 
     def test_dotfiles_startup_failures_preserve_other_initialization(self):
         self.isolate_startup()
+        self.add_command('zsh')
         config = self.shell_dir / 'plugin-bundles.zsh'
         original = config.read_text()
         trace = self.home / 'startup-trace'
@@ -460,7 +503,11 @@ if [[ $failure == save || $failure == restore ]]; then
     (( ! $+widgets[_dotfiles_saved_zle-line-finish] )) || exit 14
 fi
 source "$ZDOTDIR/.zshrc"
-[[ $? == 1 ]]
+[[ $? == 1 ]] || exit 15
+if [[ $failure == keypad ]]; then
+    update-plugins
+    [[ $? == 1 ]] || exit 16
+fi
 ''', 'startup', failure])
                 self.assertIn(diagnostic, result.stderr)
                 self.assertEqual(result.stderr.count(diagnostic), 1)
@@ -469,6 +516,7 @@ source "$ZDOTDIR/.zshrc"
                 self.assertEqual(stages.count('highlighting'), int(failure not in ('config', 'data')))
                 if failure == 'keypad':
                     self.assertEqual((self.home / 'keypad-trace').read_text().splitlines(), ['line-finish'])
+                    self.assertIn('Antidote is missing. Run install-plugins first.', result.stderr)
 
     def test_omz_widgets_and_completion_audit_preserve_user_state(self):
         self.isolate_startup()
@@ -1067,6 +1115,12 @@ source "$ZDOTDIR/.zshrc"
 
         self.assertIn('Run install-plugins first', shell('update-plugins', 1).stderr)
         shell('update-plugins --invalid', 2)
+        declarations = self.shell_dir / 'plugin-bundles.zsh'
+        healthy_declarations = declarations.read_text()
+        declarations.write_text(healthy_declarations + '\nreturn 27\n')
+        self.assertIn('could not load', shell('update-plugins', 1).stderr)
+        self.assertFalse(trace.exists())
+        declarations.write_text(healthy_declarations)
         shell('install-plugins')
         self.assertTrue(self.plugin_loader.exists())
         self.assertNotIn('ollama', bundles.read_text())
@@ -1181,7 +1235,6 @@ install-plugins && [[ $aliases[git] == false && $aliases[zsh] == false ]] &&
                 shell('install-plugins', platform='linux')
                 self.assertTrue((repos / target).is_file())
 
-        declarations = self.shell_dir / 'plugin-bundles.zsh'
         declarations.write_text(declarations.read_text() + '\n# Declaration compatibility fixture\n')
         result = shell('[[ -z ${ZSH_CACHE_DIR-} ]] && (( $+functions[compdef] ))')
         self.assertIn('loader missing or incompatible', result.stderr)
