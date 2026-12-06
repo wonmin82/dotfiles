@@ -15,6 +15,8 @@ else
 fi
 
 file zsh/cli-tools.zsh .zsh/cli-tools.zsh
+file zsh/plugin-bundles.zsh .zsh/plugin-bundles.zsh
+file zsh/plugins.zsh .zsh/plugins.zsh
 file zsh/.zshrc .zsh/.zshrc
 app_files common/.config/atuin/config.toml common/.config/bat/config
 if [[ $manifest_platform != synology ]]; then

@@ -120,40 +120,131 @@ settings to reclaim that row.
 set -wg pane-border-status off
 ```
 
-## Package and system refresh
+## Install and update Zsh plugins
 
-On macOS, use either command with no arguments or with one `--greedy` flag.
+The dotfiles installer deploys the Zsh configuration and plugin declarations.
+After running it, open a new Zsh session and run the following for first-time
+setup or to migrate from Antigen.
 
 ```zsh
-package-refresh
-package-refresh --greedy
-system-refresh
-system-refresh --greedy
+install-plugins && exec zsh
 ```
 
-`package-refresh` runs `brew update`, `brew outdated`, `brew upgrade`, and
-`brew cleanup` in order. Each command runs once at the dotfiles level. A
-failed step returns its exit status and stops the sequence. With no arguments,
-Homebrew uses its normal policy, including any settings you supply.
-`--greedy` applies to both `outdated` and `upgrade` for that invocation and can
-include self-updating casks and casks whose version is `:latest`. This can
-download more installers and take longer. A cask upgrade can quit a running
-application. [Homebrew manual](https://docs.brew.sh/Manpage#outdated-options-formulacask-)
+For an existing installation, preview and apply the dotfiles changes using the
+installer's `--force --dry-run` and `--force` options. Review the resolved
+application paths before replacing their settings. The installer backs up
+differing managed files. The Antigen checkouts and its completion dump remain
+under `$ZSHDATADIR`, along with history and other user data.
 
-`system-refresh` follows a successful Homebrew refresh with the Antigen,
-LS_COLORS, and Vim update steps and local system cleanup. If Homebrew is
-unavailable on `PATH`, `package-refresh` and `package-cleanup` report the skip
-and return success so `system-refresh` can continue.
+Plugin maintenance requires Zsh 5.4.2 or later and Git 2.29 or later on `PATH`,
+including on Synology DSM. Check with `zsh --version` and `git --version`.
+SynoCommunity publishes Zsh and Git packages for supported DSM devices.
+Match the packages to the DSM version and the NAS architecture.
+[Antidote installation](https://github.com/mattmc3/antidote#installation) ·
+[SynoCommunity Zsh](https://synocommunity.com/package/zsh) ·
+[SynoCommunity Git](https://synocommunity.com/package/git)
 
-Ubuntu and Raspbian support `package-refresh` and `system-refresh` with no
-arguments. Synology DSM supports `system-refresh` with no arguments.
-Invalid arguments, including `--greedy` on these platforms, print usage to
-stderr and return status 2 before refresh work begins.
+`install-plugins` initializes Antidote when needed, prepares missing applicable
+plugins, and rebuilds the loader. Run it again after installing a supported CLI,
+changing the plugin declarations, or recovering a missing or incompatible loader.
+It reuses existing healthy repositories. New shells check the command and platform
+conditions again, including for completion paths. Repositories for tools removed
+from `PATH` are retained and can still receive updates.
 
-On Ubuntu and Raspbian, `package-cleanup` purges packages marked `deinstall`
-and then runs `aptitude autoclean`. If the query finds no `deinstall` selections,
-cleanup goes straight to autoclean. A failed query, purge, or autoclean returns
-its exit status and stops the enclosing refresh.
+```zsh
+update-plugins && exec zsh
+```
+
+`update-plugins` uses Antidote's full update to advance the manager and previously
+cloned repositories, then prepares newly applicable plugins and publishes a
+validated loader. Both manager and plugins follow their upstream branches, with
+Ollama's explicit `main` selection. On Linux systems where the tmux metrics helper
+is applicable, the command prepares its source checkout. Install its binary
+separately if your tmux configuration uses it. The helper's upstream shell
+installer requires a build and elevated installation.
+
+Normal shell startup reads the published loader and runs completion initialization
+once with Zsh's security checks. A missing or mismatched loader leaves a usable
+shell and prints installation guidance. Shell startup still uses the existing
+LS_COLORS bootstrap policy.
+
+### Recover a loader, checkout, or completion dump
+
+- The managed area is `$ZSHDATADIR/antidote`. It contains the Git checkout
+  `manager`, plugin checkouts under `repos`, and the published `loader.zsh`.
+  Restore a missing configuration file with the dotfiles installer. For a
+  missing, incompatible, or invalid loader, run `install-plugins && exec zsh`.
+- If a checkout is incomplete, inspect its Git status and recover any local
+  work. With maintenance stopped, move the damaged checkout to a unique
+  backup location and run `install-plugins && exec zsh`. For an update error,
+  inspect the reported checkout and fix the cause before retrying.
+- The `maintenance.lock` directory means a plugin maintenance command holds
+  the lock. If the command terminated abnormally, check that it and any
+  Antidote or Git child processes have stopped. Move that directory to a
+  unique backup location, then retry. A new shell can start while maintenance
+  is running.
+- To rebuild completion manually, wait for plugin maintenance to finish.
+  Remove `"$ZSHDATADIR/.zcompdump-dotfiles"` and its optional `.zwc` file,
+  then open a new interactive shell. Zsh rebuilds its dump with the active
+  completion paths. Leave the old Antigen `.zcompdump` in place for rollback.
+
+A failed operation keeps the last published loader. Its referenced plugin
+files can already have changed. Antidote automatic snapshots are disabled.
+For manual version recovery, use `git -C <checkout> status` and
+`git -C <checkout> reflog` in the affected checkout. Save local changes, then
+check out the known-good revision if it is present and rebuild with
+`install-plugins`. A shallow checkout may need more history to reach the
+revision. Restore the original tracking branch with Git before resuming
+`update-plugins`.
+
+To return to Antigen, restore the previous Zsh configuration from a verified
+installer backup, or use the installer from a checkout of the pre-migration
+revision. Review the dry-run before restoring either configuration. Start a
+new shell. The restored configuration reuses the preserved Antigen data.
+[Recovering files and locks](../README.md#recovering-files-and-locks)
+
+## Update and clean the environment
+
+```zsh
+update-user && exec zsh
+update-system && exec zsh
+update-system --greedy && exec zsh  # macOS
+```
+
+| Previous command | Current command | Platform |
+| --- | --- | --- |
+| `system-refresh` | `update-system` | macOS, Ubuntu, Raspbian, DSM |
+| `local-refresh` | `update-user` | All supported Zsh platforms |
+| `package-refresh` | `update-packages` | macOS, Ubuntu, Raspbian |
+| `lscolors-refresh` | `update-lscolors` | Any platform with the LS_COLORS checkout |
+| `system-clean` | `clean-system` | macOS, Ubuntu, Raspbian |
+| `package-cleanup` | `clean-packages` | macOS, Ubuntu, Raspbian |
+| | `install-plugins` | All supported Zsh platforms |
+| | `update-plugins` | All supported Zsh platforms |
+| `python-package-refresh` | Removed | |
+
+Use the current command names directly. Compatibility aliases are unavailable.
+Python user-pip and Rust-specific updates have been removed from these commands.
+
+`update-user` updates Antidote and its plugins, applicable LS_COLORS and Vim
+plugins, and runs local cleanup where supported. If Antidote has never been
+installed, it prints installation guidance and continues. It stops on a damaged
+manager or a failed maintenance step. `update-system` runs the supported package
+update before `update-user`. DSM runs only the user updates.
+
+On macOS, `update-packages` runs `brew update`, `brew outdated`, `brew upgrade`,
+and `brew cleanup` in order. `update-packages` and `update-system` accept a
+single optional `--greedy` flag. It applies to `outdated` and `upgrade` and
+can include self-updating casks and casks whose version is `:latest`. It can
+download more installers and quit a running application during an upgrade.
+Both package update and cleanup report a skip when Homebrew is unavailable.
+[Homebrew manual](https://docs.brew.sh/Manpage#outdated-options-formulacask-)
+
+Ubuntu and Raspbian update package metadata, download upgrades, and apply them
+before package cleanup. `clean-packages` purges `deinstall` selections and
+runs `aptitude autoclean`. Ubuntu refreshes Snap packages afterward when
+Snap is installed. Unsupported arguments return status 2 before work starts.
+A failed step stops the enclosing update.
 
 `retry command [arguments...]` runs a command up to 20 times, including the
 first attempt, and waits three seconds between failed attempts. It returns
@@ -296,7 +387,7 @@ On macOS, you can optionally install both tools with Homebrew.
 brew install mise uv
 ```
 
-Where Antigen loads zsh-autosuggestions, it tries history first and falls back
+The managed zsh-autosuggestions plugin tries history first and falls back
 to shell completion. Suggestions are enabled for input up to 80 characters
 and retain the existing `fg=8` style.
 
@@ -319,7 +410,7 @@ Option-C types `ç` in iTerm2. It works with the current Option key setting.
 The shell adds it to available Emacs and Vi maps when the sequence, its
 prefix and longer sequences leave room for it. It takes the place of
 compinit's stock `_list_expansions` binding when the key was free before
-Antigen ran. If `FZF_ALT_C_COMMAND` is
+completion initialization. If `FZF_ALT_C_COMMAND` is
 explicitly empty, the directory shortcuts stay disabled. The terminal and
 any intermediate multiplexer must pass the sequence through to Zsh.
 
@@ -439,5 +530,5 @@ to the controlling terminal. The actual grid size can differ.
 ## Verification
 
 Run `./tests/run.sh --native --verbose` from the root checkout. The Zsh
-regressions use an isolated home with controlled Antigen, CLI, and Homebrew
+regressions use an isolated home with controlled Antidote, CLI, and Homebrew
 fixtures. Native tmux tests use a separate socket and server.

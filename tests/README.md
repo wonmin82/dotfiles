@@ -45,7 +45,8 @@ private lock. Deliberately competing installers share the lock within a test.
 Installer race tests use command fixtures and FIFOs. The test harness blocks
 real `chsh`, sudo, and network tools. Application integration tests use local,
 deterministic fixtures. Vim tests run without retrieving plugins. Zsh uses
-temporary Antigen, Homebrew, and CLI fixtures. tmux uses an identified server
+an offline Antidote fixture for explicit maintenance and controlled
+Homebrew and CLI fixtures for startup. tmux uses an identified server
 with a disposable socket. Run tmux tests where Unix-domain sockets are
 available. The tests fail if they cannot create the socket.
 

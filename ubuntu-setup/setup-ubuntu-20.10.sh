@@ -672,8 +672,6 @@ post_process() {
 	sudo -u ${user} -H -i bash -c "cp -f /usr/share/applications/org.kde.klipper.desktop ${home}/.config/autostart/"
 	sudo -u ${user} -H -i bash -c "echo \"X-GNOME-Autostart-enabled=false\" >> ${home}/.config/autostart/org.kde.klipper.desktop"
 
-	rm -r -f ${home}/.zsh_data/antigen ${home}/.zsh_data/antigen-repo
-	sudo -u ${user} -H -i zsh -i -c :
 }
 
 cleanup_packages() {

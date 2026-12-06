@@ -6,7 +6,10 @@ The default branch is `main`. These installers maintain configuration for macOS
 Run the appropriate script from this checkout. An absolute script path also works
 from another directory. Installation requires Bash 3.2 or later and the usual
 platform file utilities, including `stat`, `cmp`, `mktemp`, and `ln`. Install optional
-shell tools and plugins separately. Python is needed only to run tests.
+shell tools separately. After installing the Zsh files, open a new Zsh
+session and run `install-plugins && exec zsh` for first-time plugin setup or
+migration. Python is needed only to run tests.
+[Zsh maintenance and recovery](zsh/README.md#install-and-update-zsh-plugins)
 
 | Installer | Scope |
 | --- | --- |
