@@ -1,3 +1,4 @@
+import os
 import re
 import shlex
 
@@ -17,7 +18,7 @@ APT_CLEANUP_CALLS = (
 APT_REFRESH_CALLS = APT_UPGRADE_CALLS + APT_CLEANUP_CALLS
 KEPT_PACKAGE_SELECTIONS = 'fixture-deinstall-helper\tinstall\nfixture-held\thold\n'
 USER_UPDATE_CALLS = (
-    'update-plugins', 'update-lscolors',
+    'update-plugins',
     'vim <+try | call DeinUpdate() | catch | echomsg v:exception | cquit | endtry +qall>',
 )
 
@@ -64,7 +65,6 @@ typeset -g _dotfiles_bundle_editor='print -rl -- autosuggestions highlighting >>
 LOADER
 '''])
             self.plugin_loader.write_text(result.stdout)
-        (self.home / '.zsh_data/LS_COLORS/.git').mkdir(parents=True)
         self.env['DISPLAY'] = ':fixture/ubuntu-linux-gnu'
         # Keep the installed startup path but pin probes to disposable commands.
         brew = self.shell_dir / 'homebrew.zsh'
@@ -88,11 +88,6 @@ exit "$TEST_SLEEP_STATUS"
         self.mock_command('vim', '''
 printf 'vim <%s>\\n' "$*"
 if [[ $TEST_FAIL_STEP == vim ]]; then exit "$TEST_FAIL_STATUS"; fi
-''')
-        self.mock_command('git', '''
-[[ $1 == -C && $2 == "$HOME/.zsh_data/LS_COLORS" && $3 == pull && $4 == --rebase ]]
-printf '%s\\n' update-lscolors
-if [[ $TEST_FAIL_STEP == update-lscolors ]]; then exit "$TEST_FAIL_STATUS"; fi
 ''')
         self.env['TEST_DPKG_SELECTIONS'] = (
             KEPT_PACKAGE_SELECTIONS + 'fixture-obsolete\tdeinstall\nfixture-library:armhf  deinstall\n'
@@ -284,7 +279,7 @@ attempt_command() {
                     self.run_maintenance(
                         command, platform=('linux', distro), code=37,
                         calls=(update, 'sleep <3>') * 19 + (update,))
-        for index, step in enumerate(('update-plugins', 'update-lscolors', 'vim')):
+        for index, step in enumerate(('update-plugins', 'vim')):
             self.env.update(TEST_FAIL_STEP=step, TEST_FAIL_STATUS='32')
             self.run_maintenance('update-user', platform=('linux', 'ubuntu'), code=32,
                                  calls=USER_UPDATE_CALLS[:index + 1])
@@ -297,11 +292,8 @@ attempt_command() {
                     calls += ('clean-system',)
                 stderr = self.run_maintenance('update-user', platform=platform, calls=calls)
                 self.assertIn('Run install-plugins', stderr)
-        for command in ('install-plugins', 'update-plugins', 'update-user', 'update-lscolors',
+        for command in ('install-plugins', 'update-user',
                         'clean-system', 'clean-packages'):
-            # Check the real update-plugins argument guard in the lifecycle test.
-            if command == 'update-plugins':
-                continue
             self.run_maintenance(command, '--invalid', code=2)
 
     def test_aptitude_upgrade_failures_propagate(self):
@@ -350,19 +342,6 @@ attempt_command() {
         self.run_maintenance(
             'update-system', platform=('linux', 'ubuntu'), code=38,
             calls=(*APT_REFRESH_CALLS, snap_refresh))
-
-    def test_lscolors_updates_the_checkout_without_terminal_color(self):
-        self.isolate_maintenance()
-        self.env['TERM'] = 'dumb'
-        self.run_maintenance('update-user', calls=(*USER_UPDATE_CALLS, 'clean-system'))
-        self.run_maintenance('update-lscolors', calls=('update-lscolors',))
-        checkout = self.home / '.zsh_data/LS_COLORS'
-        (checkout / '.git').rmdir()
-        diagnostic = self.run_maintenance('update-user', calls=('update-plugins',), code=1)
-        self.assertIn('No LS_COLORS checkout', diagnostic)
-        checkout.rmdir()
-        self.run_maintenance('update-user', calls=(USER_UPDATE_CALLS[0], USER_UPDATE_CALLS[2], 'clean-system'))
-        self.assertIn('No LS_COLORS checkout', self.run_maintenance('update-lscolors', code=1))
 
     def test_missing_plugin_config_stops_before_package_updates(self):
         self.isolate_maintenance()
@@ -940,6 +919,7 @@ mode=dirty
         self.assertFalse(self.plugin_root.exists())
         (self.bin / 'git').unlink()
         legacy = self.plugin_root.parent / '.zcompdump'
+        legacy.parent.mkdir()
         legacy.write_text('legacy dump')
         for directory, function in ((self.work / 'initial', '_initial'), (self.work / 'other', '_other')):
             directory.mkdir()
@@ -952,7 +932,8 @@ mode=dirty
 (( $+functions[install-plugins] && $+functions[update-plugins] )) || exit 12
 [[ $(bindkey '^Z') == *fancy-ctrl-z ]] || exit 13
 [[ "$skip_global_compinit" == 1 ]] || exit 14
-for old in system-refresh local-refresh package-refresh lscolors-refresh system-clean package-cleanup python-package-refresh; do
+for old in system-refresh local-refresh package-refresh lscolors-refresh update-lscolors \
+    __dotfiles_update_lscolors system-clean package-cleanup python-package-refresh; do
     if whence "$old" >/dev/null; then exit 15; fi
 done
 '''
@@ -993,7 +974,7 @@ done
         self.assertFalse(self.plugin_root.exists())
         self.run_command([self.zsh, '-dc', '(( ! $+functions[install-plugins] && ! $+functions[compdef] ))'])
 
-    def test_plugin_maintenance_publication_activation_and_recovery(self):
+    def mock_antidote(self):
         self.isolate_startup(loader=False)
         self.add_command('zsh')
         self.env['TEST_ANTIDOTE'] = str(self.fixtures / 'antidote.zsh')
@@ -1015,6 +996,9 @@ antidote() {
             ;;
         update)
             if [[ $TEST_PLUGIN_FAILURE == update ]]; then return 42; fi
+            if [[ -d $ANTIDOTE_HOME/trapd00r/LS_COLORS ]]; then
+                print -r -- updated >> "$ANTIDOTE_HOME/trapd00r/LS_COLORS/update-trace"
+            fi
             return 0
             ;;
     esac
@@ -1046,6 +1030,13 @@ antidote() {
         elif [[ $entry == */lib ]]; then
             print -r -- 'print -r -- first >>| "$HOME/library-trace"; typeset -g fixture_library=ready' > "$entry/first.zsh"
             print -r -- '[[ $fixture_library == ready ]] && print -r -- last >>| "$HOME/library-trace"' > "$entry/last.zsh"
+        elif [[ $entry == */lscolors.sh ]]; then
+            if [[ $TEST_PLUGIN_FAILURE == lscolors-bundle ]]; then return 74; fi
+            mkdir -p -- "$repo" || return 73
+            if [[ $TEST_PLUGIN_FAILURE != lscolors-target ]]; then
+                print -rl -- 'export LS_COLORS="di=38;5;30:*.py=38;5;41"' \
+                    'print -r -- sourced >> "$HOME/lscolors-trace"' > "$entry"
+            fi
         elif [[ $TEST_PLUGIN_FAILURE != missing-file || $entry != *zsh-autosuggestions.zsh ]]; then
             mkdir -p -- "${entry:h}" || return 73
             case $entry in
@@ -1075,6 +1066,7 @@ antidote() {
 }
 ''')
         self.mock_command('git', '''
+printf '%s\\n' "$*" >> "$HOME/git-trace"
 case $1 in
     --version) printf 'git version %s\\n' "$TEST_GIT_VERSION" ;;
     clone)
@@ -1091,8 +1083,146 @@ case $1 in
     *) exit 99 ;;
 esac
 ''')
+
+    def plugin_shell(self, code, status=0, *, platform='macos'):
+        setup = '''
+fixture_path=$PATH
+source "$HOME/.zshenv"
+path=("$fixture_path")
+readonly _SYSENV_OS=$1 _SYSENV_DIST=''
+source "$ZDOTDIR/.zshrc"
+startup_status=$?
+'''
+        return self.run_command([self.zsh, '-dfi', '-c', setup + code, 'maintenance', platform], code=status)
+
+    def test_lscolors_uses_antidote_maintenance_and_runtime_terminfo(self):
+        self.mock_antidote()
+        shell = self.plugin_shell
+        # Feed Zsh deterministic capabilities, independent of the host's database.
+        (self.home / '.zshenv.path').write_text('''
+# Disable the system's implicit autoload of the terminfo parameter.
+builtin zmodload -Fa zsh/terminfo -p:terminfo
+zmodload() {
+    if [[ $# != 1 || $1 != zsh/terminfo ]]; then
+        builtin zmodload "$@"
+        return $?
+    fi
+    case $TERM in
+        dotfiles-256) typeset -gA terminfo=(colors 256 khome fixture-home smkx start rmkx finish) ;;
+        dotfiles-8) typeset -gA terminfo=(colors 8 khome fixture-home smkx start rmkx finish) ;;
+        dotfiles-failed) return 1 ;;
+        *) typeset -gA terminfo=() ;;
+    esac
+}
+''')
+        keys = '''
+[[ $(bindkey fixture-home) == *beginning-of-line ]] &&
+    [[ $(__dotfiles_keypad_start) == start && $(__dotfiles_keypad_finish) == finish ]] &&
+    zstyle -a zle-line-init widgets init && [[ $init[1] == *:__dotfiles_keypad_start ]] &&
+    zstyle -a zle-line-finish widgets finish && [[ $finish[1] == *:__dotfiles_keypad_finish ]]
+'''
+        self.env['TERM'] = 'dotfiles-256'
+        result = shell('(( startup_status == 0 && $+functions[compdef] )) || exit 10\n' + keys)
+        self.assertIn('loader missing or incompatible', result.stderr)
+        git_trace = self.home / 'git-trace'
+        self.assertFalse(git_trace.exists())
+
+        legacy = self.plugin_root.parent / 'LS_COLORS'
+        (legacy / '.git').mkdir(parents=True)
+        (legacy / '.git/HEAD').write_text('ref: refs/heads/local\n')
+        (legacy / 'LS_COLORS').write_text('DIR 01;33 # local edit\n')
+        original = snapshot_tree(legacy)
+
+        self.env['TERM'] = 'dumb'
+        shell('install-plugins')
+        checkout = self.plugin_root / 'repos/trapd00r/LS_COLORS'
+        self.assertTrue((checkout / 'lscolors.sh').is_file())
+        shell('update-plugins')
+        self.assertEqual((checkout / 'update-trace').read_text(), 'updated\n')
+        declaration = 'trapd00r/LS_COLORS path:lscolors.sh conditional:__dotfiles_lscolors'
+        self.assertEqual((self.home / 'bundles-trace').read_text().splitlines().count(declaration), 2)
+
+        published = self.plugin_loader.read_bytes()
+        maintenance = (self.home / 'maintenance-trace').read_bytes()
+        git_calls = git_trace.read_bytes()
+        source_trace = self.home / 'lscolors-trace'
+        self.assertFalse(source_trace.exists())
+        self.env['LS_COLORS'] = 'di=01;33'
+        for term in ('dumb', 'dotfiles-8', 'dotfiles-unknown', 'dotfiles-failed'):
+            with self.subTest(term=term):
+                self.env['TERM'] = term
+                script = '''
+(( startup_status == 0 )) && [[ $LS_COLORS == 'di=01;33' ]] || exit 11
+zstyle -a ':completion:fixtures' list-colors colors && [[ $colors[1] == 'di=01;33' ]]
+'''
+                if term == 'dotfiles-8':
+                    script = script.rstrip() + ' || exit 12\n' + keys
+                result = shell(script)
+                self.assertEqual(result.stderr, '')
+                self.assertFalse(source_trace.exists())
+
+        self.env['TERM'] = 'dotfiles-256'
+        shell('''
+(( startup_status == 0 && ! $+commands[dircolors] && ! $+commands[gdircolors] )) || exit 13
+[[ $(command env | command grep '^LS_COLORS=') == 'LS_COLORS=di=38;5;30:*.py=38;5;41' ]] || exit 14
+zstyle -a ':completion:fixtures' list-colors colors || exit 15
+[[ $colors[1] == 'di=38;5;30' && $colors[2] == '*.py=38;5;41' && ${#colors} == 2 ]] || exit 16
+source "$ZDOTDIR/.zshrc" && LS_COLORS=child command zsh -dic '[[ $LS_COLORS == "di=38;5;30:*.py=38;5;41" ]]'
+''')
+        self.assertEqual(source_trace.read_text().splitlines(), ['sourced', 'sourced'])
+
+        config = self.shell_dir / 'plugin-bundles.zsh'
+        with config.open('a') as stream:
+            stream.write('\n# Mismatched declarations\n')
+        result = shell('(( startup_status == 0 )) && [[ $LS_COLORS == "di=01;33" ]] || exit 17\n' + keys)
+        self.assertIn('loader missing or incompatible', result.stderr)
+        with config.open('a') as stream:
+            stream.write('return 27\n')
+        result = shell('(( startup_status == 1 )) && [[ $LS_COLORS == "di=01;33" ]] || exit 18\n' + keys)
+        self.assertIn('could not load', result.stderr)
+        self.assertEqual(source_trace.read_text().splitlines(), ['sourced', 'sourced'])
+        self.assertEqual(snapshot_tree(legacy), original)
+        self.assertEqual(git_trace.read_bytes(), git_calls)
+        self.assertEqual((self.home / 'maintenance-trace').read_bytes(), maintenance)
+        self.assertEqual(self.plugin_loader.read_bytes(), published)
+
+    def test_invalid_lscolors_targets_keep_the_published_loader(self):
+        self.mock_antidote()
+        self.env['TERM'] = 'dumb'
+        self.plugin_shell('install-plugins')
+        published = self.plugin_loader.read_bytes()
+        published_inode = self.plugin_loader.stat().st_ino
+        lock = self.plugin_root / 'maintenance.lock'
+        target = self.plugin_root / 'repos/trapd00r/LS_COLORS/lscolors.sh'
+
+        def check_failure(failure, status, message='', *, command='install-plugins'):
+            self.env['TEST_PLUGIN_FAILURE'] = failure
+            result = self.plugin_shell(command, status)
+            if message:
+                self.assertIn(message, result.stderr)
+            self.assertEqual(self.plugin_loader.read_bytes(), published)
+            self.assertEqual(self.plugin_loader.stat().st_ino, published_inode)
+            self.assertFalse(lock.exists())
+
+        check_failure('lscolors-bundle', 74)
+        target.chmod(0)
+        diagnostic = f'Missing plugin target in completion bundle: {target}'
+        if not os.access(target, os.R_OK):
+            check_failure('lscolors-target', 1, diagnostic)
+        target.unlink()
+        check_failure('lscolors-target', 1, diagnostic)
+        target.mkdir()
+        check_failure('lscolors-target', 1, diagnostic, command='update-plugins')
+        target.rmdir()
+        self.env['TEST_PLUGIN_FAILURE'] = ''
+        self.plugin_shell('install-plugins')
+        self.assertTrue(target.is_file())
+
+    def test_plugin_maintenance_publication_activation_and_recovery(self):
+        self.mock_antidote()
+        shell = self.plugin_shell
         legacy = self.home / '.zsh_data/antigen-repo'
-        legacy.mkdir()
+        legacy.mkdir(parents=True)
         (legacy / 'state').write_text('Antigen state')
         trace = self.home / 'maintenance-trace'
         bundles = self.home / 'bundles-trace'
@@ -1102,16 +1232,6 @@ esac
         self.run_installer('zsh')
         self.assertFalse(self.plugin_root.exists())
         self.assertFalse(trace.exists())
-
-        def shell(code, status=0, *, platform='macos'):
-            setup = '''
-fixture_path=$PATH
-source "$HOME/.zshenv"
-path=("$fixture_path")
-readonly _SYSENV_OS=$1 _SYSENV_DIST=''
-source "$ZDOTDIR/.zshrc"
-'''
-            return self.run_command([self.zsh, '-dfi', '-c', setup + code, 'maintenance', platform], code=status)
 
         self.assertIn('Run install-plugins first', shell('update-plugins', 1).stderr)
         shell('update-plugins --invalid', 2)
