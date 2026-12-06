@@ -168,12 +168,24 @@ once with Zsh's security checks. A missing or mismatched loader leaves a usable
 shell and prints installation guidance. Shell startup still uses the existing
 LS_COLORS bootstrap policy.
 
+Antidote prepares the repositories and generates the three loader stages for
+completion paths, plugins, and ZLE. The plugin stage uses Antidote's `path:lib`
+directory bundle to load the full Oh My Zsh library set and then loads the
+selected plugins and prompt. Dotfiles owns `compinit`, option precedence, and
+the final key bindings. It sources the libraries directly so the Oh My Zsh
+bootstrap, including its update check and completion setup, stays out of startup.
+The Oh My Zsh libraries expose their own commands. Use `install-plugins` and
+`update-plugins` for this configuration. Direct commands such as `omz update`
+and `omz plugin load` use Oh My Zsh's separate management behavior and fall
+outside the supported workflow.
+
 ### Recover a loader, checkout, or completion dump
 
 - The managed area is `$ZSHDATADIR/antidote`. It contains the Git checkout
   `manager`, plugin checkouts under `repos`, and the published `loader.zsh`.
-  Restore a missing configuration file with the dotfiles installer. For a
-  missing, incompatible, or invalid loader, run `install-plugins && exec zsh`.
+  Restore missing or incomplete management configuration with the dotfiles
+  installer before running system or user updates. For a missing, incompatible,
+  or invalid loader, run `install-plugins && exec zsh`.
 - If a checkout is incomplete, inspect its Git status and recover any local
   work. With maintenance stopped, move the damaged checkout to a unique
   backup location and run `install-plugins && exec zsh`. For an update error,
@@ -189,8 +201,12 @@ LS_COLORS bootstrap policy.
   dumps and any matching `.zwc` files, then open a new interactive shell.
   Leave the old Antigen `.zcompdump` in place for rollback.
 
-A failed operation keeps the last published loader. Its referenced plugin
-files can already have changed. Antidote automatic snapshots are disabled.
+A failed operation keeps the last published loader. The compatibility check
+compares its format and declarations. Generation checks Antidote's result,
+Zsh syntax, and declared paths before publication. Later changes to a repository
+can break a previously validated loader or cause errors while a plugin runs.
+The published loader can still point to those changed plugin files. Antidote
+automatic snapshots are disabled.
 For manual version recovery, use `git -C <checkout> status` and
 `git -C <checkout> reflog` in the affected checkout. Save local changes, then
 check out the known-good revision if it is present and rebuild with
@@ -232,6 +248,10 @@ plugins, and runs local cleanup where supported. If Antidote has never been
 installed, it prints installation guidance and continues. It stops on a damaged
 manager or a failed maintenance step. `update-system` runs the supported package
 update before `update-user`. DSM runs only the user updates.
+
+`update-user` checks the LS_COLORS checkout even in terminals without color.
+It skips an absent checkout and reports a damaged checkout or failed Git pull.
+Direct `update-lscolors` also reports when the checkout is absent.
 
 On macOS, `update-packages` runs `brew update`, `brew outdated`, `brew upgrade`,
 and `brew cleanup` in order. `update-packages` and `update-system` accept a

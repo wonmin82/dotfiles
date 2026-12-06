@@ -8,7 +8,8 @@ from another directory. Installation requires Bash 3.2 or later and the usual
 platform file utilities, including `stat`, `cmp`, `mktemp`, and `ln`. Install optional
 shell tools separately. After installing the Zsh files, open a new Zsh
 session and run `install-plugins && exec zsh` for first-time plugin setup or
-migration. Python is needed only to run tests.
+migration. Antidote maintains the plugins and the full Oh My Zsh library bundle.
+Python is needed only to run tests.
 [Zsh maintenance and recovery](zsh/README.md#install-and-update-zsh-plugins)
 
 | Installer | Scope |

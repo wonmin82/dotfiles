@@ -9,7 +9,7 @@ function __dotfiles_docker_completion_cache()
 function __dotfiles_plugins_metadata()
 {
 	local declarations=$1
-	REPLY="# dotfiles loader v1 ${(qqqq)declarations}"
+	REPLY="# dotfiles loader v2 ${(qqqq)declarations}"
 }
 
 function __dotfiles_read_loader()
@@ -17,27 +17,63 @@ function __dotfiles_read_loader()
 	local config=${ZDOTDIR:-$HOME} loader=$ZSHDATADIR/antidote/loader.zsh
 	local declarations REPLY
 	local -a loader_lines
-	unset _dotfiles_bundle_{completion,plugins,autosuggestions,highlighting}
-	if [[ -f $loader && -r $loader && -r $config/plugin-bundles.zsh ]]; then
+	unset _dotfiles_omz_root _dotfiles_bundle_{completion,plugins,editor}
+	if [[ -f $loader && ! -L $loader && -r $loader && -r $config/plugin-bundles.zsh ]]; then
 		loader_lines=("${(@f)$(<"$loader")}")
 		declarations=$(<"$config/plugin-bundles.zsh")
 		__dotfiles_plugins_metadata "$declarations"
 		if [[ ${loader_lines[1]-} == "$REPLY" ]] &&
-				builtin eval "$declarations" &&
 				builtin eval "${(F)loader_lines[2,-1]}" &&
-				[[ -n ${_dotfiles_bundle_completion-} && -n ${_dotfiles_bundle_plugins-} &&
-				   -n ${_dotfiles_bundle_autosuggestions-} && -n ${_dotfiles_bundle_highlighting-} ]]; then
+				[[ -n ${_dotfiles_omz_root-} && -n ${_dotfiles_bundle_completion-} &&
+				   -n ${_dotfiles_bundle_plugins-} && -n ${_dotfiles_bundle_editor-} ]]; then
 			return 0
 		fi
 	fi
-	unset _dotfiles_bundle_{completion,plugins,autosuggestions,highlighting}
+	unset _dotfiles_omz_root _dotfiles_bundle_{completion,plugins,editor}
 	print -ru2 -- 'dotfiles: plugin loader missing or incompatible. Run install-plugins and start a new Zsh session.'
 	return 1
 }
 
+# OMZ registers these widgets directly. Preserve a user's existing
+# registration, including a function named like the special widget itself.
+function __dotfiles_save_omz_widgets()
+{
+	zmodload zsh/zleparameter || return $?
+	local widget saved
+	for widget in zle-line-init zle-line-finish self-insert bracketed-paste; do
+		[[ -n ${widgets[$widget]-} && $widgets[$widget] != builtin ]] || continue
+		saved="_dotfiles_saved_$widget"
+		if [[ $widgets[$widget] == "user:$widget" ]]; then
+			functions -c "$widget" "$saved" && zle -N "$saved"
+		else
+			zle -A "$widget" "$saved"
+		fi
+	done
+}
+
+function __dotfiles_restore_omz_widgets()
+{
+	local widget saved
+	for widget in zle-line-init zle-line-finish self-insert bracketed-paste; do
+		saved="_dotfiles_saved_$widget"
+		# The dotfiles keypad hook will take over from OMZ's direct widget.
+		if [[ $widget == zle-line-* ]] && (( ${+terminfo[smkx]} && ${+terminfo[rmkx]} && $+widgets[$widget] )); then
+			zle -D "$widget"
+		fi
+		if [[ ${widgets[$saved]-} == "user:$saved" ]]; then
+			functions -c "$saved" "$widget"
+			zle -N "$widget"
+			unfunction "$saved"
+		elif (( $+widgets[$saved] )); then
+			zle -A "$saved" "$widget"
+		fi
+		(( ! $+widgets[$saved] )) || zle -D "$saved"
+	done
+}
+
 function __dotfiles_compinit()
 {
-	local lock=$ZSHDATADIR/antidote/maintenance.lock checksum
+	local lock=$ZSHDATADIR/antidote/maintenance.lock checksum dump
 	local -a fields
 
 	autoload -Uz compinit
@@ -47,8 +83,12 @@ function __dotfiles_compinit()
 		if [[ $#fields == 2 && $fields[1] == <-> && $fields[2] == <-> ]]; then
 			# Separate equally sized completion sets without modifying Zsh's
 			# dump format. Zsh still checks file counts, version, and security.
-			compinit -i -d "$ZSHDATADIR/.zcompdump-dotfiles.$fields[1].$fields[2]"
-			return $?
+			dump=$ZSHDATADIR/.zcompdump-dotfiles.$fields[1].$fields[2]
+			if [[ ! -L $dump && ( ! -e $dump || ( -f $dump && -O $dump ) ) &&
+				  ! -L $dump.zwc && ( ! -e $dump.zwc || ( -f $dump.zwc && -O $dump.zwc ) ) ]]; then
+				compinit -i -d "$dump"
+				return $?
+			fi
 		fi
 	fi
 	compinit -i -D
@@ -94,47 +134,44 @@ function __dotfiles_plugin_error()
 	return 1
 }
 
-function __dotfiles_validate_bundle()
-(
-	# Replay generated path setup with a non-executing source command. Each
-	# explicit file or fpath declaration must produce one readable entry.
-	local -a fpath=()
-	local -i sourced=0 invalid=0
-	local entry ZSH_CACHE_DIR=
-	function source()
-	{
-		(( ++sourced ))
-		[[ -f $1 && -r $1 ]] || invalid=1
-	}
-	builtin eval "$1" || return 1
-	for entry in "${fpath[@]}"; do
-		[[ -d $entry && -r $entry && -x $entry ]] || invalid=1
-	done
-	if [[ $2 == completion ]]; then
-		(( ! invalid && sourced == 0 && $#fpath == $3 ))
-	else
-		(( ! invalid && sourced == $3 && $#fpath == 0 ))
-	fi
-)
-
 function __dotfiles_make_loader()
 {
-	local stage body REPLY
-	local -a bundles
+	local stage body repo entry REPLY
+	local omz=ohmyzsh/ohmyzsh
+	local -a bundles bundle_repos bundle_paths
+	local -A checkouts
+	local -i i
+
 	__dotfiles_plugins_metadata "$declarations"
 	print -r -- "$REPLY" > "$lock/loader.zsh" || return $?
-	for stage in completion plugins autosuggestions highlighting; do
+	for stage in completion plugins editor; do
+		bundles=() bundle_repos=() bundle_paths=()
 		__dotfiles_bundles "$stage"
-		print -rl -- "${bundles[@]}" >| "$lock/bundles.txt" || return $?
-		antidote bundle < "$lock/bundles.txt" >| "$lock/bundle.zsh" || return $?
+		antidote bundle >| "$lock/bundle.zsh" <<< "${(F)bundles}" || return $?
 		body=$(<"$lock/bundle.zsh")
-		if [[ -z $body ]] || ! command zsh -dfn "$lock/bundle.zsh" ||
-				! __dotfiles_validate_bundle "$body" "$stage" "$#bundles"; then
-			__dotfiles_plugin_error "Antidote produced an incomplete or invalid $stage bundle."
+		if [[ -z $body ]] || ! command zsh -dfn "$lock/bundle.zsh"; then
+			__dotfiles_plugin_error "Antidote produced an empty or invalid $stage bundle."
 			return 1
 		fi
+		for (( i=1; i <= $#bundle_repos; ++i )); do
+			repo=$bundle_repos[i]
+			if [[ -z ${checkouts[$repo]-} ]]; then
+				checkouts[$repo]=$(antidote path "$repo") || return $?
+			fi
+			entry=$checkouts[$repo]/$bundle_paths[i]
+			if [[ $entry == (*'.zsh'|*'.zsh-theme') ]]; then
+				[[ -f $entry && -r $entry ]] && continue
+			elif [[ -d $entry && -r $entry && -x $entry ]]; then
+				continue
+			fi
+			__dotfiles_plugin_error "Missing plugin target in $stage bundle: $entry"
+			return 1
+		done
 		print -r -- "typeset -g _dotfiles_bundle_$stage=${(qqqq)body}" >> "$lock/loader.zsh" || return $?
 	done
+	local -a libraries=("$checkouts[$omz]"/lib/*.zsh(N[1]))
+	(( $#libraries )) || { __dotfiles_plugin_error 'Oh My Zsh lib has no library files.'; return 1; }
+	print -r -- "typeset -g _dotfiles_omz_root=${(qqqq)checkouts[$omz]}" >> "$lock/loader.zsh" || return $?
 	command zsh -dfn "$lock/loader.zsh" || return $?
 	command mv -f -- "$lock/loader.zsh" "$root/loader.zsh"
 }
@@ -162,8 +199,9 @@ if [[ $operation == update ]] && __dotfiles_manager_missing; then
 	__dotfiles_plugin_error 'Antidote is missing. Run install-plugins first.'
 	exit 1
 fi
-[[ -r $config/plugin-bundles.zsh ]] && declarations=$(<"$config/plugin-bundles.zsh") &&
-	builtin eval "$declarations" ||
+[[ -f $config/plugin-bundles.zsh && -r $config/plugin-bundles.zsh ]] &&
+	declarations=$(<"$config/plugin-bundles.zsh") && builtin eval "$declarations" &&
+	(( $+functions[__dotfiles_bundles] && $+functions[__dotfiles_add_bundles] )) ||
 	{ __dotfiles_plugin_error 'Cannot read plugin-bundles.zsh. Restore it with the dotfiles installer.'; exit 1; }
 
 autoload -Uz is-at-least
@@ -172,7 +210,7 @@ git_version=$(command git --version) &&
 	{ __dotfiles_plugin_error 'Plugin maintenance requires Zsh 5.4.2+ and Git 2.29+ on PATH.'; exit 1; }
 
 umask 077
-[[ ! -L $root ]] && command mkdir -p -- "$root" ||
+[[ ! -L $root ]] && command mkdir -p -- "$root" && [[ -O $root ]] ||
 	{ __dotfiles_plugin_error "Cannot create plugin data directory: $root"; exit 1; }
 if ! command mkdir -- "$lock"; then
 	__dotfiles_plugin_error "Cannot acquire $lock. Check for an active plugin maintenance operation."
@@ -197,23 +235,24 @@ if [[ -e $root/loader.zsh || -L $root/loader.zsh ]]; then
 		{ __dotfiles_plugin_error "Invalid loader destination: $root/loader.zsh"; exit 1; }
 fi
 
+# Preserve the caller's Git environment, and keep this Antidote instance
+# separate from any other configuration used with the same HOME.
+unset -m 'ANTIDOTE_*'
+export ANTIDOTE_HOME=$root/repos ANTIDOTE_CONFIG=/dev/null
+[[ ! -L $ANTIDOTE_HOME && ( ! -e $ANTIDOTE_HOME || ( -d $ANTIDOTE_HOME && -O $ANTIDOTE_HOME ) ) ]] ||
+	{ __dotfiles_plugin_error "Invalid Antidote repository directory: $ANTIDOTE_HOME"; exit 1; }
+
 if [[ $operation == install && ! -e $manager && ! -L $manager ]]; then
 	command git clone --depth=1 https://github.com/mattmc3/antidote.git "$lock/manager" || exit $?
 	command mv -- "$lock/manager" "$manager" || exit $?
 fi
-if [[ -L $manager || ! -d $manager/.git || ! -r $manager/antidote.zsh ||
+if [[ -L $manager || ! -O $manager || -L $manager/.git || ! -d $manager/.git || ! -r $manager/antidote.zsh ||
 	  ! -r $manager/functions/antidote-update ]] ||
 		! command git -C "$manager" rev-parse --verify HEAD >/dev/null; then
 	__dotfiles_plugin_error "Incomplete Antidote installation at $manager. See the Zsh guide for recovery."
 	exit 1
 fi
 
-# Preserve the caller's Git environment, and keep this Antidote instance
-# separate from any other configuration used with the same HOME.
-unset -m 'ANTIDOTE_*'
-export ANTIDOTE_HOME=$root/repos ANTIDOTE_CONFIG=/dev/null
-[[ ! -L $ANTIDOTE_HOME ]] ||
-	{ __dotfiles_plugin_error "Invalid Antidote repository directory: $ANTIDOTE_HOME"; exit 1; }
 zstyle ':antidote:snapshot:automatic' enabled no
 builtin source "$manager/antidote.zsh" && antidote --version >/dev/null ||
 	{ __dotfiles_plugin_error "Cannot initialize Antidote at $manager. See the Zsh guide for recovery."; exit 1; }
@@ -225,13 +264,6 @@ if [[ $operation == update ]]; then
 	# Use the updated checkout for bundling, also with versions whose update
 	# command does not reload the parent's Antidote functions itself.
 	builtin source "$manager/antidote.zsh" || exit $?
-fi
-__dotfiles_bundles metrics
-if (( $#bundles )); then
-	antidote bundle "$bundles[1] kind:clone" >/dev/null || exit $?
-	metrics_dir=$(antidote path "$bundles[1]") &&
-		[[ -d $metrics_dir/.git ]] && command git -C "$metrics_dir" rev-parse --verify HEAD >/dev/null ||
-		{ __dotfiles_plugin_error 'Antidote did not prepare tmux-mem-cpu-load.'; exit 1; }
 fi
 __dotfiles_make_loader || exit $?
 print -r -- 'Plugin loader is ready. Start a new Zsh session to apply it.'

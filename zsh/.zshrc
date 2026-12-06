@@ -8,8 +8,11 @@
 #*                                       *
 #*****************************************
 
-[[ -o interactive && -z ${_dotfiles_zsh_started-} ]] || return 0
-typeset -g _dotfiles_zsh_started=1
+[[ -o interactive ]] || return 0
+(( ! ${+_dotfiles_zsh_status} )) || return "$_dotfiles_zsh_status"
+# A second source must not rerun an interrupted startup.
+typeset -gi _dotfiles_zsh_status=1
+typeset -i _dotfiles_startup_error=0
 
 # Functions for internal use {{{
 # function: __determine_sysenv
@@ -111,10 +114,32 @@ export ZSH_TMUX_CONFIG="$HOME/.tmux.conf"
 #}}}
 
 # Plugin configuration and completion search paths {{{
+function __dotfiles_require_plugin_config()
+{
+	local config=${ZDOTDIR:-$HOME}
+	if [[ -f $config/plugins.zsh && -r $config/plugins.zsh &&
+		  -f $config/plugin-bundles.zsh && -r $config/plugin-bundles.zsh ]] &&
+			(( $+functions[install-plugins] && $+functions[update-plugins] &&
+			   $+functions[__dotfiles_manager_missing] && $+functions[__dotfiles_plugin_command] &&
+			   $+functions[__dotfiles_bundles] && $+functions[__dotfiles_add_bundles] )); then
+		return 0
+	fi
+	print -ru2 -- 'dotfiles: plugin management configuration is missing or incomplete. Restore it with the dotfiles installer and start a new Zsh session.'
+	return 1
+}
+
 __ensure_dir_exists "$ZSHDATADIR"
-if [[ -r "${ZDOTDIR:-$HOME}/plugins.zsh" ]]; then
-	source "${ZDOTDIR:-$HOME}/plugins.zsh"
+for _dotfiles_config_file in plugins.zsh plugin-bundles.zsh; do
+	_dotfiles_config_file="${ZDOTDIR:-$HOME}/$_dotfiles_config_file"
+	if [[ -f $_dotfiles_config_file && -r $_dotfiles_config_file ]]; then
+		builtin source "$_dotfiles_config_file" || _dotfiles_startup_error=1
+	fi
+done
+unset _dotfiles_config_file
+if __dotfiles_require_plugin_config && (( $+functions[__dotfiles_read_loader] )); then
 	__dotfiles_read_loader || :
+else
+	_dotfiles_startup_error=1
 fi
 
 ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="fg=8"
@@ -124,7 +149,9 @@ if [[ -n ${HOMEBREW_PREFIX-} && -d $HOMEBREW_PREFIX/share/zsh/site-functions ]];
 	fpath+=("$HOMEBREW_PREFIX/share/zsh/site-functions")
 fi
 if [[ -n ${_dotfiles_bundle_completion-} ]]; then
+	ZSH=$_dotfiles_omz_root
 	: ${ZSH_CACHE_DIR:=$ZSHDATADIR/antidote/omz-cache}
+	: ${ZSH_CUSTOM:=$ZSH/custom}
 	builtin eval "$_dotfiles_bundle_completion" || :
 fi
 unset _dotfiles_bundle_completion
@@ -147,18 +174,26 @@ if (( $+terminfo[colors] )) && (( $terminfo[colors] >= 256 )); then
 	fi
 fi
 
+function __dotfiles_update_lscolors()
+{
+	local directory=${LS_COLORS_DIR:-$ZSHDATADIR/LS_COLORS}
+	if [[ $1 == optional && ! -e $directory && ! -L $directory ]]; then
+		return 0
+	fi
+	if [[ ! -d $directory/.git && ! -f $directory/.git ]]; then
+		print -ru2 -- "update-lscolors: No LS_COLORS checkout at $directory"
+		return 1
+	fi
+	command git -C "$directory" pull --rebase
+}
+
 function update-lscolors()
 {
 	if (( $# )); then
 		print -ru2 -- 'Usage: update-lscolors'
 		return 2
 	fi
-	local directory=${LS_COLORS_DIR:-$ZSHDATADIR/LS_COLORS}
-	if [[ ! -d $directory/.git ]]; then
-		print -ru2 -- "update-lscolors: No LS_COLORS checkout at $directory"
-		return 1
-	fi
-	command git -C "$directory" pull --rebase
+	__dotfiles_update_lscolors required
 }
 #}}}
 
@@ -174,11 +209,17 @@ if [[ -o interactive ]] && (( $+commands[fzf] )); then
 fi
 
 zmodload -i zsh/complist 2>/dev/null || :
-if (( $+functions[__dotfiles_compinit] )); then
-	__dotfiles_compinit || :
-else
-	autoload -Uz compinit
-	compinit -i -D || :
+if ! {
+	if (( $+functions[__dotfiles_compinit] )); then
+		__dotfiles_compinit
+	else
+		autoload -Uz compinit
+		compinit -i -D
+	fi
+} || (( ! $+functions[compdef] )); then
+	print -ru2 -- 'dotfiles: completion initialization failed. Check the startup errors and start a new Zsh session.'
+	_dotfiles_startup_error=1
+	unset _dotfiles_bundle_plugins
 fi
 
 if [[ ${_SYSENV_DIST} == "ubuntu" ]]; then
@@ -197,12 +238,21 @@ if [[ ${_SYSENV_DIST} == "ubuntu" ]]; then
 fi
 
 if (( $+functions[compdef] )) && [[ -n ${_dotfiles_bundle_plugins-} ]]; then
-	if [[ ! -d $ZSH_CACHE_DIR ]]; then
-		command mkdir -p -- "$ZSH_CACHE_DIR"
+	# Antidote's directory bundle adds lib to fpath while sourcing it.
+	# Load it only if compinit accepted that directory in the first place.
+	if [[ -d $ZSH/lib ]] && (( ${fpath[(Ie)$ZSH/lib]} )); then
+		if [[ ! -d $ZSH_CACHE_DIR ]]; then
+			command mkdir -p -- "$ZSH_CACHE_DIR"
+		fi
+		__dotfiles_save_omz_widgets || :
+		builtin eval "$_dotfiles_bundle_plugins" || :
+		__dotfiles_restore_omz_widgets
+	else
+		print -ru2 -- 'dotfiles: Oh My Zsh lib is missing or was excluded by completion security checks. Check the checkout and start a new Zsh session.'
+		_dotfiles_startup_error=1
 	fi
-	builtin eval "$_dotfiles_bundle_plugins" || :
 fi
-unset _dotfiles_bundle_plugins
+unset _dotfiles_omz_root _dotfiles_bundle_plugins
 
 # Apply our title formats after Oh My Zsh sets its defaults.
 ZSH_THEME_TERM_TITLE_IDLE="%n@%m: %~"
@@ -661,6 +711,19 @@ fi
 #}}}
 
 # Functions {{{
+function __dotfiles_package_arguments()
+{
+	if (( ! $# )); then
+		return 0
+	fi
+	if [[ $_SYSENV_OS == macos ]]; then
+		[[ $# == 1 && $1 == --greedy ]] && return 0
+		print -ru2 -- 'Usage: update-packages [--greedy] or update-system [--greedy]'
+	else
+		print -ru2 -- 'Usage: update-packages or update-system (no arguments). --greedy is macOS-only.'
+	fi
+	return 2
+}
 if [[ ${_SYSENV_DIST} == ubuntu || ${_SYSENV_DIST} == raspbian ]]; then
 	function clean-packages()
 	{
@@ -684,10 +747,7 @@ if [[ ${_SYSENV_DIST} == ubuntu || ${_SYSENV_DIST} == raspbian ]]; then
 
 	function update-packages()
 	{
-		if (( $# )); then
-			print -ru2 -- 'Usage: update-packages or update-system (no arguments). --greedy is macOS-only.'
-			return 2
-		fi
+		__dotfiles_package_arguments "$@" || return $?
 		retry sudo aptitude update || return $?
 		retry sudo aptitude -d -y upgrade || return $?
 		sudo DEBIAN_FRONTEND="noninteractive" aptitude -y upgrade || return $?
@@ -734,10 +794,7 @@ if [[ ${_SYSENV_OS} == "macos" ]]; then
 
 	function update-packages()
 	{
-		if (( $# )) && [[ $# != 1 || $1 != --greedy ]]; then
-			print -ru2 -- 'Usage: update-packages [--greedy] or update-system [--greedy]'
-			return 2
-		fi
+		__dotfiles_package_arguments "$@" || return $?
 		if ! whence -p brew >/dev/null; then
 			print -ru2 -- 'update-packages: Homebrew is unavailable. Skipping Homebrew update.'
 			return 0
@@ -769,14 +826,13 @@ function update-user()
 		print -ru2 -- 'Usage: update-user'
 		return 2
 	fi
+	__dotfiles_require_plugin_config || return $?
 	if __dotfiles_manager_missing; then
 		print -ru2 -- 'update-user: Skipping plugins. Run install-plugins to set up Antidote.'
 	else
 		update-plugins || return $?
 	fi
-	if [[ -v LS_COLORS_DIR ]]; then
-		update-lscolors || return $?
-	fi
+	__dotfiles_update_lscolors optional || return $?
 	if [[ -d $HOME/.vim_data/bundle ]] && (( $+commands[vim] )); then
 		command vim "+try | call DeinUpdate() | catch | echomsg v:exception | cquit | endtry" "+qall" || return $?
 	fi
@@ -789,10 +845,14 @@ if [[ $_SYSENV_OS == macos || $_SYSENV_DIST == (ubuntu|raspbian|synologydsm) ]];
 	function update-system()
 	{
 		if (( $+functions[update-packages] )); then
-			update-packages "$@" || return $?
+			__dotfiles_package_arguments "$@" || return $?
 		elif (( $# )); then
 			print -ru2 -- 'Usage: update-system (no arguments). --greedy is macOS-only.'
 			return 2
+		fi
+		__dotfiles_require_plugin_config || return $?
+		if (( $+functions[update-packages] )); then
+			update-packages "$@" || return $?
 		fi
 		update-user
 	}
@@ -968,12 +1028,12 @@ fi
 if [[ -o interactive && -r "${ZDOTDIR-$HOME}/cli-tools.zsh" ]]; then
 	source "${ZDOTDIR-$HOME}/cli-tools.zsh"
 fi
-# These plugins must see the final widgets and bindings. Keep highlighting last.
-if [[ -n ${_dotfiles_bundle_autosuggestions-} ]]; then
-	builtin eval "$_dotfiles_bundle_autosuggestions" || :
+# Autosuggestions and highlighting see the final widgets and bindings.
+if [[ -n ${_dotfiles_bundle_editor-} ]]; then
+	builtin eval "$_dotfiles_bundle_editor" || :
 fi
-if [[ -n ${_dotfiles_bundle_highlighting-} ]]; then
-	builtin eval "$_dotfiles_bundle_highlighting" || :
-fi
-unset _dotfiles_bundle_{autosuggestions,highlighting}
+unset _dotfiles_bundle_editor
+_dotfiles_zsh_status=$_dotfiles_startup_error
+unset _dotfiles_startup_error
+return "$_dotfiles_zsh_status"
 #  vim: set ft=zsh ts=4 sts=4 sw=4 tw=0 noet fdm=marker :

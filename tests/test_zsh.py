@@ -40,6 +40,9 @@ class ZshRegression(IsolatedTest):
         self.plugin_loader = self.plugin_root / 'loader.zsh'
         if loader:
             self.plugin_root.mkdir(parents=True)
+            omz = self.fixtures / 'omz'
+            (omz / 'lib').mkdir(parents=True)
+            self.env['TEST_OMZ_ROOT'] = str(omz)
             fixture = self.fixtures / 'ordinary.zsh'
             fixture.write_text('''
 (( $+functions[compdef] )) || return 90
@@ -54,10 +57,10 @@ source "$ZDOTDIR/plugins.zsh"
 __dotfiles_plugins_metadata "$(<"$ZDOTDIR/plugin-bundles.zsh")"
 print -r -- "$REPLY"
 cat <<'LOADER'
-typeset -g _dotfiles_bundle_completion='print -r -- paths >> "$HOME/startup-trace"'
+typeset -g _dotfiles_omz_root="$TEST_OMZ_ROOT"
+typeset -g _dotfiles_bundle_completion='fpath+=("$TEST_OMZ_ROOT/lib"); print -r -- paths >> "$HOME/startup-trace"'
 typeset -g _dotfiles_bundle_plugins='source "$TEST_ORDINARY_PLUGIN"'
-typeset -g _dotfiles_bundle_autosuggestions='print -r -- autosuggestions >> "$HOME/startup-trace"'
-typeset -g _dotfiles_bundle_highlighting='print -r -- highlighting >> "$HOME/startup-trace"'
+typeset -g _dotfiles_bundle_editor='print -rl -- autosuggestions highlighting >> "$HOME/startup-trace"'
 LOADER
 '''])
             self.plugin_loader.write_text(result.stdout)
@@ -347,6 +350,110 @@ attempt_command() {
         self.run_maintenance(
             'update-system', platform=('linux', 'ubuntu'), code=38,
             calls=(*APT_REFRESH_CALLS, snap_refresh))
+
+    def test_lscolors_updates_the_checkout_without_terminal_color(self):
+        self.isolate_maintenance()
+        self.env['TERM'] = 'dumb'
+        self.run_maintenance('update-user', calls=(*USER_UPDATE_CALLS, 'clean-system'))
+        self.run_maintenance('update-lscolors', calls=('update-lscolors',))
+        checkout = self.home / '.zsh_data/LS_COLORS'
+        (checkout / '.git').rmdir()
+        diagnostic = self.run_maintenance('update-user', calls=('update-plugins',), code=1)
+        self.assertIn('No LS_COLORS checkout', diagnostic)
+        checkout.rmdir()
+        self.run_maintenance('update-user', calls=(USER_UPDATE_CALLS[0], USER_UPDATE_CALLS[2], 'clean-system'))
+        self.assertIn('No LS_COLORS checkout', self.run_maintenance('update-lscolors', code=1))
+
+    def test_missing_plugin_config_stops_before_package_updates(self):
+        self.isolate_maintenance()
+        self.mock_brew()
+        for filename in ('plugins.zsh', 'plugin-bundles.zsh'):
+            with self.subTest(filename=filename):
+                config = self.shell_dir / filename
+                original = config.read_bytes()
+                for invalid in ('absent', 'empty'):
+                    with self.subTest(invalid=invalid):
+                        if invalid == 'absent':
+                            config.unlink()
+                        else:
+                            config.write_text('')
+                        for command in ('update-system', 'update-user'):
+                            diagnostic = self.run_maintenance(command, code=1)
+                            self.assertIn('Restore it with the dotfiles installer', diagnostic)
+                            self.assertNotIn('Skipping plugins', diagnostic)
+                        config.write_bytes(original)
+        self.assertIn('Restore it with the dotfiles installer', self.run_maintenance(
+            'update-system', code=1, setup='unfunction __dotfiles_plugin_command\n'))
+
+    def test_partial_startup_is_reported_and_is_not_repeated(self):
+        self.isolate_startup()
+        run = self.run_command([self.zsh, '-dfi', '-c', '''
+source "$HOME/.zshenv"
+readonly _SYSENV_OS=macos _SYSENV_DIST=''
+compinit() { print -r -- attempted; return 27; }
+source "$ZDOTDIR/.zshrc"
+[[ $? == 1 && -n $HISTFILE ]] || exit 10
+(( $+functions[update-user] && $+functions[install-plugins] )) || exit 11
+source "$ZDOTDIR/.zshrc"
+[[ $? == 1 ]]
+'''])
+        self.assertEqual(run.stdout.splitlines(), ['attempted'])
+        self.assertIn('completion initialization failed', run.stderr)
+        self.assertNotIn('plugins', (self.home / 'startup-trace').read_text().splitlines())
+
+    def test_omz_widgets_and_completion_audit_preserve_user_state(self):
+        self.isolate_startup()
+        unsafe = self.work / 'unaudited'
+        unsafe.mkdir()
+        (unsafe / '_unsafe_fixture').write_text('#compdef unsafe_fixture\n')
+        unsafe.chmod(0o777)
+        self.env['TEST_UNSAFE_FPATH'] = str(unsafe)
+        # Simulate OMZ's direct widgets and the path it adds with its library bundle.
+        ordinary = self.fixtures / 'ordinary.zsh'
+        ordinary.write_text(ordinary.read_text() + '''
+zle-line-init() { print -r -- unexpected-keypad; }
+zle-line-finish() { print -r -- unexpected-keypad; }
+zle -N zle-line-init
+zle -N zle-line-finish
+zle -N self-insert unexpected-magic
+zle -N bracketed-paste fixture-paste-magic
+fpath+=("$ZSH/lib")
+''')
+        self.mock_command('fzf', '''
+printf '%s\\n' 'fixture_fzf() { :; }'
+for widget in completion file-widget cd-widget history-widget; do
+    printf 'zle -N fzf-%s fixture_fzf\\n' "$widget"
+done
+''')
+        (self.home / '.zshenv.path').write_text('''
+fpath+=("$TEST_UNSAFE_FPATH")
+zle-line-init() { print -r -- user-init; }
+personal-finish() { return 0; }
+personal-insert() { return 0; }
+zle -N zle-line-init
+zle -N zle-line-finish personal-finish
+zle -N self-insert personal-insert
+bindkey -M emacs '^Xd' backward-char
+''')
+        result = self.run_command([self.zsh, '-dic', '''
+(( ! ${fpath[(Ie)$TEST_UNSAFE_FPATH]} && ! $+_comps[unsafe_fixture] )) || exit 10
+zstyle -a zle-line-init widgets init || exit 11
+zstyle -a zle-line-finish widgets finish || exit 12
+[[ $init[1] == *:user:zle-line-init && $init[2] == *:__dotfiles_keypad_start ]] || exit 13
+[[ $finish[1] == *:user:personal-finish && $finish[2] == *:__dotfiles_keypad_finish ]] || exit 14
+(( $#init == 2 && $#finish == 2 )) || exit 15
+[[ $(bindkey -M emacs '^Xd') == *backward-char ]] || exit 16
+[[ $widgets[self-insert] == user:personal-insert &&
+   $widgets[bracketed-paste] == user:fixture-paste-magic ]] || exit 17
+zle-line-init
+'''])
+        self.assertEqual(result.stdout.strip(), 'user-init')
+        (self.fixtures / 'omz/lib').chmod(0o777)
+        result = self.run_command([self.zsh, '-dic', '''
+(( ! ${fpath[(Ie)$ZSH/lib]} && $+functions[compdef] && $+functions[install-plugins] )) &&
+    [[ $widgets[self-insert] == user:personal-insert ]]
+'''])
+        self.assertIn('excluded by completion security checks', result.stderr)
 
     def test_zdotdir_guidance_never_runs_startup_hooks(self):
         for startup in (self.home / '.zshenv.path', self.work / '.zshenv'):
@@ -733,6 +840,7 @@ for old in system-refresh local-refresh package-refresh lscolors-refresh system-
 done
 '''
         dumps = set()
+        initial_dump = None
         for function, flags in (('_initial', '-dic'), ('_initial', '-dlic'), ('_other', '-dic')):
             with self.subTest(function=function, flags=flags):
                 if function == '_other':
@@ -748,6 +856,7 @@ done
                 current = set(self.completion_dumps())
                 if function == '_initial':
                     self.assertEqual(len(current), 1)
+                    initial_dump = legacy.parent / next(iter(current))
                     if dumps:
                         self.assertEqual(current, dumps)
                         self.assertNotIn(b'#files: 0\t', dump.read_bytes().splitlines()[0])
@@ -755,6 +864,14 @@ done
                     self.assertEqual(len(current), 2)
                     self.assertLess(dumps, current)
                 dumps = current
+        foreign = self.work / 'foreign-dump'
+        foreign.write_text('exit 93\n')
+        initial_dump.unlink()
+        initial_dump.symlink_to(foreign)
+        self.env['TEST_FPATH'] = str(self.work / 'initial')
+        self.run_command([self.zsh, '-dic', script, 'completion', '_initial'])
+        self.assertTrue(initial_dump.is_symlink())
+        self.assertEqual(foreign.read_text(), 'exit 93\n')
         self.assertEqual(legacy.read_text(), 'legacy dump')
         self.assertFalse(self.plugin_root.exists())
         self.run_command([self.zsh, '-dc', '(( ! $+functions[install-plugins] && ! $+functions[compdef] ))'])
@@ -774,6 +891,11 @@ antidote() {
     [[ $ANTIDOTE_CONFIG == /dev/null && $ANTIDOTE_HOME == "$HOME/.zsh_data/antidote/repos" ]] || return 71
     case $1 in
         --version) return 0 ;;
+        path)
+            [[ -d "$ANTIDOTE_HOME/$2" ]] || return 71
+            print -r -- "$ANTIDOTE_HOME/$2"
+            return 0
+            ;;
         update)
             if [[ $TEST_PLUGIN_FAILURE == update ]]; then return 42; fi
             return 0
@@ -793,30 +915,40 @@ antidote() {
                 conditional:*) condition=${arg#conditional:} ;;
             esac
         done
-        entry=$repo$subdir
+        entry="${repo}${subdir}"
+        entry=${entry%/.}
         print -r -- "$line" >> "$HOME/bundles-trace"
-        if [[ $kind == fpath ]]; then
+        if [[ $kind == (clone|fpath) ]]; then
             mkdir -p -- "$entry" || return 72
             if [[ $entry == */ollama_zsh_completion ]]; then
                 print -r -- '#compdef ollama' > "$entry/_ollama_fixture"
             fi
+        elif [[ $entry == */lib ]]; then
+            print -r -- 'print -r -- first >>| "$HOME/library-trace"; typeset -g fixture_library=ready' > "$entry/first.zsh"
+            print -r -- '[[ $fixture_library == ready ]] && print -r -- last >>| "$HOME/library-trace"' > "$entry/last.zsh"
         elif [[ $TEST_PLUGIN_FAILURE != missing-file || $entry != *zsh-autosuggestions.zsh ]]; then
             mkdir -p -- "${entry:h}" || return 73
-            if [[ $entry == *ollama_zsh_completion.plugin.zsh ]]; then
-                print -r -- 'alias ollama_fixture=fixture' > "$entry"
-            else
-                print -r -- ':' > "$entry"
-            fi
+            case $entry in
+                *zsh-autosuggestions.zsh) print -r -- '[[ -z ${TEST_FAILED_EDITOR-} ]] || return 23' > "$entry" ;;
+                *zsh-syntax-highlighting.zsh) print -r -- 'typeset -gi fixture_highlight_loaded=1' > "$entry" ;;
+                *) print -r -- ':' > "$entry" ;;
+            esac
         fi
         if [[ $TEST_PLUGIN_FAILURE == syntax && $entry == *zsh-autosuggestions.zsh ]]; then
             print -r -- 'if ('
             return 0
         fi
+        [[ $kind != clone ]] || continue
         [[ -z $condition ]] || print -r -- "if $condition; then"
-        if [[ $kind == fpath ]]; then
+        if [[ $kind == fpath || $entry == */lib ]]; then
             print -r -- 'fpath+=('${(q)entry}')'
-        else
-            print -r -- "source ${(q)entry}"
+        fi
+        if [[ $kind == source ]]; then
+            if [[ $entry == */lib ]]; then
+                print -rl -- "source ${(q)entry}/first.zsh" "source ${(q)entry}/last.zsh"
+            else
+                print -r -- "source ${(q)entry}"
+            fi
         fi
         [[ -z $condition ]] || print -r -- fi
     done
@@ -867,30 +999,36 @@ source "$ZDOTDIR/.zshrc"
         self.assertNotIn('debian', bundles.read_text())
         self.assertEqual(trace.read_text().splitlines().count('clone'), 1)
         self.assertFalse(self.completion_dumps())
+        self.env['TEST_FAILED_EDITOR'] = '1'
+        shell('(( fixture_highlight_loaded ))')
+        del self.env['TEST_FAILED_EDITOR']
 
         self.mock_command('ollama', 'exit 99')
-        shell('(( ! $+aliases[ollama_fixture] && ! $+_comps[ollama] ))')
+        shell('(( ! $+_comps[ollama] ))')
         shell(r"""
 alias git=false zsh=false
 git() { return 98; }
 zsh() { return 98; }
 install-plugins && [[ $aliases[git] == false && $aliases[zsh] == false ]] &&
-    (( $+functions[git] && $+functions[zsh] && ! $+aliases[ollama_fixture] ))
+    (( $+functions[git] && $+functions[zsh] && ! $+_comps[ollama] ))
 """)
         self.assertIn('branch:main kind:fpath', bundles.read_text())
         self.assertEqual(trace.read_text().splitlines().count('clone'), 1)
         self.assertNotIn('update', trace.read_text().splitlines())
 
+        library_trace = self.home / 'library-trace'
+        library_trace.write_text('')
         before = trace.read_bytes()
         for _ in range(2):
-            shell('[[ ${_comps[ollama]} == _ollama_fixture && -n $aliases[ollama_fixture] ]]')
+            shell('[[ ${_comps[ollama]} == _ollama_fixture && $fixture_library == ready ]] && source "$ZDOTDIR/.zshrc"')
+        self.assertEqual(library_trace.read_text().splitlines(), ['first', 'last'] * 2)
         self.env['TEST_OLLAMA'] = str(self.bin / 'ollama')
         shell('''
 [[ ${_comps[ollama]} == _ollama_fixture ]] &&
     command rm -- "$TEST_OLLAMA" &&
-    command zsh -dic '(( ! $+aliases[ollama_fixture] && ! $+_comps[ollama] ))'
+    command zsh -dic '(( ! $+_comps[ollama] ))'
 ''')
-        shell('(( ! $+aliases[ollama_fixture] && ! $+_comps[ollama] ))')
+        shell('(( ! $+_comps[ollama] ))')
         self.assertEqual(before, trace.read_bytes())
         self.assertEqual((legacy / 'state').read_text(), 'Antigen state')
 
@@ -911,6 +1049,15 @@ install-plugins && [[ $aliases[git] == false && $aliases[zsh] == false ]] &&
         self.assertEqual(self.completion_dumps(), dumps)
         unavailable.rename(manager_source)
 
+        git_dir = manager / '.git'
+        relocated_git = self.work / 'old-manager-git'
+        git_dir.rename(relocated_git)
+        git_dir.symlink_to(relocated_git, target_is_directory=True)
+        self.assertIn('Incomplete Antidote installation', shell('update-plugins', 1).stderr)
+        self.assertEqual(self.completion_dumps(), dumps)
+        git_dir.unlink()
+        relocated_git.rename(git_dir)
+
         self.env['TEST_PLUGIN_FAILURE'] = 'update'
         shell('update-plugins', 42)
         self.assertFalse(self.completion_dumps())
@@ -922,7 +1069,8 @@ install-plugins && [[ $aliases[git] == false && $aliases[zsh] == false ]] &&
             with self.subTest(failure=failure):
                 self.env['TEST_PLUGIN_FAILURE'] = failure
                 (self.plugin_root / 'repos/zsh-users/zsh-autosuggestions/zsh-autosuggestions.zsh').unlink()
-                self.assertIn('invalid autosuggestions', shell('install-plugins', 1).stderr)
+                error = 'Missing plugin target in editor' if failure == 'missing-file' else 'invalid editor bundle'
+                self.assertIn(error, shell('install-plugins', 1).stderr)
                 self.assertFalse(self.completion_dumps())
                 self.assertEqual(self.plugin_loader.read_bytes(), published)
                 self.assertFalse(lock.exists())
