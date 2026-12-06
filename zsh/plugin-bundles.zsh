@@ -5,6 +5,7 @@ function __dotfiles_omz_sudo() { __dotfiles_macos || __dotfiles_ubuntu; }
 function __dotfiles_tmux() { (( $+commands[tmux] )); }
 function __dotfiles_docker() { (( $+commands[docker] )); }
 function __dotfiles_ollama() { (( $+commands[ollama] )); }
+function __dotfiles_lscolors() { (( ${terminfo[colors]:-0} >= 256 )); }
 function __dotfiles_synology() { [[ $_SYSENV_DIST == synologydsm ]]; }
 function __dotfiles_liquidprompt() { ! __dotfiles_synology; }
 function __dotfiles_tmux_metrics() { __dotfiles_tmux && ! __dotfiles_macos && ! __dotfiles_synology; }
@@ -29,6 +30,8 @@ function __dotfiles_bundles()
 	case $1 in
 		completion)
 			__dotfiles_add_bundles "$omz" '' 'kind:fpath' lib
+			__dotfiles_add_bundles trapd00r/LS_COLORS '' \
+				'conditional:__dotfiles_lscolors' lscolors.sh
 			# The brew plugin adds its completion directory and defines aliases.
 			# It does not need compdef, so include its paths in the audit.
 			__dotfiles_add_bundles "$omz" __dotfiles_macos '' plugins/brew/brew.plugin.zsh

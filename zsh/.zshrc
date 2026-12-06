@@ -159,6 +159,7 @@ ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE=80
 if [[ -n ${HOMEBREW_PREFIX-} && -d $HOMEBREW_PREFIX/share/zsh/site-functions ]]; then
 	fpath+=("$HOMEBREW_PREFIX/share/zsh/site-functions")
 fi
+zmodload zsh/terminfo 2>/dev/null || :
 if [[ -n ${_dotfiles_bundle_completion-} ]]; then
 	ZSH=$_dotfiles_omz_root
 	: ${ZSH_CACHE_DIR:=$ZSHDATADIR/antidote/omz-cache}
@@ -167,46 +168,6 @@ if [[ -n ${_dotfiles_bundle_completion-} ]]; then
 	builtin eval "$_dotfiles_bundle_completion" || :
 fi
 unset _dotfiles_bundle_completion
-#}}}
-
-# LS_COLORS configuration {{{
-# only available for 256 color terminals
-zmodload zsh/terminfo 2>/dev/null || :
-
-if (( $+terminfo[colors] )) && (( $terminfo[colors] >= 256 )); then
-	LS_COLORS_DIR="$ZSHDATADIR/LS_COLORS"
-	if [[ ! -d $LS_COLORS_DIR/.git ]]; then
-		git clone https://github.com/trapd00r/LS_COLORS.git $LS_COLORS_DIR
-	fi
-
-	if (( $+commands[dircolors] )); then
-		eval $( dircolors -b $LS_COLORS_DIR/LS_COLORS )
-	elif (( $+commands[gdircolors] )); then
-		eval $( gdircolors -b $LS_COLORS_DIR/LS_COLORS )
-	fi
-fi
-
-function __dotfiles_update_lscolors()
-{
-	local directory=${LS_COLORS_DIR:-$ZSHDATADIR/LS_COLORS}
-	if [[ $1 == optional && ! -e $directory && ! -L $directory ]]; then
-		return 0
-	fi
-	if [[ ! -d $directory/.git && ! -f $directory/.git ]]; then
-		print -ru2 -- "update-lscolors: No LS_COLORS checkout at $directory"
-		return 1
-	fi
-	command git -C "$directory" pull --rebase
-}
-
-function update-lscolors()
-{
-	if (( $# )); then
-		print -ru2 -- 'Usage: update-lscolors'
-		return 2
-	fi
-	__dotfiles_update_lscolors required
-}
 #}}}
 
 # Distinguish compinit's default Ctrl-X d from a key that was already in use.
@@ -861,7 +822,6 @@ function update-user()
 	else
 		update-plugins || return $?
 	fi
-	__dotfiles_update_lscolors optional || return $?
 	if [[ -d $HOME/.vim_data/bundle ]] && (( $+commands[vim] )); then
 		command vim "+try | call DeinUpdate() | catch | echomsg v:exception | cquit | endtry" "+qall" || return $?
 	fi

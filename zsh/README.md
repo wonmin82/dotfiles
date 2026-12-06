@@ -165,8 +165,24 @@ installer requires a build and elevated installation.
 
 Normal shell startup reads the published loader and runs completion initialization
 once with Zsh's security checks. A missing or mismatched loader leaves a usable
-shell and prints installation guidance. Shell startup still uses the existing
-LS_COLORS bootstrap policy.
+shell and prints installation guidance.
+
+Antidote manages `trapd00r/LS_COLORS` through `install-plugins` and `update-plugins`
+regardless of the maintenance terminal. Normal shell startup does not download
+the repository. A compatible loader sources its upstream `lscolors.sh` before
+completion color setup when the current terminal's terminfo reports at least
+256 colors. With fewer or unknown colors, the shell keeps any inherited
+`LS_COLORS` value.
+
+After installing the updated dotfiles, run `install-plugins && exec zsh` to
+rebuild the loader with this declaration. `update-plugins` replaces
+`update-lscolors`. The legacy `$ZSHDATADIR/LS_COLORS` checkout stays in place
+for reference. Antidote prepares a separate checkout, and local customizations
+from the legacy checkout are not carried over automatically.
+
+The upstream script orders rules differently from `dircolors`. For names that
+match multiple rules, such as `Cargo.toml`, `*.lagda.md`, and `*.warc`, GNU
+`ls` or Zsh completion may select a different color after the migration.
 
 Antidote prepares the repositories and generates the three loader stages for
 completion paths, plugins, and ZLE. The plugin stage uses Antidote's `path:lib`
@@ -242,7 +258,7 @@ update-system --greedy && exec zsh  # macOS
 | `system-refresh` | `update-system` | macOS, Ubuntu, Raspbian, DSM |
 | `local-refresh` | `update-user` | All supported Zsh platforms |
 | `package-refresh` | `update-packages` | macOS, Ubuntu, Raspbian |
-| `lscolors-refresh` | `update-lscolors` | Any platform with the LS_COLORS checkout |
+| `lscolors-refresh`, `update-lscolors` | `update-plugins` | All supported Zsh platforms |
 | `system-clean` | `clean-system` | macOS, Ubuntu, Raspbian |
 | `package-cleanup` | `clean-packages` | macOS, Ubuntu, Raspbian |
 | | `install-plugins` | All supported Zsh platforms |
@@ -252,15 +268,11 @@ update-system --greedy && exec zsh  # macOS
 Use the current command names directly. Compatibility aliases are unavailable.
 Python user-pip and Rust-specific updates have been removed from these commands.
 
-`update-user` updates Antidote and its plugins, applicable LS_COLORS and Vim
+`update-user` updates Antidote and its plugins (including LS_COLORS), updates Vim
 plugins, and runs local cleanup where supported. If Antidote has never been
 installed, it prints installation guidance and continues. It stops on a damaged
 manager or a failed maintenance step. `update-system` runs the supported package
 update before `update-user`. DSM runs only the user updates.
-
-`update-user` checks the LS_COLORS checkout even in terminals without color.
-It skips an absent checkout and reports a damaged checkout or failed Git pull.
-Direct `update-lscolors` also reports when the checkout is absent.
 
 On macOS, `update-packages` runs `brew update`, `brew outdated`, `brew upgrade`,
 and `brew cleanup` in order. `update-packages` and `update-system` accept a

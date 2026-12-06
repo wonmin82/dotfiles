@@ -176,7 +176,7 @@ function __dotfiles_make_loader()
 				checkouts[$repo]=$(antidote path "$repo") || return $?
 			fi
 			entry=$checkouts[$repo]/$bundle_paths[i]
-			if [[ $entry == (*'.zsh'|*'.zsh-theme') ]]; then
+			if [[ $entry == (*'.zsh'|*'.zsh-theme'|*'.sh') ]]; then
 				[[ -f $entry && -r $entry ]] && continue
 			elif [[ -d $entry && -r $entry && -x $entry ]]; then
 				continue
