@@ -98,7 +98,8 @@ export CDPATH
 
 fpath=( "$fpath[@]" )
 typeset -U fpath
-export FPATH
+# Let each new Zsh session select its own completion paths.
+typeset +x FPATH
 
 path=(
 "$HOME/.local/bin"

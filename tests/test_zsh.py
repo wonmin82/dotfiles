@@ -38,7 +38,6 @@ class ZshRegression(IsolatedTest):
     def isolate_startup(self, on_plugins='', *, loader=True):
         self.plugin_root = self.home / '.zsh_data/antidote'
         self.plugin_loader = self.plugin_root / 'loader.zsh'
-        self.dump = self.home / '.zsh_data/.zcompdump-dotfiles'
         if loader:
             self.plugin_root.mkdir(parents=True)
             fixture = self.fixtures / 'ordinary.zsh'
@@ -70,6 +69,9 @@ LOADER
                         .replace('/opt/homebrew', str(self.work / 'arm'))
                         .replace('/usr/local', str(self.work / 'intel'))
                         .replace('/usr/bin/uname -m', 'uname -m'))
+
+    def completion_dumps(self):
+        return {dump.name: dump.read_bytes() for dump in self.plugin_root.parent.glob('.zcompdump-dotfiles.*')}
 
     def isolate_maintenance(self):
         self.isolate_startup()
@@ -713,7 +715,7 @@ mode=dirty
         self.isolate_startup(loader=False)
         self.assertFalse(self.plugin_root.exists())
         (self.bin / 'git').unlink()
-        legacy = self.dump.with_name('.zcompdump')
+        legacy = self.plugin_root.parent / '.zcompdump'
         legacy.write_text('legacy dump')
         for directory, function in ((self.work / 'initial', '_initial'), (self.work / 'other', '_other')):
             directory.mkdir()
@@ -730,17 +732,29 @@ for old in system-refresh local-refresh package-refresh lscolors-refresh system-
     if whence "$old" >/dev/null; then exit 15; fi
 done
 '''
-        dump_inode = None
+        dumps = set()
         for function, flags in (('_initial', '-dic'), ('_initial', '-dlic'), ('_other', '-dic')):
             with self.subTest(function=function, flags=flags):
                 if function == '_other':
                     self.env['TEST_FPATH'] = str(self.work / 'other')
+                if flags == '-dlic':
+                    # Force Zsh to regenerate the selected dump in its native format.
+                    dump = legacy.parent / next(iter(dumps))
+                    contents = re.sub(rb'^#files: \d+', b'#files: 0', dump.read_bytes())
+                    self.assertTrue(contents.startswith(b'#files: 0'))
+                    dump.write_bytes(contents)
                 result = self.run_command([self.zsh, flags, script, 'completion', function])
                 self.assertIn('Run install-plugins', result.stderr)
-                self.assertIn(self.env['TEST_FPATH'], self.dump.read_text().splitlines()[-1])
-                if flags == '-dlic':
-                    self.assertEqual(self.dump.stat().st_ino, dump_inode)
-                dump_inode = self.dump.stat().st_ino
+                current = set(self.completion_dumps())
+                if function == '_initial':
+                    self.assertEqual(len(current), 1)
+                    if dumps:
+                        self.assertEqual(current, dumps)
+                        self.assertNotIn(b'#files: 0\t', dump.read_bytes().splitlines()[0])
+                else:
+                    self.assertEqual(len(current), 2)
+                    self.assertLess(dumps, current)
+                dumps = current
         self.assertEqual(legacy.read_text(), 'legacy dump')
         self.assertFalse(self.plugin_root.exists())
         self.run_command([self.zsh, '-dc', '(( ! $+functions[install-plugins] && ! $+functions[compdef] ))'])
@@ -852,7 +866,7 @@ source "$ZDOTDIR/.zshrc"
         self.assertNotIn('ollama', bundles.read_text())
         self.assertNotIn('debian', bundles.read_text())
         self.assertEqual(trace.read_text().splitlines().count('clone'), 1)
-        self.assertFalse(self.dump.exists())
+        self.assertFalse(self.completion_dumps())
 
         self.mock_command('ollama', 'exit 99')
         shell('(( ! $+aliases[ollama_fixture] && ! $+_comps[ollama] ))')
@@ -870,31 +884,36 @@ install-plugins && [[ $aliases[git] == false && $aliases[zsh] == false ]] &&
         before = trace.read_bytes()
         for _ in range(2):
             shell('[[ ${_comps[ollama]} == _ollama_fixture && -n $aliases[ollama_fixture] ]]')
-        (self.bin / 'ollama').unlink()
+        self.env['TEST_OLLAMA'] = str(self.bin / 'ollama')
+        shell('''
+[[ ${_comps[ollama]} == _ollama_fixture ]] &&
+    command rm -- "$TEST_OLLAMA" &&
+    command zsh -dic '(( ! $+aliases[ollama_fixture] && ! $+_comps[ollama] ))'
+''')
         shell('(( ! $+aliases[ollama_fixture] && ! $+_comps[ollama] ))')
         self.assertEqual(before, trace.read_bytes())
         self.assertEqual((legacy / 'state').read_text(), 'Antigen state')
 
-        dump = self.dump.read_bytes()
+        dumps = self.completion_dumps()
         published = self.plugin_loader.read_bytes()
         self.env['TEST_GIT_VERSION'] = '2.28.0'
         self.assertIn('Git 2.29+', shell('update-plugins', 1).stderr)
-        self.assertEqual(self.dump.read_bytes(), dump)
+        self.assertEqual(self.completion_dumps(), dumps)
         self.env['TEST_GIT_VERSION'] = '2.29.0'
         lock.mkdir()
         self.assertIn('active plugin maintenance operation', shell('install-plugins', 1).stderr)
-        self.assertEqual(self.dump.read_bytes(), dump)
+        self.assertEqual(self.completion_dumps(), dumps)
         lock.rmdir()
         manager_source = manager / 'antidote.zsh'
         unavailable = manager_source.with_suffix('.away')
         manager_source.rename(unavailable)
         self.assertIn('Incomplete Antidote installation', shell('update-user', 1).stderr)
-        self.assertEqual(self.dump.read_bytes(), dump)
+        self.assertEqual(self.completion_dumps(), dumps)
         unavailable.rename(manager_source)
 
         self.env['TEST_PLUGIN_FAILURE'] = 'update'
         shell('update-plugins', 42)
-        self.assertFalse(self.dump.exists())
+        self.assertFalse(self.completion_dumps())
         self.assertEqual(self.plugin_loader.read_bytes(), published)
         self.assertFalse(lock.exists())
 
@@ -904,7 +923,7 @@ install-plugins && [[ $aliases[git] == false && $aliases[zsh] == false ]] &&
                 self.env['TEST_PLUGIN_FAILURE'] = failure
                 (self.plugin_root / 'repos/zsh-users/zsh-autosuggestions/zsh-autosuggestions.zsh').unlink()
                 self.assertIn('invalid autosuggestions', shell('install-plugins', 1).stderr)
-                self.assertFalse(self.dump.exists())
+                self.assertFalse(self.completion_dumps())
                 self.assertEqual(self.plugin_loader.read_bytes(), published)
                 self.assertFalse(lock.exists())
                 self.env['TEST_PLUGIN_FAILURE'] = ''

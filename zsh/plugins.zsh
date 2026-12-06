@@ -36,40 +36,21 @@ function __dotfiles_read_loader()
 
 function __dotfiles_compinit()
 {
-	local dump=$ZSHDATADIR/.zcompdump-dotfiles
-	local lock=$ZSHDATADIR/antidote/maintenance.lock
-	local signature="# dotfiles fpath ${(qqqq)FPATH}" contents staging
+	local lock=$ZSHDATADIR/antidote/maintenance.lock checksum
+	local -a fields
 
 	autoload -Uz compinit
-	if [[ -e $lock || -L $lock ]]; then
-		compinit -i -D
-		return $?
-	fi
-	if [[ -f $dump && -r $dump && ! -e $dump.zwc ]]; then
-		contents=$(<"$dump")
-		if [[ ${contents##*$'\n'} == "$signature" ]]; then
-			compinit -i -d "$dump"
+	if [[ ! -e $lock && ! -L $lock ]] && (( $+commands[cksum] )) &&
+			checksum=$(command cksum <<< "${(j: :)${(@qqqq)fpath}}"); then
+		fields=(${=checksum})
+		if [[ $#fields == 2 && $fields[1] == <-> && $fields[2] == <-> ]]; then
+			# Separate equally sized completion sets without modifying Zsh's
+			# dump format. Zsh still checks file counts, version, and security.
+			compinit -i -d "$ZSHDATADIR/.zcompdump-dotfiles.$fields[1].$fields[2]"
 			return $?
 		fi
 	fi
-
-	# Let Zsh build the dump. Attach the exact search path before publishing it
-	# so equally sized sets of different completions do not share a dump.
-	if ! staging=$(command mktemp -d "$ZSHDATADIR/.compinit.XXXXXXXX"); then
-		compinit -i -D
-		return $?
-	fi
-	{
-		compinit -i -d "$staging/dump" || return $?
-		if [[ -f $staging/dump && ! -e $lock && ! -L $lock ]]; then
-			print -r -- "$signature" >> "$staging/dump" &&
-				command mv -f -- "$staging/dump" "$dump"
-		fi
-		_comp_dumpfile=$dump
-	} always {
-		command rm -f -- "$staging/dump"
-		command rmdir -- "$staging"
-	}
+	compinit -i -D
 }
 
 function __dotfiles_plugin_command()
@@ -169,7 +150,13 @@ config=${0:A:h}
 root=$ZSHDATADIR/antidote
 manager=$root/manager
 lock=$root/maintenance.lock
-dump=$ZSHDATADIR/.zcompdump-dotfiles
+
+function __dotfiles_invalidate_completion()
+{
+	local prefix=$ZSHDATADIR/.zcompdump-dotfiles
+	command rm -f -- "$prefix".<->.<->(N) "$prefix".<->.<->.zwc(N)
+}
+
 if [[ $operation == update ]] && __dotfiles_manager_missing; then
 	__dotfiles_plugin_error 'Antidote is missing. Run install-plugins first.'
 	exit 1
@@ -196,7 +183,7 @@ invalidate_dump=0
 trap '
 	exit_status=$?
 	if (( invalidate_dump )); then
-		command rm -f -- "$dump" "$dump.zwc" || exit_status=1
+		__dotfiles_invalidate_completion || exit_status=1
 	fi
 	command rm -rf -- "$lock" || exit_status=1
 	exit "$exit_status"
@@ -230,7 +217,7 @@ zstyle ':antidote:snapshot:automatic' enabled no
 builtin source "$manager/antidote.zsh" && antidote --version >/dev/null ||
 	{ __dotfiles_plugin_error "Cannot initialize Antidote at $manager. See the Zsh guide for recovery."; exit 1; }
 
-command rm -f -- "$dump" "$dump.zwc" || exit $?
+__dotfiles_invalidate_completion || exit $?
 invalidate_dump=1
 if [[ $operation == update ]]; then
 	antidote update || exit $?

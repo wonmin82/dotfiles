@@ -15,7 +15,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = (
-    'awk', 'bash', 'cat', 'chgrp', 'chmod', 'cmp', 'cp', 'cut', 'date', 'dirname',
+    'awk', 'bash', 'cat', 'chgrp', 'chmod', 'cksum', 'cmp', 'cp', 'cut', 'date', 'dirname',
     'env', 'find', 'getent', 'grep', 'head', 'id', 'infocmp', 'ln', 'mkdir', 'mkfifo',
     'mktemp', 'mv', 'ps', 'readlink', 'rm', 'rmdir', 'sed', 'sh', 'sleep', 'sort',
     'stat', 'stty', 'tail', 'touch', 'tr', 'uname', 'wc', 'which', 'whoami',

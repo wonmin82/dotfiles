@@ -123,8 +123,8 @@ set -wg pane-border-status off
 ## Install and update Zsh plugins
 
 The dotfiles installer deploys the Zsh configuration and plugin declarations.
-After running it, open a new Zsh session and run the following for first-time
-setup or to migrate from Antigen.
+After running it, open a fresh terminal or SSH login session and run the
+following in Zsh for first-time setup or to migrate from Antigen.
 
 ```zsh
 install-plugins && exec zsh
@@ -184,9 +184,10 @@ LS_COLORS bootstrap policy.
   unique backup location, then retry. A new shell can start while maintenance
   is running.
 - To rebuild completion manually, wait for plugin maintenance to finish.
-  Remove `"$ZSHDATADIR/.zcompdump-dotfiles"` and its optional `.zwc` file,
-  then open a new interactive shell. Zsh rebuilds its dump with the active
-  completion paths. Leave the old Antigen `.zcompdump` in place for rollback.
+  Dotfiles names its dumps `.zcompdump-dotfiles.<checksum>.<size>` under
+  `$ZSHDATADIR`, using the active completion search path. Remove just these
+  dumps and any matching `.zwc` files, then open a new interactive shell.
+  Leave the old Antigen `.zcompdump` in place for rollback.
 
 A failed operation keeps the last published loader. Its referenced plugin
 files can already have changed. Antidote automatic snapshots are disabled.
