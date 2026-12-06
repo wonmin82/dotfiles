@@ -15,17 +15,18 @@ function __dotfiles_plugins_metadata()
 function __dotfiles_read_loader()
 {
 	local config=${ZDOTDIR:-$HOME} loader=$ZSHDATADIR/antidote/loader.zsh
-	local content declarations REPLY
+	local declarations REPLY
+	local -a loader_lines
 	unset _dotfiles_bundle_{completion,plugins,autosuggestions,highlighting}
 	if [[ -f $loader && -r $loader && -r $config/plugin-bundles.zsh ]]; then
-		content=$(<"$loader")
+		loader_lines=("${(@f)$(<"$loader")}")
 		declarations=$(<"$config/plugin-bundles.zsh")
 		__dotfiles_plugins_metadata "$declarations"
-		if [[ ${content%%$'\n'*} == "$REPLY" ]] &&
+		if [[ ${loader_lines[1]-} == "$REPLY" ]] &&
 				builtin eval "$declarations" &&
-				builtin eval "${content#*$'\n'}" &&
-				[[ -n $_dotfiles_bundle_completion && -n $_dotfiles_bundle_plugins &&
-				   -n $_dotfiles_bundle_autosuggestions && -n $_dotfiles_bundle_highlighting ]]; then
+				builtin eval "${(F)loader_lines[2,-1]}" &&
+				[[ -n ${_dotfiles_bundle_completion-} && -n ${_dotfiles_bundle_plugins-} &&
+				   -n ${_dotfiles_bundle_autosuggestions-} && -n ${_dotfiles_bundle_highlighting-} ]]; then
 			return 0
 		fi
 	fi
