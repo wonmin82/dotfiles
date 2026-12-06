@@ -37,9 +37,9 @@ function __dotfiles_bundles()
 				'kind:fpath pre:__dotfiles_docker_completion_cache' plugins/docker/completions
 			# The _ollama file registers with compinit. The startup script
 			# only adds the path and registers the same completion.
-			__dotfiles_add_bundles ocodo/ollama_zsh_completion __dotfiles_ollama 'branch:main kind:fpath' .
+			__dotfiles_add_bundles "$ollama" __dotfiles_ollama 'branch:main kind:fpath' .
 			# The upstream script builds and runs sudo. Prepare the source only.
-			__dotfiles_add_bundles thewtex/tmux-mem-cpu-load __dotfiles_tmux_metrics 'kind:clone' .
+			__dotfiles_add_bundles "$tmux_metrics" __dotfiles_tmux_metrics 'kind:clone' .
 			;;
 		plugins)
 			__dotfiles_add_bundles "$omz" '' '' lib \

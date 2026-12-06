@@ -203,10 +203,19 @@ outside the supported workflow.
 
 A failed operation keeps the last published loader. The compatibility check
 compares its format and declarations. Generation checks Antidote's result,
-Zsh syntax, and declared paths before publication. Later changes to a repository
-can break a previously validated loader or cause errors while a plugin runs.
+Zsh syntax, and declared paths before publication. It also checks the tracked
+Ollama completion file and the tmux metrics source checkout when applicable.
+Docker completion can use the upstream plugin's generated cache.
+Later changes to a repository can break a previously validated loader or cause
+errors while a plugin runs.
 The published loader can still point to those changed plugin files. Antidote
 automatic snapshots are disabled.
+
+If a required dotfiles startup step fails, the shell reports the step and
+continues with the features it can initialize. Correct the reported problem
+and start a new Zsh session. Re-sourcing the configuration in the same session
+returns the original startup status.
+
 For manual version recovery, use `git -C <checkout> status` and
 `git -C <checkout> reflog` in the affected checkout. Save local changes, then
 check out the known-good revision if it is present and rebuild with

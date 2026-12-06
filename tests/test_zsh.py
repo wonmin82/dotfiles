@@ -401,6 +401,75 @@ source "$ZDOTDIR/.zshrc"
         self.assertIn('completion initialization failed', run.stderr)
         self.assertNotIn('plugins', (self.home / 'startup-trace').read_text().splitlines())
 
+    def test_dotfiles_startup_failures_preserve_other_initialization(self):
+        self.isolate_startup()
+        config = self.shell_dir / 'plugin-bundles.zsh'
+        original = config.read_text()
+        trace = self.home / 'startup-trace'
+        for failure, diagnostic, plugins in (
+            ('config', 'could not load', False),
+            ('data', 'could not prepare', False),
+            ('cache', 'could not prepare Oh My Zsh cache', True),
+            ('save', 'could not preserve user ZLE widgets', False),
+            ('restore', 'could not restore user ZLE widgets', True),
+            ('keypad', 'could not register the terminal keypad hooks', True),
+            ('history', 'could not register the history completion widget', True),
+            ('ctrl-z', 'could not register the Ctrl-Z widget', True),
+        ):
+            with self.subTest(failure=failure):
+                trace.unlink(missing_ok=True)
+                config.write_text(original + '\nreturn 27\n' if failure == 'config' else original)
+                result = self.run_command([self.zsh, '-dfi', '-c', '''
+source "$HOME/.zshenv"
+readonly _SYSENV_OS=macos _SYSENV_DIST=''
+failure=$1
+case $failure in
+    data)
+        TERM=dumb
+        ZSHDATADIR=$HOME/not-a-directory
+        print -r -- fixture > "$ZSHDATADIR"
+        ;;
+    cache)
+        ZSH_CACHE_DIR=$HOME/cache-file
+        print -r -- fixture > "$ZSH_CACHE_DIR"
+        ;;
+    save|restore|history|ctrl-z)
+        personal-widget() { return 0; }
+        zle -N zle-line-init personal-widget
+        zle -N zle-line-finish personal-widget
+        zle() {
+            case "$failure:$*" in
+                'save:-A zle-line-finish _dotfiles_saved_zle-line-finish') return 27 ;;
+                'restore:-A _dotfiles_saved_zle-line-init zle-line-init') return 27 ;;
+                'history:-C complete-history complete-word _generic') return 27 ;;
+                'ctrl-z:-N fancy-ctrl-z') return 27 ;;
+            esac
+            builtin zle "$@"
+        }
+        ;;
+    keypad)
+        add-zle-hook-widget() { print -r -- "$1" >> "$HOME/keypad-trace"; return 27; }
+        ;;
+esac
+source "$ZDOTDIR/.zshrc"
+[[ $? == 1 && -n $HISTFILE ]] || exit 10
+(( $+functions[update-user] && $+functions[install-plugins] && $+functions[compdef] )) || exit 11
+if [[ $failure == save || $failure == restore ]]; then
+    zstyle -a zle-line-finish widgets finish || exit 12
+    [[ $finish[1] == *:user:personal-widget ]] || exit 13
+    (( ! $+widgets[_dotfiles_saved_zle-line-finish] )) || exit 14
+fi
+source "$ZDOTDIR/.zshrc"
+[[ $? == 1 ]]
+''', 'startup', failure])
+                self.assertIn(diagnostic, result.stderr)
+                self.assertEqual(result.stderr.count(diagnostic), 1)
+                stages = trace.read_text().splitlines() if trace.exists() else []
+                self.assertEqual(stages.count('plugins'), int(plugins))
+                self.assertEqual(stages.count('highlighting'), int(failure not in ('config', 'data')))
+                if failure == 'keypad':
+                    self.assertEqual((self.home / 'keypad-trace').read_text().splitlines(), ['line-finish'])
+
     def test_omz_widgets_and_completion_audit_preserve_user_state(self):
         self.isolate_startup()
         unsafe = self.work / 'unaudited'
@@ -920,8 +989,11 @@ antidote() {
         print -r -- "$line" >> "$HOME/bundles-trace"
         if [[ $kind == (clone|fpath) ]]; then
             mkdir -p -- "$entry" || return 72
-            if [[ $entry == */ollama_zsh_completion ]]; then
-                print -r -- '#compdef ollama' > "$entry/_ollama_fixture"
+            if [[ $entry == */ollama_zsh_completion && $TEST_PLUGIN_FAILURE != missing-ollama ]]; then
+                print -r -- '#compdef ollama' > "$entry/_ollama"
+            elif [[ $kind == clone && $TEST_PLUGIN_FAILURE != broken-checkout ]]; then
+                mkdir -p -- "$entry/.git"
+                print -r -- fixture > "$entry/.git/HEAD"
             fi
         elif [[ $entry == */lib ]]; then
             print -r -- 'print -r -- first >>| "$HOME/library-trace"; typeset -g fixture_library=ready' > "$entry/first.zsh"
@@ -966,6 +1038,8 @@ case $1 in
         cp "$TEST_ANTIDOTE" "$4/antidote.zsh"
         ;;
     -C) test "$3 $4 $5" = 'rev-parse --verify HEAD' ;;
+    --git-dir=*) test "$2 $3 $4 $5" = 'rev-parse --verify --quiet HEAD^{commit}' &&
+        test -f "${1#--git-dir=}/HEAD" ;;
     *) exit 99 ;;
 esac
 ''')
@@ -981,15 +1055,15 @@ esac
         self.assertFalse(self.plugin_root.exists())
         self.assertFalse(trace.exists())
 
-        def shell(code, status=0):
+        def shell(code, status=0, *, platform='macos'):
             setup = '''
 fixture_path=$PATH
 source "$HOME/.zshenv"
 path=("$fixture_path")
-readonly _SYSENV_OS=macos _SYSENV_DIST=''
+readonly _SYSENV_OS=$1 _SYSENV_DIST=''
 source "$ZDOTDIR/.zshrc"
 '''
-            return self.run_command([self.zsh, '-dfi', '-c', setup + code], code=status)
+            return self.run_command([self.zsh, '-dfi', '-c', setup + code, 'maintenance', platform], code=status)
 
         self.assertIn('Run install-plugins first', shell('update-plugins', 1).stderr)
         shell('update-plugins --invalid', 2)
@@ -1020,11 +1094,11 @@ install-plugins && [[ $aliases[git] == false && $aliases[zsh] == false ]] &&
         library_trace.write_text('')
         before = trace.read_bytes()
         for _ in range(2):
-            shell('[[ ${_comps[ollama]} == _ollama_fixture && $fixture_library == ready ]] && source "$ZDOTDIR/.zshrc"')
+            shell('[[ ${_comps[ollama]} == _ollama && $fixture_library == ready ]] && source "$ZDOTDIR/.zshrc"')
         self.assertEqual(library_trace.read_text().splitlines(), ['first', 'last'] * 2)
         self.env['TEST_OLLAMA'] = str(self.bin / 'ollama')
         shell('''
-[[ ${_comps[ollama]} == _ollama_fixture ]] &&
+[[ ${_comps[ollama]} == _ollama ]] &&
     command rm -- "$TEST_OLLAMA" &&
     command zsh -dic '(( ! $+_comps[ollama] ))'
 ''')
@@ -1077,6 +1151,35 @@ install-plugins && [[ $aliases[git] == false && $aliases[zsh] == false ]] &&
                 self.env['TEST_PLUGIN_FAILURE'] = ''
                 shell('install-plugins')
                 published = self.plugin_loader.read_bytes()
+
+        self.mock_command('docker', 'exit 99')
+        self.mock_command('ollama', 'exit 99')
+        self.mock_command('tmux', 'exit 99')
+        shell('install-plugins', platform='linux')
+        repos = self.plugin_root / 'repos'
+        for failure, target, error in (
+            ('missing-ollama', 'ocodo/ollama_zsh_completion/_ollama', 'Missing Ollama completion'),
+            ('broken-checkout', 'thewtex/tmux-mem-cpu-load/.git/HEAD', 'Incomplete tmux-mem-cpu-load checkout'),
+        ):
+            with self.subTest(failure=failure):
+                shell('true', platform='linux')
+                self.assertTrue(self.completion_dumps())
+                published = self.plugin_loader.read_bytes()
+                self.env['TEST_PLUGIN_FAILURE'] = failure
+                (repos / target).unlink()
+                self.assertIn(error, shell('install-plugins', 1, platform='linux').stderr)
+                self.assertEqual(self.plugin_loader.read_bytes(), published)
+                self.assertFalse(self.completion_dumps())
+                self.assertFalse(lock.exists())
+                if failure == 'missing-ollama':
+                    (self.bin / 'ollama').unlink()
+                # The broken target is inactive in this macOS session.
+                shell('install-plugins')
+                self.assertFalse((repos / target).exists())
+                self.mock_command('ollama', 'exit 99')
+                self.env['TEST_PLUGIN_FAILURE'] = ''
+                shell('install-plugins', platform='linux')
+                self.assertTrue((repos / target).is_file())
 
         declarations = self.shell_dir / 'plugin-bundles.zsh'
         declarations.write_text(declarations.read_text() + '\n# Declaration compatibility fixture\n')

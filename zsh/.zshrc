@@ -121,24 +121,31 @@ function __dotfiles_require_plugin_config()
 		  -f $config/plugin-bundles.zsh && -r $config/plugin-bundles.zsh ]] &&
 			(( $+functions[install-plugins] && $+functions[update-plugins] &&
 			   $+functions[__dotfiles_manager_missing] && $+functions[__dotfiles_plugin_command] &&
-			   $+functions[__dotfiles_bundles] && $+functions[__dotfiles_add_bundles] )); then
+			   $+functions[__dotfiles_bundles] && $+functions[__dotfiles_add_bundles] &&
+			   $+functions[__dotfiles_read_loader] )); then
 		return 0
 	fi
 	print -ru2 -- 'dotfiles: plugin management configuration is missing or incomplete. Restore it with the dotfiles installer and start a new Zsh session.'
 	return 1
 }
 
-__ensure_dir_exists "$ZSHDATADIR"
 for _dotfiles_config_file in plugins.zsh plugin-bundles.zsh; do
 	_dotfiles_config_file="${ZDOTDIR:-$HOME}/$_dotfiles_config_file"
 	if [[ -f $_dotfiles_config_file && -r $_dotfiles_config_file ]]; then
-		builtin source "$_dotfiles_config_file" || _dotfiles_startup_error=1
+		if ! builtin source "$_dotfiles_config_file"; then
+			print -ru2 -- "dotfiles: could not load $_dotfiles_config_file. Restore it with the dotfiles installer and start a new Zsh session."
+			_dotfiles_startup_error=1
+		fi
 	fi
 done
 unset _dotfiles_config_file
-if __dotfiles_require_plugin_config && (( $+functions[__dotfiles_read_loader] )); then
+if ! __dotfiles_require_plugin_config; then
+	_dotfiles_startup_error=1
+elif (( ! _dotfiles_startup_error )); then
 	__dotfiles_read_loader || :
-else
+fi
+if ! __ensure_dir_exists "$ZSHDATADIR"; then
+	print -ru2 -- "dotfiles: could not prepare $ZSHDATADIR. Check the Zsh data directory and start a new Zsh session."
 	_dotfiles_startup_error=1
 fi
 
@@ -152,6 +159,7 @@ if [[ -n ${_dotfiles_bundle_completion-} ]]; then
 	ZSH=$_dotfiles_omz_root
 	: ${ZSH_CACHE_DIR:=$ZSHDATADIR/antidote/omz-cache}
 	: ${ZSH_CUSTOM:=$ZSH/custom}
+	# Bundles can end on an upstream command or an inactive condition.
 	builtin eval "$_dotfiles_bundle_completion" || :
 fi
 unset _dotfiles_bundle_completion
@@ -241,12 +249,21 @@ if (( $+functions[compdef] )) && [[ -n ${_dotfiles_bundle_plugins-} ]]; then
 	# Antidote's directory bundle adds lib to fpath while sourcing it.
 	# Load it only if compinit accepted that directory in the first place.
 	if [[ -d $ZSH/lib ]] && (( ${fpath[(Ie)$ZSH/lib]} )); then
-		if [[ ! -d $ZSH_CACHE_DIR ]]; then
-			command mkdir -p -- "$ZSH_CACHE_DIR"
+		if [[ ! -d $ZSH_CACHE_DIR ]] && ! command mkdir -p -- "$ZSH_CACHE_DIR"; then
+			print -ru2 -- "dotfiles: could not prepare Oh My Zsh cache at $ZSH_CACHE_DIR. Check the path and start a new Zsh session."
+			_dotfiles_startup_error=1
 		fi
-		__dotfiles_save_omz_widgets || :
-		builtin eval "$_dotfiles_bundle_plugins" || :
-		__dotfiles_restore_omz_widgets
+		if __dotfiles_save_omz_widgets; then
+			builtin eval "$_dotfiles_bundle_plugins" || :
+			if ! __dotfiles_restore_omz_widgets loaded; then
+				print -ru2 -- 'dotfiles: could not restore user ZLE widgets after loading Oh My Zsh. Check the startup errors and start a new Zsh session.'
+				_dotfiles_startup_error=1
+			fi
+		else
+			__dotfiles_restore_omz_widgets skipped
+			print -ru2 -- 'dotfiles: could not preserve user ZLE widgets before loading Oh My Zsh. Check the startup errors and start a new Zsh session.'
+			_dotfiles_startup_error=1
+		fi
 	else
 		print -ru2 -- 'dotfiles: Oh My Zsh lib is missing or was excluded by completion security checks. Check the checkout and start a new Zsh session.'
 		_dotfiles_startup_error=1
@@ -404,7 +421,10 @@ zstyle ':completion:*:*:evince(syn|):*' file-patterns \
 zstyle ':completion:*:*:vi(m|):*:*files' ignored-patterns \
 	'*?.(aux|dvi|ps|pdf|bbl|toc|lot|lof|o|cm|class?)'
 
-zle -C complete-history complete-word _generic
+if ! zle -C complete-history complete-word _generic; then
+	print -ru2 -- 'dotfiles: could not register the history completion widget. Check the startup errors and start a new Zsh session.'
+	_dotfiles_startup_error=1
+fi
 zstyle ':completion:complete-history:*' completer _history
 
 # not really a good idea after all :|
@@ -529,8 +549,11 @@ if (( ${+terminfo[smkx]} )) && (( ${+terminfo[rmkx]} )); then
 	{
 		printf '%s' "${terminfo[rmkx]}"
 	}
-	add-zle-hook-widget line-init __dotfiles_keypad_start
-	add-zle-hook-widget line-finish __dotfiles_keypad_finish
+	if ! add-zle-hook-widget line-finish __dotfiles_keypad_finish ||
+			! add-zle-hook-widget line-init __dotfiles_keypad_start; then
+		print -ru2 -- 'dotfiles: could not register the terminal keypad hooks. Check the startup errors and start a new Zsh session.'
+		_dotfiles_startup_error=1
+	fi
 fi
 
 # fancy-ctrl-z: from http://superuser.com/a/161922/35223
@@ -542,8 +565,10 @@ fancy-ctrl-z () {
 		zle push-input
 	fi
 }
-zle -N fancy-ctrl-z
-bindkey '^Z' fancy-ctrl-z
+if ! { zle -N fancy-ctrl-z && bindkey '^Z' fancy-ctrl-z; }; then
+	print -ru2 -- 'dotfiles: could not register the Ctrl-Z widget and binding. Check the startup errors and start a new Zsh session.'
+	_dotfiles_startup_error=1
+fi
 #}}}
 
 # Options {{{

@@ -44,9 +44,13 @@ function __dotfiles_save_omz_widgets()
 		[[ -n ${widgets[$widget]-} && $widgets[$widget] != builtin ]] || continue
 		saved="_dotfiles_saved_$widget"
 		if [[ $widgets[$widget] == "user:$widget" ]]; then
-			functions -c "$widget" "$saved" && zle -N "$saved"
+			functions -c "$widget" "$saved" || return 1
+			if ! zle -N "$saved"; then
+				unfunction "$saved"
+				return 1
+			fi
 		else
-			zle -A "$widget" "$saved"
+			zle -A "$widget" "$saved" || return 1
 		fi
 	done
 }
@@ -54,21 +58,33 @@ function __dotfiles_save_omz_widgets()
 function __dotfiles_restore_omz_widgets()
 {
 	local widget saved
+	local -i failed=0
 	for widget in zle-line-init zle-line-finish self-insert bracketed-paste; do
 		saved="_dotfiles_saved_$widget"
 		# The dotfiles keypad hook will take over from OMZ's direct widget.
-		if [[ $widget == zle-line-* ]] && (( ${+terminfo[smkx]} && ${+terminfo[rmkx]} && $+widgets[$widget] )); then
-			zle -D "$widget"
+		if [[ $1 == loaded ]]; then
+			if [[ ${widgets[$saved]-} == "user:$saved" ]]; then
+				if ! { functions -c "$saved" "$widget" && zle -N "$widget"; }; then
+					failed=1
+					continue
+				fi
+			elif (( $+widgets[$saved] )); then
+				if ! zle -A "$saved" "$widget"; then
+					failed=1
+					continue
+				fi
+			elif [[ $widget == zle-line-* ]] && (( ${+terminfo[smkx]} && ${+terminfo[rmkx]} && $+widgets[$widget] )); then
+				zle -D "$widget" || failed=1
+			fi
 		fi
-		if [[ ${widgets[$saved]-} == "user:$saved" ]]; then
-			functions -c "$saved" "$widget"
-			zle -N "$widget"
-			unfunction "$saved"
-		elif (( $+widgets[$saved] )); then
-			zle -A "$saved" "$widget"
+		if (( $+widgets[$saved] )); then
+			if [[ $widgets[$saved] == "user:$saved" ]]; then
+				unfunction "$saved" || failed=1
+			fi
+			zle -D "$saved" || failed=1
 		fi
-		(( ! $+widgets[$saved] )) || zle -D "$saved"
 	done
+	return $failed
 }
 
 function __dotfiles_compinit()
@@ -76,8 +92,8 @@ function __dotfiles_compinit()
 	local lock=$ZSHDATADIR/antidote/maintenance.lock checksum dump
 	local -a fields
 
-	autoload -Uz compinit
-	if [[ ! -e $lock && ! -L $lock ]] && (( $+commands[cksum] )) &&
+	autoload -Uz compinit || return $?
+	if [[ -d $ZSHDATADIR && ! -e $lock && ! -L $lock ]] && (( $+commands[cksum] )) &&
 			checksum=$(command cksum <<< "${(j: :)${(@qqqq)fpath}}"); then
 		fields=(${=checksum})
 		if [[ $#fields == 2 && $fields[1] == <-> && $fields[2] == <-> ]]; then
@@ -137,7 +153,7 @@ function __dotfiles_plugin_error()
 function __dotfiles_make_loader()
 {
 	local stage body repo entry REPLY
-	local omz=ohmyzsh/ohmyzsh
+	local omz=ohmyzsh/ohmyzsh ollama=ocodo/ollama_zsh_completion tmux_metrics=thewtex/tmux-mem-cpu-load
 	local -a bundles bundle_repos bundle_paths
 	local -A checkouts
 	local -i i
@@ -169,6 +185,15 @@ function __dotfiles_make_loader()
 		done
 		print -r -- "typeset -g _dotfiles_bundle_$stage=${(qqqq)body}" >> "$lock/loader.zsh" || return $?
 	done
+	if [[ -n ${checkouts[$ollama]-} ]]; then
+		entry=$checkouts[$ollama]/_ollama
+		[[ -f $entry && -r $entry ]] || { __dotfiles_plugin_error "Missing Ollama completion: $entry"; return 1; }
+	fi
+	if [[ -n ${checkouts[$tmux_metrics]-} ]]; then
+		entry=$checkouts[$tmux_metrics]
+		command git --git-dir="$entry/.git" rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null 2>&1 ||
+			{ __dotfiles_plugin_error "Incomplete tmux-mem-cpu-load checkout at $entry. See the Zsh guide for recovery."; return 1; }
+	fi
 	local -a libraries=("$checkouts[$omz]"/lib/*.zsh(N[1]))
 	(( $#libraries )) || { __dotfiles_plugin_error 'Oh My Zsh lib has no library files.'; return 1; }
 	print -r -- "typeset -g _dotfiles_omz_root=${(qqqq)checkouts[$omz]}" >> "$lock/loader.zsh" || return $?
