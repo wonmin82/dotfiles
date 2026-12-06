@@ -74,6 +74,10 @@ function __rationalize_path()
 #}}}
 
 # Path configurations {{{
+# Drop inherited Antigen search paths before applying user overrides.
+path=("${(@)path:#"$ZSHDATADIR"/antigen(|-repo)(|/*)}")
+fpath=("${(@)fpath:#"$ZSHDATADIR"/antigen(|-repo)(|/*)}")
+
 # Ensure '.local' directories exist.
 [[ "${$(uname -m)/"x86_64"}" != "$(uname -m)" ]] && local is_64bit=true || local is_64bit=false
 
@@ -96,7 +100,6 @@ cdpath=( . )
 typeset -U cdpath
 export CDPATH
 
-fpath=( "$fpath[@]" )
 typeset -U fpath
 # Let each new Zsh session select its own completion paths.
 typeset +x FPATH

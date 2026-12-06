@@ -136,6 +136,11 @@ application paths before replacing their settings. The installer backs up
 differing managed files. The Antigen checkouts and its completion dump remain
 under `$ZSHDATADIR`, along with history and other user data.
 
+New Zsh processes remove inherited `PATH` and `FPATH` entries for
+`$ZSHDATADIR/antigen` and `$ZSHDATADIR/antigen-repo` and their subdirectories
+before applying user path overrides. Open a new pane or start a new Zsh
+process to apply the filter in an existing tmux session.
+
 Plugin maintenance requires Zsh 5.4.2 or later and Git 2.29 or later on `PATH`,
 including on Synology DSM. Check with `zsh --version` and `git --version`.
 SynoCommunity publishes Zsh and Git packages for supported DSM devices.
