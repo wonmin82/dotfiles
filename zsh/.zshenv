@@ -18,11 +18,7 @@ ZDOTDIR="$HOME/.zsh"
 ZSHDATADIR="$HOME/.zsh_data"
 HISTFILE="$ZSHDATADIR/.zsh_history"
 
-ANTIGENDIR="$ZSHDATADIR/antigen"
-ADOTDIR="$ZSHDATADIR/antigen-repo"
-
 skip_global_compinit=1
-ANTIGEN_COMPDUMP="$ZSHDATADIR/.zcompdump"
 
 # locale setting
 export LC_ALL="en_US.UTF-8"
@@ -102,7 +98,8 @@ export CDPATH
 
 fpath=( "$fpath[@]" )
 typeset -U fpath
-export FPATH
+# Let each new Zsh session select its own completion paths.
+typeset +x FPATH
 
 path=(
 "$HOME/.local/bin"

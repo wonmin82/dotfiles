@@ -1,7 +1,7 @@
 [[ -o interactive ]] || return 0
 
 () {
-	local bat_cmd fd_cmd init atuin_widget shortcut_keys
+	local bat_cmd fd_cmd init atuin_widget shortcut_keys keymap
 	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true
 
 	# Keep the existing listing shortcuts and standard commands available.
@@ -22,7 +22,7 @@
 	fi
 
 	if (( $+commands[atuin] || $+commands[fzf] )) && zmodload zsh/zleparameter 2>/dev/null; then
-		local atuin_init fzf_init keymap sequence widget implementation atuin_status=0
+		local atuin_init fzf_init sequence widget implementation atuin_status=0
 		if (( $+commands[atuin] && ! ${_dotfiles_atuin_failed:-0} &&
 				! $+widgets[atuin-search] && ! $+widgets[_atuin_search_widget] )); then
 			atuin_init=$(ATUIN_NOBIND=true command atuin init zsh 2>/dev/null) || atuin_init=''
@@ -115,43 +115,29 @@
 	if (( $+commands[fzf] && ! ${_dotfiles_fzf_failed:-0} )) &&
 			[[ ${FZF_ALT_C_COMMAND-x} != '' && ${widgets[fzf-cd-widget]-} == user:* ]] &&
 			(( $+functions[${widgets[fzf-cd-widget]#user:}] )); then
-		function __dotfiles_fzf_directory_key()
-		{
-			local keymap bindings previous
-			# Preserve the prefix, the exact key, and any longer sequence.
-			for keymap in emacs viins vicmd; do
-				bindings=$(bindkey -M "$keymap" '^X' 2>/dev/null &&
-					bindkey -M "$keymap" '^Xd' 2>/dev/null &&
-					bindkey -M "$keymap" -p '^Xd' 2>/dev/null)
-				case $bindings in
-					$'"^X" undefined-key\n"^Xd" undefined-key') ;;
-					*)
-						# Only replace the stock compinit binding when the key was free before Antigen.
-						[[ ${widgets[_list_expansions]-} == completion:.list-choices:_expand_word ]] || continue
-						previous=${_dotfiles_fzf_previous_chords[$keymap]-}
-						[[ -n $previous ]] || continue
-						if [[ $previous != *' undefined-key' ]]; then
-							[[ $bindings == *$'\n"^Xd" _list_expansions'* ]] && builtin eval "$previous"
-							continue
-						fi
-						[[ $bindings == $'"^X" undefined-key\n"^Xd" _list_expansions' ]] || continue
-						;;
-				esac
-				bindkey -M "$keymap" '^Xd' fzf-cd-widget
-			done
-			unset _dotfiles_fzf_previous_chords
-			if (( ${precmd_functions[(Ie)__dotfiles_fzf_directory_key]} )); then
-				add-zsh-hook -d precmd __dotfiles_fzf_directory_key
-			fi
-			unfunction __dotfiles_fzf_directory_key
-		}
-		# A cached compinit can rebind the stock completion key at the first prompt.
-		if (( ${precmd_functions[(Ie)_antigen_compinit]} )); then
-			autoload -Uz add-zsh-hook
-			add-zsh-hook precmd __dotfiles_fzf_directory_key
-		else
-			__dotfiles_fzf_directory_key
-		fi
+		local bindings previous
+		# Preserve the prefix, the exact key, and any longer sequence.
+		for keymap in emacs viins vicmd; do
+			bindings=$(bindkey -M "$keymap" '^X' 2>/dev/null &&
+				bindkey -M "$keymap" '^Xd' 2>/dev/null &&
+				bindkey -M "$keymap" -p '^Xd' 2>/dev/null)
+			case $bindings in
+				$'"^X" undefined-key\n"^Xd" undefined-key') ;;
+				*)
+					# Only replace the stock compinit binding when the key was free before compinit.
+					[[ ${widgets[_list_expansions]-} == completion:.list-choices:_expand_word ]] || continue
+					previous=${_dotfiles_fzf_previous_chords[$keymap]-}
+					[[ -n $previous ]] || continue
+					if [[ $previous != *' undefined-key' ]]; then
+						[[ $bindings == *$'\n"^Xd" _list_expansions'* ]] && builtin eval "$previous"
+						continue
+					fi
+					[[ $bindings == $'"^X" undefined-key\n"^Xd" _list_expansions' ]] || continue
+					;;
+			esac
+			bindkey -M "$keymap" '^Xd' fzf-cd-widget
+		done
+		unset _dotfiles_fzf_previous_chords
 	else
 		unset _dotfiles_fzf_previous_chords
 	fi
@@ -175,17 +161,9 @@
 				fi
 			fi
 		elif (( $+functions[__zoxide_z_complete] )) && [[ -z ${_comps[z]-} ]]; then
-			# Cached Antigen startup may defer compinit to the first prompt.
-			function __dotfiles_zoxide_completion()
-			{
-				add-zsh-hook -d precmd __dotfiles_zoxide_completion
-				unfunction __dotfiles_zoxide_completion
-				if (( $+_comps )) && [[ -z ${_comps[z]-} ]]; then
-					compdef __zoxide_z_complete z
-				fi
-			}
-			autoload -Uz add-zsh-hook
-			add-zsh-hook precmd __dotfiles_zoxide_completion
+			if (( $+functions[compdef] )); then
+				compdef __zoxide_z_complete z
+			fi
 		fi
 	fi
 
