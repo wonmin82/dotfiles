@@ -2,7 +2,7 @@
 """Run dotfiles tests or watch a pinned GitHub Actions run in a detached job."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from datetime import datetime, timezone
 import errno
 import hashlib
@@ -123,7 +123,7 @@ def request_for(job):
 
 
 @contextmanager
-def lease(job):
+def lease(job, *, observer=False):
     """Yield whether the lock was acquired, or raise if observation is unavailable."""
     path = job / 'output.log'
     file_type(path, stat.S_ISREG)
@@ -135,7 +135,18 @@ def lease(job):
             raise
         file_type(path, stat.S_ISREG)
         raise LeaseUnavailable(f'Cannot open worker lease: {error}') from error
-    with stream:
+
+    def close_lease(_exc_type, pending, _traceback):
+        try:
+            stream.close()
+        except OSError as error:
+            # Keep unrelated errors in the exception chain if closing also fails.
+            if observer and (pending is None or isinstance(pending, LeaseUnavailable)):
+                raise LeaseUnavailable(f'Cannot close worker lease probe: {error}') from error
+            raise
+
+    with ExitStack() as scope:
+        scope.push(close_lease)
         if os.name == 'nt':
             import msvcrt
             try:
@@ -388,15 +399,15 @@ def checked_result(request, record, deadline=None):
     return record
 
 
-def status(job, *, revalidate=True):
+def status(job, *, revalidate=True, deadline=None):
     request = request_for(job)
     record = terminal_result(job)
     if record is not None:
         file_type(job / 'output.log', stat.S_ISREG)
-        return checked_result(request, record) if revalidate else record
+        return checked_result(request, record, deadline) if revalidate else record
     unavailable = None
     try:
-        with lease(job) as available:
+        with lease(job, observer=True) as available:
             pass
     except LeaseUnavailable as error:
         unavailable = str(error)
@@ -404,7 +415,7 @@ def status(job, *, revalidate=True):
     # The worker may have published the result during any lease observation.
     record = terminal_result(job)
     if record is not None:
-        return checked_result(request, record) if revalidate else record
+        return checked_result(request, record, deadline) if revalidate else record
     if available is True:
         raise JobError(f'Worker ownership or cleanup is unconfirmed for {job.name}')
     state = read_json(job / 'state.json')
@@ -610,8 +621,9 @@ def worker(job):
             record = result('ERROR', detail=str(error))
         record.update(job_id=job.name, **timing(started_at, started))
         atomic_json(job / 'result.json', record)
-        if record['cleanup_confirmed'] and active.samefile(job / 'request.json'):
-            active.unlink()
+    # Publish under the lease, but keep the reservation if closing the lease fails.
+    if record['cleanup_confirmed'] and active.samefile(job / 'request.json'):
+        active.unlink()
 
 
 def launch(store, request):
@@ -656,7 +668,7 @@ def readiness(job, *, reused=False, proc=None):
     while True:
         exited = proc is not None and proc.poll() is not None
         if (job / 'state.json').exists() or (job / 'result.json').exists():
-            record = status(job, revalidate=reused)
+            record = status(job, deadline=end)
             if record['outcome'] != 'UNCONFIRMED':
                 accepted = not reused or record['outcome'] in ('RUNNING', 'PASSED')
                 return dict(record, log=str(job / 'output.log'), reused=reused, accepted=accepted)

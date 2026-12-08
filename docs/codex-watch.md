@@ -54,9 +54,10 @@ time of the check. If the watcher cannot observe the lease, the last recorded
 state alone cannot confirm liveness. `status` returns `outcome: "UNCONFIRMED"`,
 the job ID and log path, and a `detail` naming the failed operation and its OS
 error. This is an observation response. It leaves the terminal result and
-active reservation untouched and provides no cleanup confirmation. A released
-lease without a terminal result still yields `ERROR`. Invalid job storage or
-records also yield `ERROR`.
+active reservation untouched and provides no cleanup confirmation. An I/O
+error while closing the observer's lease handle also leaves liveness
+unconfirmed. A released lease without a terminal result still yields `ERROR`.
+Invalid job storage or records also yield `ERROR`.
 
 `wait` keeps checking the same job at its usual polling interval through
 temporary lease observation failures. A published terminal result takes
@@ -75,10 +76,24 @@ and `ERROR`.
 
 Start and reuse retry an unavailable lease observation within the readiness
 limit. If observation is still unavailable, they return `UNCONFIRMED` with
-`accepted: false`, the job ID, and its log path. Readiness expiry preserves
-the job and its reservation without requesting cancellation. An explicit
-`cancel` requires confirmed running status. On `UNCONFIRMED` it returns
-`accepted: false` without writing a cancellation marker. An accepted
+`accepted: false`, the job ID, and its log path. Both revalidate any terminal
+success within the readiness budget. `accepted: true` acknowledges a start
+or reuse request. Use `outcome` to identify the verification result. For
+example, a newly started job can be accepted and already report `FAILED` or
+`STALE`. If there is too little time to revalidate a recorded success,
+readiness reports `ERROR`.
+
+Readiness expiry leaves the job and its reservation in place without
+requesting cancellation. A worker may still be initializing. If no running
+state or terminal result has appeared, start reports `ERROR` with the job ID
+and log path. Follow the same job ID with `status` or `wait` after checking
+the log. Those commands can still return `ERROR` while the state is missing.
+The current records cannot distinguish delayed startup from a worker that
+failed before recording readiness or a missing state record. The reservation
+prevents a duplicate launch while ownership and cleanup remain uncertain.
+
+An explicit `cancel` requires confirmed running status. On `UNCONFIRMED` it
+returns `accepted: false` without writing a cancellation marker. An accepted
 cancellation acknowledges a request. Use the same job ID with `status` or
 `wait` to confirm the terminal result and cleanup. Cancelling a CI watch
 affects the local watcher only. A remote cancellation has
@@ -114,6 +129,11 @@ are outside their coverage. A changed input can make a stored success show as
 
 An `ERROR` with unconfirmed cleanup retains its active reservation and
 diagnostics. Loss of a worker or completion record can also leave a
+reservation. The worker publishes its verification result while holding the
+lease and releases the reservation after closing the lease successfully.
+If the worker's close fails, its error remains in the log and the reservation
+stays in place. A published result describes verification and runner resource
+cleanup. Confirm worker shutdown separately before removing a retained
 reservation. For `UNCONFIRMED` or an expired wait, follow the same job ID
 with `status` or `wait` and inspect `output.log` before considering recovery.
 Read `request.json` and `result.json` if present.
