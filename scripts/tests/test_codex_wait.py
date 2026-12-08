@@ -1,3 +1,4 @@
+import errno
 import importlib.util
 import io
 import json
@@ -12,7 +13,7 @@ import textwrap
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stderr
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from unittest.mock import Mock, patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'codex_wait.py'
@@ -72,6 +73,12 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
         return json.loads(proc.stdout) if proc.stdout else None
 
+    def observe(self, command, job, *args, code=0):
+        with patch.object(watch, 'locations', return_value=(self.root, job.parent)), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(watch.main([command, job.name, *args]), code, output.getvalue())
+        return json.loads(output.getvalue())
+
     def finish_jobs(self, timeout=12):
         jobs = [job for job in self.jobs.iterdir() if watch.JOB_ID.fullmatch(job.name)] if self.jobs.exists() else []
         deadline = time.monotonic() + timeout
@@ -91,6 +98,14 @@ class WatcherTests(unittest.TestCase):
                                      and (job / 'fixture-exiting').is_file())
                         if not result['cleanup_confirmed'] and not simulated:
                             raise RuntimeError(f'{job.name} did not confirm cleanup')
+                        request_path = job / 'request.json'
+                        if result['cleanup_confirmed'] and request_path.exists():
+                            active = watch.reservation(self.jobs, watch.request_for(job))
+                            try:
+                                if active.samefile(request_path):
+                                    pending.append(job)
+                            except FileNotFoundError:
+                                pass
                 jobs = pending
                 if jobs:
                     if time.monotonic() >= deadline:
@@ -116,6 +131,26 @@ class WatcherTests(unittest.TestCase):
         active = watch.reservation(store, request)
         os.link(job / 'request.json', active)
         return job, request, active
+
+    def fault_lease_close(self, job, *, publish=None):
+        real_open = Path.open
+
+        def open_path(path, *args, **kwargs):
+            stream = real_open(path, *args, **kwargs)
+            if path != job / 'output.log':
+                return stream
+
+            def close():
+                stream.close()
+                if publish is not None:
+                    publish()
+                raise OSError(errno.EIO, 'Lease close failed')
+
+            wrapped = Mock(wraps=stream)
+            wrapped.close.side_effect = close
+            return wrapped
+
+        return patch.object(Path, 'open', open_path)
 
     def test_runner_stop_failures_preserve_reservation(self):
         cases = (
@@ -294,6 +329,336 @@ class WatcherTests(unittest.TestCase):
         self.assertFalse((job / 'cancel').exists())
         # This job was created by the test without spawning any worker.
         watch.atomic_json(job / 'result.json', watch.result('ERROR', job_id=job.name))
+        active.unlink()
+
+    def test_wait_keeps_its_deadline_when_the_lease_cannot_be_observed(self):
+        job, _, active = self.reserved_local_job()
+        watch.atomic_json(job / 'state.json', dict(job_id=job.name, outcome='RUNNING'))
+        error = watch.LeaseUnavailable('Cannot acquire worker lease: Operation not permitted')
+        for after_first_poll in ('unavailable', 'contended', 'published'):
+            with self.subTest(after_first_poll=after_first_poll):
+                @contextmanager
+                def probe(_job, *, observer=False):
+                    if after_first_poll == 'contended' and clock.sleep.called:
+                        yield False
+                    else:
+                        raise error
+
+                def sleep(seconds):
+                    elapsed[0] += seconds
+                    if after_first_poll == 'published':
+                        watch.atomic_json(job / 'result.json', watch.result('PASSED', exit_code=0, job_id=job.name))
+
+                elapsed = [0]
+                clock = Mock(monotonic=lambda: elapsed[0])
+                clock.sleep.side_effect = sleep
+                with patch.object(watch, 'lease', probe), patch.object(watch, 'time', clock), \
+                        patch.object(watch, 'fingerprint', return_value='fixture') as verify:
+                    reply = self.observe('wait', job, '--timeout', '0.25',
+                                         code=int(after_first_poll != 'published'))
+                delays = [call.args[0] for call in clock.sleep.call_args_list]
+                if after_first_poll == 'published':
+                    self.assertEqual(reply['outcome'], 'PASSED')
+                    self.assertEqual(delays, [watch.INTERVAL])
+                    self.assertNotIn('wait_expired', reply)
+                    verify.assert_called_once_with(str(self.root), 0.25)
+                    (job / 'result.json').unlink()
+                else:
+                    self.assertEqual(reply['outcome'], 'RUNNING' if after_first_poll == 'contended' else 'UNCONFIRMED')
+                    self.assertTrue(reply['wait_expired'])
+                    self.assertEqual(delays[:2], [watch.INTERVAL, watch.INTERVAL])
+                    self.assertEqual(len(delays), 3)
+                    self.assertAlmostEqual(sum(delays), 0.25)
+                    verify.assert_not_called()
+                self.assertTrue(active.samefile(job / 'request.json'))
+                self.assertFalse((job / 'cancel').exists())
+                self.assertIsNone(watch.terminal_result(job))
+
+    def test_result_published_during_any_lease_observation_is_revalidated(self):
+        job, _, _ = self.reserved_local_job()
+        path = job / 'result.json'
+        for observation in (True, False, watch.LeaseUnavailable('lease unavailable')):
+            for evidence, expected in (('valid', 'PASSED'), ('stale', 'STALE'), ('invalid', 'ERROR'),
+                                       ('corrupt', 'ERROR')):
+                with self.subTest(observation=observation, evidence=evidence):
+                    @contextmanager
+                    def probe(_job, *, observer=False):
+                        if evidence == 'corrupt':
+                            path.write_text('{')
+                        else:
+                            code = 1 if evidence == 'invalid' else 0
+                            watch.atomic_json(path, watch.result('PASSED', exit_code=code, job_id=job.name))
+                        if isinstance(observation, watch.LeaseUnavailable):
+                            raise observation
+                        yield observation
+
+                    fingerprint = 'changed' if evidence == 'stale' else 'fixture'
+                    with patch.object(watch, 'lease', probe), patch.object(watch, 'fingerprint', return_value=fingerprint):
+                        reply = self.observe('status', job, code=int(expected != 'PASSED'))
+                    self.assertEqual(reply['outcome'], expected)
+                    path.unlink()
+        watch.atomic_json(path, watch.result('PASSED', exit_code=0, job_id=job.name))
+        with patch.object(watch, 'lease') as probe, patch.object(watch, 'fingerprint', return_value='fixture'):
+            self.assertEqual(self.observe('status', job)['outcome'], 'PASSED')
+        probe.assert_not_called()
+
+    def test_observer_close_error_preserves_bounded_wait_and_terminal_precedence(self):
+        job, _, active = self.reserved_local_job()
+        watch.atomic_json(job / 'state.json', dict(job_id=job.name, outcome='RUNNING'))
+        path = job / 'result.json'
+        record = watch.result('PASSED', exit_code=0, job_id=job.name)
+        with self.fault_lease_close(job):
+            reply = self.observe('status', job, code=1)
+            self.assertEqual(reply['outcome'], 'UNCONFIRMED')
+            self.assertIn('Cannot close worker lease probe', reply['detail'])
+            self.assertNotIn('cleanup_confirmed', reply)
+            reply = self.observe('cancel', job, code=1)
+            self.assertFalse(reply['accepted'])
+            for publishes in (False, True):
+                with self.subTest(publishes=publishes):
+                    elapsed = 0
+
+                    def sleep(delay):
+                        nonlocal elapsed
+                        elapsed += delay
+                        if publishes and elapsed >= 2 * watch.INTERVAL:
+                            watch.atomic_json(path, record)
+
+                    clock = Mock(monotonic=lambda: elapsed, sleep=sleep)
+                    with patch.object(watch, 'time', clock), patch.object(watch, 'fingerprint', return_value='fixture'):
+                        reply = self.observe('wait', job, '--timeout', '0.25', code=int(not publishes))
+                    if publishes:
+                        self.assertEqual(reply['outcome'], 'PASSED')
+                        self.assertNotIn('wait_expired', reply)
+                        self.assertEqual(elapsed, 2 * watch.INTERVAL)
+                        path.unlink()
+                    else:
+                        self.assertEqual(reply['outcome'], 'UNCONFIRMED')
+                        self.assertTrue(reply['wait_expired'])
+                        self.assertEqual(elapsed, 0.25)
+                        self.assertFalse(path.exists())
+        for terminal, expected in ((record, 'PASSED'), (dict(record, exit_code=1), 'ERROR')):
+            with self.subTest(expected=expected):
+                with self.fault_lease_close(job, publish=lambda: watch.atomic_json(path, terminal)), \
+                        patch.object(watch, 'fingerprint', return_value='fixture'):
+                    reply = self.observe('status', job, code=int(expected != 'PASSED'))
+                self.assertEqual(reply['outcome'], expected)
+                if expected == 'ERROR':
+                    self.assertIn('Invalid success evidence', reply['detail'])
+                path.unlink()
+        self.assertTrue(active.samefile(job / 'request.json'))
+        self.assertFalse((job / 'cancel').exists())
+
+    def test_lease_close_error_keeps_body_errors_and_worker_reservation(self):
+        job, _, active = self.reserved_local_job()
+        body_error = OSError(errno.EIO, 'Body failed')
+        with self.assertRaisesRegex(OSError, 'Body failed') as failed, watch.lease(job, observer=True):
+            raise body_error
+        self.assertIs(failed.exception, body_error)
+        with self.fault_lease_close(job):
+            with self.assertRaisesRegex(OSError, 'Lease close failed') as failed, watch.lease(job, observer=True):
+                raise body_error
+            self.assertIs(failed.exception.__context__, body_error)
+        with self.fault_lease_close(job), patch.object(watch, 'local_job', return_value=watch.result('PASSED', exit_code=0)):
+            with self.assertRaisesRegex(OSError, 'Lease close failed'):
+                watch.worker(job)
+        self.assertTrue(active.samefile(job / 'request.json'))
+        self.assertEqual(watch.terminal_result(job)['outcome'], 'PASSED')
+
+    def test_unavailable_lease_preserves_ownership_and_blocks_cancellation_and_reuse(self):
+        job, request, active = self.reserved_local_job()
+        state = dict(job_id=job.name, outcome='RUNNING')
+        watch.atomic_json(job / 'state.json', state)
+        clock = Mock()
+        clock.monotonic.side_effect = (0, 0, 0.05, 0, 0, 0.05)
+        with patch.object(watch, 'lease', side_effect=watch.LeaseUnavailable('Operation not permitted')), \
+                patch.object(watch, 'READY_TIMEOUT', 0.05), patch.object(watch, 'time', clock), \
+                patch.object(watch.subprocess, 'Popen') as spawn, patch.object(watch, 'local_job') as run:
+            reply = self.observe('status', job, code=1)
+            self.assertEqual(reply['outcome'], 'UNCONFIRMED')
+            self.assertIn('Operation not permitted', reply['detail'])
+            self.assertNotIn('cleanup_confirmed', reply)
+            reply = self.observe('cancel', job, code=1)
+            self.assertEqual(reply['outcome'], 'UNCONFIRMED')
+            self.assertFalse(reply['accepted'])
+            self.assertIn('No cancellation marker was written', reply['detail'])
+            for reply in (watch.launch(job.parent, request), watch.readiness(job, proc=Mock(poll=lambda: None))):
+                self.assertEqual(reply['outcome'], 'UNCONFIRMED')
+                self.assertFalse(reply['accepted'])
+                self.assertEqual(reply['job_id'], job.name)
+                self.assertEqual(reply['log'], str(job / 'output.log'))
+            with self.assertRaisesRegex(watch.JobError, f'Active job conflict: {job.name}'):
+                watch.launch(job.parent, dict(request, mode='--quick'))
+            with self.assertRaisesRegex(watch.JobError, 'Operation not permitted'):
+                watch.worker(job)
+        self.assertEqual([call.args[0] for call in clock.sleep.call_args_list], [0.05, 0.05])
+        run.assert_not_called()
+        spawn.assert_not_called()
+        self.assertTrue(active.samefile(job / 'request.json'))
+        self.assertEqual(set(job.parent.iterdir()), {active.parent, job})
+        self.assertEqual(watch.read_json(job / 'state.json'), state)
+        self.assertFalse((job / 'cancel').exists())
+        self.assertIsNone(watch.terminal_result(job))
+
+    def test_readiness_expiry_without_state_preserves_the_reservation(self):
+        job, _, active = self.reserved_local_job()
+        clock = Mock()
+        clock.monotonic.side_effect = (0, 0, watch.READY_TIMEOUT)
+        with patch.object(watch, 'time', clock):
+            reply = watch.readiness(job, proc=Mock(poll=lambda: None))
+        self.assertFalse(reply['accepted'])
+        self.assertEqual(reply['outcome'], 'ERROR')
+        self.assertEqual(reply['job_id'], job.name)
+        self.assertEqual(reply['log'], str(job / 'output.log'))
+        self.assertEqual(self.observe('status', job, code=1)['outcome'], 'ERROR')
+        with watch.lease(job) as acquired:
+            self.assertIs(acquired, True)
+            reply = self.observe('wait', job, code=1)
+            self.assertEqual(reply['outcome'], 'ERROR')
+            self.assertNotIn('wait_expired', reply)
+            self.assertEqual(self.observe('cancel', job, code=1)['outcome'], 'ERROR')
+            watch.atomic_json(job / 'state.json', dict(job_id=job.name, outcome='RUNNING'))
+            self.assertEqual(self.observe('status', job)['outcome'], 'RUNNING')
+            watch.atomic_json(job / 'result.json', watch.result('FAILED', exit_code=1, job_id=job.name))
+            self.assertEqual(self.observe('wait', job, code=1)['outcome'], 'FAILED')
+        self.assertTrue(active.samefile(job / 'request.json'))
+        self.assertFalse((job / 'cancel').exists())
+
+    def test_readiness_retries_unavailable_observation_and_accepts_published_result(self):
+        job, _, active = self.reserved_local_job()
+        watch.atomic_json(job / 'state.json', dict(job_id=job.name, outcome='RUNNING'))
+        for outcome, code in (('PASSED', 0), ('FAILED', 1)):
+            with self.subTest(outcome=outcome):
+                path = job / 'result.json'
+                clock = Mock(monotonic=lambda: 0)
+                clock.sleep.side_effect = lambda _: watch.atomic_json(
+                    path, watch.result(outcome, exit_code=code, job_id=job.name))
+                with patch.object(watch, 'lease', side_effect=watch.LeaseUnavailable('Operation not permitted')) as probe, \
+                        patch.object(watch, 'time', clock), patch.object(watch, 'fingerprint', return_value='fixture') as verify:
+                    reply = watch.readiness(job, proc=Mock(poll=lambda: None))
+                probe.assert_called_once_with(job, observer=True)
+                clock.sleep.assert_called_once_with(watch.INTERVAL)
+                self.assertEqual(reply['outcome'], outcome)
+                self.assertTrue(reply['accepted'])
+                if outcome == 'PASSED':
+                    verify.assert_called_once_with(str(self.root), watch.READY_TIMEOUT)
+                else:
+                    verify.assert_not_called()
+                path.unlink()
+        self.assertTrue(active.samefile(job / 'request.json'))
+        self.assertFalse((job / 'cancel').exists())
+
+    def test_readiness_revalidates_local_success_for_start_and_reuse(self):
+        job, request, _ = self.reserved_local_job()
+        path = job / 'result.json'
+        record = watch.result('PASSED', exit_code=0, job_id=job.name)
+        watch.atomic_json(path, record)
+        for reused in (False, True):
+            for fingerprint, expected in (('fixture', 'PASSED'), ('changed', 'STALE')):
+                with self.subTest(reused=reused, fingerprint=fingerprint):
+                    with patch.object(watch, 'fingerprint', return_value=fingerprint) as verify:
+                        reply = watch.launch(job.parent, request) if reused else watch.readiness(job)
+                    verify.assert_called_once()
+                    self.assertEqual(reply['outcome'], expected)
+                    self.assertEqual(reply['accepted'], not reused or expected == 'PASSED')
+        clock = Mock(monotonic=Mock(side_effect=(0, watch.READY_TIMEOUT)))
+        with patch.object(watch, 'time', clock), patch.object(watch.subprocess, 'Popen') as spawn:
+            reply = watch.readiness(job)
+        spawn.assert_not_called()
+        self.assertEqual(reply['outcome'], 'ERROR')
+        self.assertIn('Fingerprint deadline expired', reply['detail'])
+        self.assertTrue(reply['accepted'])
+        self.assertEqual(watch.terminal_result(job), record)
+
+        watch.atomic_json(path, dict(record, exit_code=1))
+        with self.assertRaisesRegex(watch.JobError, 'Invalid success evidence'):
+            watch.readiness(job)
+
+    def test_unavailable_lease_never_masks_bad_state_or_unrelated_errors(self):
+        job, _, _ = self.reserved_local_job()
+        with patch.object(watch, 'lease', side_effect=watch.LeaseUnavailable('probe failed')):
+            for state in (None, {}, dict(job_id=job.name, outcome='FAILED')):
+                with self.subTest(state=state):
+                    if state is not None:
+                        watch.atomic_json(job / 'state.json', state)
+                    reply = self.observe('wait', job, code=1)
+                    self.assertEqual(reply['outcome'], 'ERROR')
+                    self.assertNotIn('wait_expired', reply)
+        with patch.object(watch, 'lease', side_effect=RuntimeError('unexpected error')):
+            with self.assertRaisesRegex(RuntimeError, 'unexpected error'):
+                self.observe('wait', job)
+
+    def test_lease_open_failure_and_invalid_storage_have_distinct_outcomes(self):
+        job, _, _ = self.reserved_local_job()
+        log = job / 'output.log'
+        watch.atomic_json(job / 'state.json', dict(job_id=job.name, outcome='RUNNING'))
+        real_open = Path.open
+
+        def open_path(path, *args, **kwargs):
+            if path == log:
+                raise PermissionError(errno.EACCES, 'Permission denied', str(path))
+            return real_open(path, *args, **kwargs)
+
+        with patch.object(Path, 'open', open_path):
+            reply = self.observe('status', job, code=1)
+            self.assertEqual(reply['outcome'], 'UNCONFIRMED')
+            self.assertIn('Cannot open worker lease', reply['detail'])
+        if os.name != 'nt':
+            with patch.object(os, 'getuid', return_value=log.stat().st_uid + 1):
+                with self.assertRaisesRegex(watch.JobError, 'owned by the current user'), watch.lease(job):
+                    self.fail('Wrong owner was accepted')
+            log.chmod(0o622)
+            self.assertEqual(self.observe('status', job, code=1)['outcome'], 'ERROR')
+        log.unlink()
+        self.assertEqual(self.observe('status', job, code=1)['outcome'], 'ERROR')
+        log.mkdir()
+        self.assertEqual(self.observe('status', job, code=1)['outcome'], 'ERROR')
+        if os.name != 'nt':
+            log.rmdir()
+            log.symlink_to(job / 'state.json')
+            self.assertEqual(self.observe('status', job, code=1)['outcome'], 'ERROR')
+
+    @unittest.skipIf(os.name == 'nt', 'requires POSIX flock')
+    def test_posix_lease_classifies_only_would_block_as_contention(self):
+        job, _, _ = self.reserved_local_job()
+        watch.atomic_json(job / 'state.json', dict(job_id=job.name, outcome='RUNNING'))
+        with watch.lease(job) as acquired:
+            self.assertIs(acquired, True)
+            self.assertEqual(self.observe('status', job)['outcome'], 'RUNNING')
+        for code in {errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES, errno.EPERM, errno.ENOLCK}:
+            with self.subTest(errno=code), patch('fcntl.flock', side_effect=OSError(code, os.strerror(code))):
+                contended = code == errno.EWOULDBLOCK
+                reply = self.observe('status', job, code=int(not contended))
+                self.assertEqual(reply['outcome'], 'RUNNING' if contended else 'UNCONFIRMED')
+
+    def test_simulated_windows_lease_classifies_only_lock_eacces_as_contention(self):
+        job, _, _ = self.reserved_local_job()
+        crt = Mock(LK_NBLCK=2)
+        with patch.dict(sys.modules, msvcrt=crt), patch.object(os, 'name', 'nt'):
+            with watch.lease(job) as acquired:
+                self.assertIs(acquired, True)
+            for code in {errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES, errno.EPERM, errno.ENOLCK}:
+                with self.subTest(errno=code):
+                    crt.locking.side_effect = OSError(code, os.strerror(code))
+                    if code == errno.EACCES:
+                        with watch.lease(job) as acquired:
+                            self.assertIs(acquired, False)
+                    else:
+                        with self.assertRaisesRegex(watch.LeaseUnavailable, 'Cannot acquire'), watch.lease(job):
+                            self.fail('A lock error was accepted')
+            crt.locking.reset_mock(side_effect=True)
+            stream = Mock()
+            with patch.object(Path, 'open', return_value=stream):
+                stream.seek.side_effect = OSError(errno.EACCES, 'Seek denied')
+                with self.assertRaisesRegex(watch.LeaseUnavailable, 'Cannot position'), watch.lease(job):
+                    self.fail('A seek error was accepted')
+                crt.locking.assert_not_called()
+                stream.seek.side_effect = None
+                stream.close.side_effect = OSError(errno.EACCES, 'Close denied')
+                with self.assertRaisesRegex(watch.LeaseUnavailable, 'Cannot close'), watch.lease(job, observer=True):
+                    pass
+                with self.assertRaisesRegex(OSError, 'Close denied'), watch.lease(job) as acquired:
+                    self.assertIs(acquired, True)
 
     def test_cleanup_retains_job_while_worker_holds_lease(self):
         job = self.jobs / ('1' * 32)
@@ -412,6 +777,38 @@ class WatcherTests(unittest.TestCase):
                          event='pull_request', workflow_id=8, name='Installer tests', path=watch.WORKFLOW,
                          status='completed', conclusion='success',
                          html_url=f'https://github.com/{REPO}/actions/runs/4'), **overrides)
+
+    def test_readiness_revalidates_pinned_ci_success(self):
+        job = self.root / ('1' * 32)
+        job.mkdir()
+        (job / 'output.log').touch()
+        request = dict(kind='ci', repo=REPO, run_id=4, attempt=1, sha=SHA, pr=7, pr_head_sha=PR_SHA,
+                       job_id=job.name, basis=dict(attempt=1, workflow=8, workflow_name='Installer tests',
+                                                  event='pull_request', pr_source=[REPO, 'topic']))
+        watch.atomic_json(job / 'request.json', request)
+        watch.atomic_json(job / 'result.json', watch.result('PASSED', remote_conclusion='success', job_id=job.name))
+        head_repo = dict(id=10, full_name=REPO)
+        linked_head = dict(sha=PR_SHA, ref='topic', repo=head_repo)
+        for run_fields, head_sha, expected in (({}, PR_SHA, 'PASSED'),
+                                               ({'run_attempt': 2}, PR_SHA, 'STALE'),
+                                               ({'workflow_id': 9}, PR_SHA, 'STALE'),
+                                               ({'pull_requests': [dict(number=8, head=linked_head)]}, PR_SHA, 'STALE'),
+                                               ({}, SHA, 'STALE'),
+                                               ({'conclusion': 'failure'}, PR_SHA, 'STALE')):
+            with self.subTest(run_fields=run_fields, head_sha=head_sha):
+                run = self.action_run(pull_requests=[dict(number=7, head=linked_head)])
+                run.update(run_fields)
+                pr = dict(number=7, head=dict(linked_head, sha=head_sha), base=dict(ref='main', repo=head_repo))
+                snapshots = {f'repos/{REPO}/actions/runs/4': run, f'repos/{REPO}/pulls/7': pr}
+
+                def query(_command, endpoint, *, timeout):
+                    self.assertEqual(timeout, watch.READY_TIMEOUT)
+                    return snapshots[endpoint]
+
+                with patch.object(watch, 'time', Mock(monotonic=lambda: 42)), patch.object(watch, 'gh', side_effect=query):
+                    reply = watch.readiness(job)
+                self.assertTrue(reply['accepted'])
+                self.assertEqual(reply['outcome'], expected)
 
     def test_ci_uses_coherent_rest_snapshots_through_completion(self):
         request = dict(repo=REPO, run_id=4, attempt=1, sha=SHA)

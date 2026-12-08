@@ -38,9 +38,10 @@ all required PR checks and approval separately.
 ## Job results and time limits
 
 The start command acknowledges worker readiness and prints a job ID. Reuse
-that ID with `wait`. An identical active request returns its existing job ID
-and an incompatible request reports a conflict. Job data lives in the primary
-Git checkout under `work/codex-watch/JOB_ID/`, including for linked worktrees.
+that ID with `wait`. An identical active request can reuse its job once
+readiness is confirmed. An incompatible request reports a conflict. Job data
+lives in the primary Git checkout under `work/codex-watch/JOB_ID/`, including
+for linked worktrees.
 `request.json` holds the submitted options, `output.log` holds diagnostics,
 and `result.json` records the terminal result. New results include UTC start
 and finish timestamps and a monotonic elapsed duration in seconds. Local
@@ -48,14 +49,55 @@ runner logs show the applied worker slots after discovery and the configured
 worker limit.
 Keep the primary checkout and job directory available while work is active.
 
-Statuses are `RUNNING`, `PASSED`, `FAILED`, `STALE`, `CANCELLED`,
-`TIMED_OUT` and `ERROR`. The CLI returns 0 for an accepted start or cancellation
-request, running status or a valid success, 1 for unsuccessful outcomes and
-wait expiry, and 2 for invalid CLI input. A wait expiry includes
-`wait_expired: true` and leaves the job running. Cancellation acknowledges a
-request. Use the same job ID to confirm terminal status and cleanup.
-Cancelling a CI watch affects the local watcher only. A remote cancellation
-has `remote_conclusion: "cancelled"`.
+`RUNNING` means the worker recorded readiness and its OS lease is held at the
+time of the check. If the watcher cannot observe the lease, the last recorded
+state alone cannot confirm liveness. `status` returns `outcome: "UNCONFIRMED"`,
+the job ID and log path, and a `detail` naming the failed operation and its OS
+error. This is an observation response. It leaves the terminal result and
+active reservation untouched and provides no cleanup confirmation. An I/O
+error while closing the observer's lease handle also leaves liveness
+unconfirmed. A released lease without a terminal result still yields `ERROR`.
+Invalid job storage or records also yield `ERROR`.
+
+`wait` keeps checking the same job at its usual polling interval through
+temporary lease observation failures. A published terminal result takes
+precedence and undergoes the usual validation, including revalidation of a
+success. If the wait deadline arrives while lease observation is still
+unavailable and no terminal result exists, the response contains both
+`outcome: "UNCONFIRMED"` and `wait_expired: true`. A wait expiry limits that
+CLI call and leaves the job and reservation alone. `TIMED_OUT` is a terminal
+job outcome recorded when the job reaches its own timeout.
+
+The CLI returns 0 for an accepted start or cancellation request, a confirmed
+running status, or a valid success. It returns 1 for an unconfirmed status,
+an unsuccessful result or request, or a wait expiry, and 2 for invalid CLI
+input. Other terminal outcomes are `PASSED`, `FAILED`, `STALE`, `CANCELLED`,
+and `ERROR`.
+
+Start and reuse retry an unavailable lease observation within the readiness
+limit. If observation is still unavailable, they return `UNCONFIRMED` with
+`accepted: false`, the job ID, and its log path. Both revalidate any terminal
+success within the readiness budget. `accepted: true` acknowledges a start
+or reuse request. Use `outcome` to identify the verification result. For
+example, a newly started job can be accepted and already report `FAILED` or
+`STALE`. If there is too little time to revalidate a recorded success,
+readiness reports `ERROR`.
+
+Readiness expiry leaves the job and its reservation in place without
+requesting cancellation. A worker may still be initializing. If no running
+state or terminal result has appeared, start reports `ERROR` with the job ID
+and log path. Follow the same job ID with `status` or `wait` after checking
+the log. Those commands can still return `ERROR` while the state is missing.
+The current records cannot distinguish delayed startup from a worker that
+failed before recording readiness or a missing state record. The reservation
+prevents a duplicate launch while ownership and cleanup remain uncertain.
+
+An explicit `cancel` requires confirmed running status. On `UNCONFIRMED` it
+returns `accepted: false` without writing a cancellation marker. An accepted
+cancellation acknowledges a request. Use the same job ID with `status` or
+`wait` to confirm the terminal result and cleanup. Cancelling a CI watch
+affects the local watcher only. A remote cancellation has
+`remote_conclusion: "cancelled"`.
 
 | Limit | Default |
 | --- | ---: |
@@ -87,7 +129,14 @@ are outside their coverage. A changed input can make a stored success show as
 
 An `ERROR` with unconfirmed cleanup retains its active reservation and
 diagnostics. Loss of a worker or completion record can also leave a
-reservation. Read `request.json`, `result.json` if present, and `output.log`.
+reservation. The worker publishes its verification result while holding the
+lease and releases the reservation after closing the lease successfully.
+If the worker's close fails, its error remains in the log and the reservation
+stays in place. A published result describes verification and runner resource
+cleanup. Confirm worker shutdown separately before removing a retained
+reservation. For `UNCONFIRMED` or an expired wait, follow the same job ID
+with `status` or `wait` and inspect `output.log` before considering recovery.
+Read `request.json` and `result.json` if present.
 The runner reports retained module logs and test directories. For tmux, use
 the recorded private socket and confirm its server identity and
 `@dotfiles-test-owner` value. For Docker,
@@ -102,3 +151,9 @@ reservation in `work/codex-watch/active/` that refers to that job's
 `request.json` and remove just that reservation. Keep the logs and job records
 while ownership or cleanup is uncertain. The watcher has no automatic
 recovery or log retention service.
+
+The watcher regression suite uses real POSIX leases on Linux and macOS and
+injects lease I/O errors to exercise observation failures. Windows CRT lock
+error classification is tested with a simulated backend. Actual filesystem
+and sandbox policies can affect lease observations on the host where the
+watcher runs.
