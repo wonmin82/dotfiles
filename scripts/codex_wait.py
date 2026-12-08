@@ -49,6 +49,10 @@ class CleanupUnconfirmed(JobError):
     pass
 
 
+class LeaseUnavailable(JobError):
+    pass
+
+
 def atomic_json(path, data):
     fd, name = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
     try:
@@ -120,24 +124,38 @@ def request_for(job):
 
 @contextmanager
 def lease(job):
-    """Hold or probe an OS-released lock without relying on a stored PID."""
+    """Yield whether the lock was acquired, or raise if observation is unavailable."""
     path = job / 'output.log'
     file_type(path, stat.S_ISREG)
-    with path.open('r+b', buffering=0) as stream:
-        acquired = False
-        try:
-            if os.name == 'nt':
-                import msvcrt
+    try:
+        stream = path.open('r+b', buffering=0)
+    except OSError as error:
+        # Missing or unsafe storage remains an integrity error if the path changed.
+        if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.ELOOP):
+            raise
+        file_type(path, stat.S_ISREG)
+        raise LeaseUnavailable(f'Cannot open worker lease: {error}') from error
+    with stream:
+        if os.name == 'nt':
+            import msvcrt
+            try:
                 stream.seek(2 ** 31 - 1)
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            acquired = True
+            except OSError as error:
+                raise LeaseUnavailable(f'Cannot position worker lease: {error}') from error
+            lock, args = msvcrt.locking, (stream.fileno(), msvcrt.LK_NBLCK, 1)
+            contention = errno.EACCES
+        else:
+            import fcntl
+            lock, args = fcntl.flock, (stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            contention = errno.EWOULDBLOCK
+        try:
+            lock(*args)
         except OSError as error:
-            if error.errno not in (errno.EACCES, errno.EAGAIN):
-                raise
-        yield acquired
+            if error.errno != contention:
+                raise LeaseUnavailable(f'Cannot acquire worker lease: {error}') from error
+            yield False
+        else:
+            yield True
 
 
 def stamp(info):
@@ -374,17 +392,26 @@ def status(job, *, revalidate=True):
     request = request_for(job)
     record = terminal_result(job)
     if record is not None:
+        file_type(job / 'output.log', stat.S_ISREG)
         return checked_result(request, record) if revalidate else record
-    with lease(job) as available:
-        if available:
-            # The worker may have published its result while this query acquired the lease.
-            record = terminal_result(job)
-            if record is not None:
-                return checked_result(request, record) if revalidate else record
-            raise JobError(f'Worker ownership or cleanup is unconfirmed for {job.name}')
-        state = read_json(job / 'state.json')
-        if state != {'job_id': job.name, 'outcome': 'RUNNING'}:
-            raise JobError(f'Invalid running state for {job.name}')
+    unavailable = None
+    try:
+        with lease(job) as available:
+            pass
+    except LeaseUnavailable as error:
+        unavailable = str(error)
+        available = None
+    # The worker may have published the result during any lease observation.
+    record = terminal_result(job)
+    if record is not None:
+        return checked_result(request, record) if revalidate else record
+    if available is True:
+        raise JobError(f'Worker ownership or cleanup is unconfirmed for {job.name}')
+    state = read_json(job / 'state.json')
+    if state != {'job_id': job.name, 'outcome': 'RUNNING'}:
+        raise JobError(f'Invalid running state for {job.name}')
+    if unavailable is not None:
+        return dict(state, outcome='UNCONFIRMED', detail=f'Worker liveness is unconfirmed: {unavailable}')
     return dict(state, cancel_requested=(job / 'cancel').exists())
 
 
@@ -567,7 +594,7 @@ def worker(job):
     request = request_for(job)
     active = reservation(job.parent, request)
     with lease(job) as acquired:
-        if not acquired or not active.samefile(job / 'request.json') or terminal_result(job):
+        if acquired is not True or not active.samefile(job / 'request.json') or terminal_result(job):
             raise JobError(f'Worker cannot establish job ownership for {job.name}')
         started_at, started = utc_now(), time.monotonic()
         deadline = started + request['timeout']
@@ -625,17 +652,24 @@ def launch(store, request):
 
 def readiness(job, *, reused=False, proc=None):
     end = time.monotonic() + READY_TIMEOUT
-    while time.monotonic() < end:
+    record = None
+    while True:
+        exited = proc is not None and proc.poll() is not None
         if (job / 'state.json').exists() or (job / 'result.json').exists():
             record = status(job, revalidate=reused)
-            accepted = not reused or record['outcome'] in ('RUNNING', 'PASSED')
-            return dict(record, log=str(job / 'output.log'), reused=reused, accepted=accepted)
-        if proc is not None and proc.poll() is not None:
+            if record['outcome'] != 'UNCONFIRMED':
+                accepted = not reused or record['outcome'] in ('RUNNING', 'PASSED')
+                return dict(record, log=str(job / 'output.log'), reused=reused, accepted=accepted)
+        elif exited:
             raise JobError(f'Job {job.name} exited before readiness. See {job / "output.log"}')
-        time.sleep(INTERVAL)
-    if not reused:
-        cancel(job)
-    raise JobError(f'Job {job.name} did not confirm readiness within {READY_TIMEOUT}s')
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(INTERVAL, remaining))
+    if record is None:
+        record = dict(outcome='ERROR', job_id=job.name,
+                      detail=f'Job {job.name} did not confirm readiness within {READY_TIMEOUT}s')
+    return dict(record, log=str(job / 'output.log'), reused=reused, accepted=False)
 
 
 def seconds(value):
@@ -708,11 +742,13 @@ def main(argv=None):
                 if record['outcome'] == 'RUNNING':
                     cancel(job)
                     record.update(cancel_requested=True, accepted=True)
+                elif record['outcome'] == 'UNCONFIRMED':
+                    record.update(accepted=False, detail=record['detail'] + '. No cancellation marker was written.')
             elif args.command == 'wait':
                 deadline = time.monotonic() + args.timeout
                 while True:
                     record = status(job, revalidate=False)
-                    if record['outcome'] != 'RUNNING':
+                    if record['outcome'] in TERMINAL:
                         record = checked_result(request_for(job), record, deadline)
                         if time.monotonic() >= deadline:
                             record['wait_expired'] = True
