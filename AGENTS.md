@@ -63,7 +63,8 @@ Align code, CLI help, examples, tests, and docs. Update relevant READMEs for beh
 
 Before edits, inspect repo root, branch, `git status --short`, staged/unstaged/untracked changes and relevant code/docs/tests/issues/PRs. Preserve user work, no auto-stash/reset/overwrite/deletion. Inspect overlaps; stop if preservation is unsafe. Check worktrees before switching/rewriting.
 
-- New independent development: fetch, start from latest target (normally `origin/main`); separate logical branches, default `codex/` prefix, separate PRs when requested. Continue existing PR/requested local branch. No needless fetch/branches for plans, explanations, inspection, reviews. Offline: safe authorized local work only, disclose stale refs; no sync/readiness claims.
+- For new independent development, fetch and start from the latest target (normally `origin/main`). Use separate branches for distinct changes and open separate PRs when requested. No needless fetch/branches for plans, explanations, inspection, reviews. Offline: safe authorized local work only, disclose stale refs; no sync/readiness claims.
+- Use the `codex/` prefix by default. Name new work branches `codex/<issue-number>-<short-description>` when an associated issue exists, or `codex/<short-description>` otherwise. Use a concise, specific English kebab-case description with lowercase letters, digits, and hyphens. A commit type, date, or username is optional. Examples include `codex/43-standardize-git-conventions`, `codex/42-improve-shell-initialization`, and `codex/update-documentation`. Honor explicitly requested branch names. Keep the existing branch when updating a PR or resuming work. Apply this convention only to new branches.
 - No direct `main` commit/push unless explicit. One purpose per commit; stage intended files explicitly, inspect `git diff --cached`; exclude unrelated work, secrets, personal data/paths, artifacts and temporary files.
 - Review-only (including final review): inspect code/diff/history/remote, non-destructive fetch, isolated checks/reproductions outside existing worktree. Review latest available target; report sync needs. No product edits, existing worktree changes, commit, rebase, push, PR mutation, or GitHub review publication without authorization.
 
@@ -88,9 +89,9 @@ No unconditional `--force`. On lease failure inspect/reconcile remote changes; n
 
 ## 9. Commit messages
 
-Every newly authored commit, even small fixes/docs, requires English subject and structured body. Repository-specific Conventional Commits-inspired format: `type(scope): concise change summary` (scope optional). Types: `feat`, `fix`, `refactor` (no intentional behavior change), `perf`, `docs`, `test`, `style` (format only), `build`, `chore`, `ci`, `revert`, `merge` (actual merges only).
+Every newly authored commit, even small fixes/docs, requires English subject and structured body. Use `type(scope): concise change summary` or `type: concise change summary` under this repository's Conventional Commits-inspired convention. Scope is optional for all commits, including merges. Use it only when it helps describe the change. Types: `feat`, `fix`, `refactor` (no intentional behavior change), `perf`, `docs`, `test`, `style` (format only), `build`, `chore`, `ci`, `revert`, `merge` (actual merges only).
 
-Single-line imperative subject, preferably lowercase after prefix, no final period. Target 50 characters including prefix; review over 72, not a hard limit. Blank lines between subject/body and headings/content. One line per paragraph/bullet unless structure requires; no arbitrary wrapping or split paths/URLs/commands/identifiers. No decoration/repetition.
+Write a concise, specific, single-line imperative subject, preferably lowercase after the prefix, without a final period. Aim for 50 display columns and review subjects over 72 display columns for concision. Count the full subject, including the type, optional scope, punctuation, spaces, and PR number when present. Treat both thresholds as flexible readability guidelines and preserve necessary meaning. Blank lines between subject/body and headings/content. One line per paragraph/bullet unless structure requires; no arbitrary wrapping or split paths/URLs/commands/identifiers. No decoration/repetition.
 
 ```text
 type(scope): concise change summary
@@ -114,7 +115,7 @@ type(scope): concise change summary
 
 First three sections mandatory, last optional. Replace placeholders; describe final staged behavior, not discarded approaches, conversation history or filenames alone. Include relevant dependency versions, breaking changes/migrations, reverted commit/reason. Neutral refs (`Refs #20`) unless closure authorized and issue resolved. See Section 6.
 
-PR merge subject: `merge(scope): concise change summary (#PR_NUMBER)`; number required only for PR merges. Same body/format; summarize integrated change, not concatenated commits or unchanged default message. Adapt reviewed PR description; actual pre-merge checks/CI only. Authorized squash: ordinary format/type; rebase merge: preserve messages, no synthetic message. Neither generally preserves original SHAs. No retroactive rewriting. Uncontrollable external/server messages: Section 10.
+For a PR merge, use `merge(scope): concise change summary (#PR_NUMBER)` or `merge: concise change summary (#PR_NUMBER)`. Require the PR number only for PR merges. Same body/format; summarize integrated change, not concatenated commits or unchanged default message. Adapt reviewed PR description; actual pre-merge checks/CI only. Authorized squash: ordinary format/type; rebase merge: preserve messages, no synthetic message. Neither generally preserves original SHAs. No retroactive rewriting. Uncontrollable external/server messages: Section 10.
 
 Use `git commit -F "$commit_message_file"` (UTF-8 subject/body, actual newlines, untracked temporary file). Verify diff/message/evidence/refs; inspect `git log -1 --format=full`.
 
