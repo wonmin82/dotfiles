@@ -1417,22 +1417,22 @@ print -r -- "${MANPATH-unset}"
         trace = self.work / 'brew-trace'
         # Like Homebrew, the generated code moves its directories first.
         brew_source = r'''#!/bin/bash
-printf '%s %s\n' PREFIX "${PATH%%:*}" >> "$TEST_BREW_TRACE"
-[[ $* == 'shellenv zsh' && ${TEST_BREW_FAIL-} != PREFIX ]] || exit 1
+printf '%s %s\n' @PREFIX@ "${PATH%%:*}" >> "$TEST_BREW_TRACE"
+[[ $* == 'shellenv zsh' && ${TEST_BREW_FAIL-} != @PREFIX@ ]] || exit 1
 printf '%s\n' \
-    'export HOMEBREW_PREFIX="PREFIX";' \
-    'export HOMEBREW_CELLAR="PREFIX/Cellar";' \
-    'export HOMEBREW_REPOSITORY="PREFIX";' \
-    'fpath[1,0]="PREFIX/share/zsh/site-functions";' \
-    'path=("PREFIX/bin" "PREFIX/sbin" "${(@)path:#PREFIX/(s|)bin}");' \
+    'export HOMEBREW_PREFIX="@PREFIX@";' \
+    'export HOMEBREW_CELLAR="@PREFIX@/Cellar";' \
+    'export HOMEBREW_REPOSITORY="@PREFIX@";' \
+    'fpath[1,0]="@PREFIX@/share/zsh/site-functions";' \
+    'path=("@PREFIX@/bin" "@PREFIX@/sbin" "${(@)path:#@PREFIX@/(s|)bin}");' \
     '[ -z "${MANPATH-}" ] || export MANPATH=":${MANPATH#:}";' \
-    'export INFOPATH="PREFIX/share/info:${INFOPATH:-}";'
-if [[ ${TEST_BREW_EVAL_FAIL-} == PREFIX ]]; then printf '%s\n' false; fi
+    'export INFOPATH="@PREFIX@/share/info:${INFOPATH:-}";'
+if [[ ${TEST_BREW_EVAL_FAIL-} == @PREFIX@ ]]; then printf '%s\n' false; fi
 '''
         for prefix in (arm, intel, unknown):
             directory = self.work / prefix / 'bin'
             directory.mkdir(parents=True)
-            (directory / 'brew').write_text(brew_source.replace('PREFIX', prefix))
+            (directory / 'brew').write_text(brew_source.replace('@PREFIX@', prefix))
             (directory / 'brew').chmod(0o755)
         self.env.update(TEST_BREW_SOURCE=str(fixture), TEST_BREW_TRACE=str(trace),
                         TEST_INTEL=intel, TEST_UNKNOWN=unknown)
@@ -1841,7 +1841,7 @@ printf '%s\n' '_mise_hook() { path=("$TEST_MISE_TOOLS" "${(@)path:#$TEST_MISE_TO
 ''')
         wrapper = self.home / '.local/bin/virtualenvwrapper.sh'
         wrapper.parent.mkdir(parents=True)
-        wrapper.write_text('print -r -- "$VIRTUALENVWRAPPER_PYTHON" >> "$HOME/wrapper-trace"\n')
+        wrapper.write_text('print -r -- "$VIRTUALENVWRAPPER_PYTHON" >>| "$HOME/wrapper-trace"\n')
         trace = self.home / 'wrapper-trace'
         script = '''
 print -r -- "${VIRTUALENV_PYTHON-unset}|${VIRTUALENVWRAPPER_PYTHON-unset}"

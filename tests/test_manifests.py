@@ -231,7 +231,8 @@ fi
 
     def test_zsh_modules_precede_startup_files_and_follow_file_policy(self):
         module = self.home / '.zsh/kervlo.zsh'
-        for kernel, distro in (('Darwin', 'linux'), ('Linux', 'ubuntu'), ('Linux', 'synology')):
+        # The generic Linux classification avoids host account lookups on macOS runners.
+        for kernel, distro in (('Darwin', 'linux'), ('Linux', 'linux'), ('Linux', 'synology')):
             with self.subTest(kernel=kernel, distro=distro):
                 self.simulate_platform(kernel, distro=distro)
                 output = self.run_installer('zsh', '--dry-run', '--verbose').stdout
@@ -244,7 +245,7 @@ fi
                     self.assertLess(targets.index(str(module)), targets.index(str(path)))
                 self.assertEqual(targets[-1], str(self.home / '.zshenv'))
 
-        self.simulate_platform('Linux', distro='ubuntu')
+        self.simulate_platform('Linux')
         self.run_installer('zsh')
         self.assert_file_matches(module, 'zsh/kervlo.zsh')
         module.write_text('# local change\n')
