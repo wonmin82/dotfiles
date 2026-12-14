@@ -107,8 +107,10 @@ path=("$HOME/project/bin" "${path[@]}" /opt/homebrew/bin /opt/homebrew/sbin)
 
 macOS runs `/etc/zprofile` and `path_helper` after `.zshenv` in login shells.
 `~/.zsh/.zprofile` then restores the `PATH` order from the end of `.zshenv`.
-It appends the directories that login added, in their current order and
-without duplicates. After a `PATH` override it restores your `PATH` exactly.
+Directories that login added are kept once. Known user, Homebrew and system
+directories, such as `/usr/local/bin`, are placed by the same rule as in
+`.zshenv`. Others are appended in their current order. After a `PATH`
+override it restores your `PATH` exactly.
 It restores the exact `MANPATH` text or unset value, so manual paths that
 system login files add explicitly can be dropped. Kervlo is not run again.
 

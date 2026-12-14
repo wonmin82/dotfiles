@@ -1395,16 +1395,51 @@ print -r -- "$PATH"
 print -r -- "${MANPATH-unset}"
 (( ! ${+_dotfiles_login_path} && ! ${+_dotfiles_login_manpath} && ! ${+_dotfiles_path_override} ))
 '''
-        snapshot = self.with_platform_paths(['/project', local, go, '/usr/bin', '/bin'])
+        # A known directory added at login follows the base insertion rule. Others are appended.
+        restored = self.with_platform_paths(['/project', local, go, '/usr/local/bin', '/usr/bin', '/bin'])
         result = self.startup_shell(script, flags='-dflc')
         self.assertEqual(result.stdout.splitlines(), [
-            ':'.join(snapshot + ['/usr/local/bin', '/Library/Apple/usr/bin']),
+            ':'.join(restored + ['/Library/Apple/usr/bin']),
             f'{self.home}/.local/share/man:',
         ])
         # An explicit PATH and an unset MANPATH from the user stay exactly as set.
-        (self.home / '.zshenv.path').write_text('path=(/mine /usr/bin)\nunset MANPATH\n')
+        override = self.home / '.zshenv.path'
+        override.write_text('path=(/mine /usr/bin)\nunset MANPATH\n')
         result = self.startup_shell(script, flags='-dflc')
         self.assertEqual(result.stdout.splitlines(), ['/mine:/usr/bin', 'unset'])
+        override.unlink()
+
+        # On Intel, path_helper adds Homebrew's /usr/local/bin. It must stay ahead of /usr/bin.
+        arm, intel = str(self.work / 'arm'), str(self.work / 'intel')
+        for name in ('.zshenv', '.zsh/homebrew.zsh'):
+            startup = self.home / name
+            startup.write_text(startup.read_text().replace('/opt/homebrew', arm).replace('/usr/local', intel)
+                               .replace('/usr/bin/uname -m', 'print -r -- $TEST_ARCH'))
+        brew = self.work / 'intel/bin/brew'
+        brew.parent.mkdir(parents=True)
+        brew.write_text(r'''#!/bin/bash
+[[ $* == 'shellenv zsh' ]] || exit 1
+printf '%s\n' 'export HOMEBREW_PREFIX="@P@";' 'export HOMEBREW_CELLAR="@P@/Cellar";' \
+    'export HOMEBREW_REPOSITORY="@P@/Homebrew";' 'path=("@P@/bin" "@P@/sbin" "${(@)path:#@P@/(s|)bin}");'
+'''.replace('@P@', intel))
+        brew.chmod(0o755)
+        self.env.update(TEST_ARCH='x86_64', TEST_INTEL=intel)
+        result = self.startup_shell('''
+OSTYPE=darwin26.0
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+source "$HOME/.zshenv"
+path=("$TEST_INTEL/bin" /usr/bin /bin /usr/sbin /sbin /Library/Apple/usr/bin $path)
+source "$ZDOTDIR/.zprofile"
+print -r -- "$PATH"
+print -r -- "$HOMEBREW_PREFIX|$(whence -p brew)"
+''', flags='-dflic')
+        self.assertEqual(result.stderr, '')
+        restored = self.with_platform_paths([local, go, f'{intel}/bin', f'{intel}/sbin',
+                                             '/usr/bin', '/bin', '/usr/sbin', '/sbin'])
+        self.assertEqual(result.stdout.splitlines(), [
+            ':'.join(restored + ['/Library/Apple/usr/bin']),
+            f'{intel}|{intel}/bin/brew',
+        ])
 
     def test_homebrew_architecture_precedence_and_explicit_choices(self):
         local, go = self.user_paths()

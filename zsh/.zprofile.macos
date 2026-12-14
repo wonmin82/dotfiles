@@ -4,15 +4,25 @@ if (( ${+_dotfiles_login_path} )); then
     () {
         emulate -L zsh
         local entry
-        local -a added
+        local -a added reply
         # An explicit PATH from ~/.zshenv.path stays exactly as the user left it.
-        # Otherwise, append directories that login added, in their current order.
         if (( ! ${+_dotfiles_path_override} )); then
             for entry in "${path[@]}"; do
                 (( ${_dotfiles_login_path[(Ie)$entry]} || ${added[(Ie)$entry]} )) || added+=("$entry")
             done
         fi
-        path=("${_dotfiles_login_path[@]}" "${added[@]}")
+        path=("${_dotfiles_login_path[@]}")
+        # Place known Homebrew, user and system directories that login added,
+        # such as /usr/local/bin, with the base insertion rule. Append the
+        # other added directories in their current order.
+        __dotfiles_path_order
+        for entry in "${added[@]}"; do
+            if (( ${reply[(Ie)$entry]} )); then
+                __dotfiles_path_insert "$entry"
+            else
+                path+=("$entry")
+            fi
+        done
         # Restore the exact MANPATH text, including colons and an unset value.
         if (( ${+_dotfiles_login_manpath} )); then
             MANPATH=$_dotfiles_login_manpath

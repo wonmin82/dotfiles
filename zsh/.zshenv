@@ -43,10 +43,21 @@ function __ensure_dir_exists()
 	fi
 }
 
+# function: __dotfiles_path_order
+# Set reply to the known standard user, Cargo, Homebrew and system
+# directories in their default precedence order.
+function __dotfiles_path_order()
+{
+	reply=(
+		"$HOME/.local/bin" "$HOME/.local/go/bin" "$HOME/.cargo/bin"
+		/opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin /usr/local/sbin
+		/usr/bin /bin /usr/sbin /sbin
+	)
+}
+
 # function: __dotfiles_path_insert
 # $1: directory to add when PATH does not contain it
-# $2...: known directories in precedence order. The default lists the
-#        standard user, Cargo, Homebrew and system directories.
+# $2...: known directories in precedence order (default: __dotfiles_path_order)
 # Insert the directory before the first PATH entry that follows it in that
 # order, or append it. Other entries keep their order.
 function __dotfiles_path_insert()
@@ -54,16 +65,13 @@ function __dotfiles_path_insert()
 	emulate -L zsh
 	local entry=$1
 	local -i index
-	local -a order
+	local -a order reply
 	shift
 	(( ! ${path[(Ie)$entry]} )) || return 0
 	order=("$@")
 	if (( ! $#order )); then
-		order=(
-			"$HOME/.local/bin" "$HOME/.local/go/bin" "$HOME/.cargo/bin"
-			/opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin /usr/local/sbin
-			/usr/bin /bin /usr/sbin /sbin
-		)
+		__dotfiles_path_order
+		order=("${reply[@]}")
 	fi
 	order=("${(@)order[${order[(Ie)$entry]}+1,-1]}")
 	for (( index = 1; index <= $#path; ++index )); do
