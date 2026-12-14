@@ -14,7 +14,7 @@
 	# Use only the official CLI link. A missing or broken link skips integration.
 	[[ -f $cli && -x $cli ]] || return 0
 	original_path=("${path[@]}")
-	if ! code=$("$cli" shellenv zsh 2>/dev/null); then
+	if ! code=$("$cli" shellenv zsh </dev/null 2>/dev/null); then
 		# Output from a failed generator is never evaluated.
 		[[ ! -o interactive ]] ||
 			print -ru2 -- 'dotfiles: kervlo shellenv failed; PATH and MANPATH are unchanged. Run kervlo shellenv zsh for details.'
