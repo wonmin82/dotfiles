@@ -229,6 +229,32 @@ fi
         self.mock_command('mkdir', 'touch "$HOME/attempted-write"; exit 77')
         self.assert_catalog_failure('Invalid HOME-relative destination: ../unsafe-vim-target')
 
+    def test_zsh_modules_precede_startup_files_and_follow_file_policy(self):
+        module = self.home / '.zsh/kervlo.zsh'
+        for kernel, distro in (('Darwin', 'linux'), ('Linux', 'ubuntu'), ('Linux', 'synology')):
+            with self.subTest(kernel=kernel, distro=distro):
+                self.simulate_platform(kernel, distro=distro)
+                output = self.run_installer('zsh', '--dry-run', '--verbose').stdout
+                targets = [line.split(' -> ', 1)[1].removesuffix(' (missing)')
+                           for line in output.splitlines() if line.startswith('[INFO] Source: ')]
+                startup = [self.home / '.zsh/.zshrc']
+                if kernel == 'Darwin':
+                    startup.append(self.home / '.zsh/.zprofile')
+                for path in startup:
+                    self.assertLess(targets.index(str(module)), targets.index(str(path)))
+                self.assertEqual(targets[-1], str(self.home / '.zshenv'))
+
+        self.simulate_platform('Linux', distro='ubuntu')
+        self.run_installer('zsh')
+        self.assert_file_matches(module, 'zsh/kervlo.zsh')
+        module.write_text('# local change\n')
+        self.run_installer('zsh')
+        self.assertEqual(module.read_text(), '# local change\n')
+        self.run_installer('zsh', '--force')
+        self.assert_file_matches(module, 'zsh/kervlo.zsh')
+        backup = self.backup_runs()[0] / 'home/.zsh/kervlo.zsh'
+        self.assertEqual(backup.read_text(), '# local change\n')
+
     def test_zsh_reserves_missing_vim_and_other_static_sources(self):
         checkout = self.copy_checkout()
         for source in ('vim/runtime/config/paths.vim', 'ubuntu/.bash_aliases'):

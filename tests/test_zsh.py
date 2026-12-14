@@ -1563,3 +1563,150 @@ print -r -- "$PATH"
             ['/override', '/override', '/second', local, go],
         ])
         self.assertEqual(trace.read_text().splitlines(), ['sourced', 'sourced'])
+
+    def mock_kervlo(self):
+        cli = self.home / '.local/bin/kervlo'
+        cli.parent.mkdir(parents=True, exist_ok=True)
+        cli.unlink(missing_ok=True)
+        # Bash builtins keep the mock independent of the PATH under test.
+        cli.write_text(r'''#!/bin/bash
+printf '%s\n' "$*" >> "$TEST_KERVLO_TRACE"
+[[ $* == 'shellenv zsh' ]] || exit 2
+case ${TEST_KERVLO_MODE-} in
+    fail) exit 1 ;;
+    partial) printf '%s\n' 'PATH=/unexpected:$PATH'; exit 1 ;;
+esac
+bin=$(printf '%q' "$HOME/.local/kervlo/active/bin")
+man=$(printf '%q' "$HOME/.local/kervlo/active/share/man")
+# Prepend each exact component only when it is absent, as documented.
+printf 'case ":${PATH-}:" in *:%s:*) ;; *) PATH=%s${PATH:+":$PATH"} ;; esac\n' "$bin" "$bin"
+printf 'case ":${MANPATH-}:" in *:%s:*) ;; *) MANPATH=%s:"${MANPATH-}" ;; esac\n' "$man" "$man"
+printf '%s\n' 'export PATH MANPATH'
+if [[ ${TEST_KERVLO_MODE-} == eval-fail ]]; then printf '%s\n' false; fi
+''')
+        cli.chmod(0o755)
+        return cli
+
+    def test_kervlo_shellenv_runs_at_most_once_when_paths_are_missing(self):
+        local, go = self.user_paths()
+        kervlo = f'{self.home}/.local/kervlo/active/bin'
+        manual = f'{self.home}/.local/kervlo/active/share/man'
+        default_manual = f'{self.home}/.local/share/man:'
+        trace = self.work / 'kervlo-trace'
+        self.env.update(TEST_KERVLO_TRACE=str(trace), TEST_ZSH=self.zsh)
+        script = '''
+PATH=$1
+source "$HOME/.zshenv"
+print -r -- "$PATH"
+print -r -- "${MANPATH-unset}"
+kervlo=$HOME/.local/kervlo/active/bin
+case $2 in
+    resource) source "$HOME/.zshenv" ;;
+    remove)
+        path=("${(@)path:#$kervlo}")
+        source "$HOME/.zshenv"
+        ;;
+    child)
+        path=("${(@)path:#$kervlo}")
+        "$TEST_ZSH" -dfc 'source "$HOME/.zshenv"; print -r -- "$PATH"'
+        ;;
+esac
+[[ -z $2 ]] || print -r -- "$PATH"
+'''
+
+        def run(inherited, action='', mode='', manpath=None, flags='-dfc'):
+            trace.write_text('')
+            self.env['TEST_KERVLO_MODE'] = mode
+            self.env.pop('MANPATH', None)
+            if manpath is not None:
+                self.env['MANPATH'] = manpath
+            result = self.startup_shell(script, inherited, action, flags=flags)
+            return result, trace.read_text().splitlines()
+
+        def joined(*entries):
+            return ':'.join(self.with_platform_paths(entries))
+
+        inherited = '/project:/usr/bin:/bin'
+        base = joined('/project', local, go, '/usr/bin', '/bin')
+        added = joined('/project', kervlo, local, go, '/usr/bin', '/bin')
+        cli = self.home / '.local/bin/kervlo'
+        cli.parent.mkdir(parents=True)
+        for state in ('absent', 'broken link'):
+            with self.subTest(cli=state):
+                if state == 'broken link':
+                    cli.symlink_to(self.work / 'missing kervlo')
+                result, calls = run(inherited)
+                self.assertEqual(result.stdout.splitlines(), [base, default_manual])
+                self.assertEqual((calls, result.stderr), ([], ''))
+        cli.unlink()
+
+        self.mock_kervlo()
+        before = snapshot_tree(self.home)
+        for action, expected, count in (
+            ('resource', [added, f'{manual}:{default_manual}', added], 1),
+            ('remove', [added, f'{manual}:{default_manual}', base], 1),
+            ('child', [added, f'{manual}:{default_manual}', added, base], 2),
+        ):
+            with self.subTest(action=action):
+                result, calls = run(inherited, action)
+                self.assertEqual(result.stdout.splitlines(), expected)
+                self.assertEqual((calls, result.stderr), (['shellenv zsh'] * count, ''))
+        self.assertEqual(before, snapshot_tree(self.home))
+
+        lookalikes = f'{kervlo}/:{self.home}/.local/Kervlo/active/bin:/usr/bin'
+        for name, path, manpath, expected, count in (
+            ('both inherited', f'/usr/bin:{kervlo}', f'{manual}:',
+             [joined(local, go, '/usr/bin', kervlo), f'{manual}:'], 0),
+            ('only PATH inherited', f'/usr/bin:{kervlo}', None,
+             [joined(local, go, '/usr/bin', kervlo), f'{manual}:{default_manual}'], 1),
+            ('inexact components', lookalikes, f'{manual}/:',
+             [joined(f'{kervlo}/', f'{self.home}/.local/Kervlo/active/bin', kervlo, local, go, '/usr/bin'),
+              f'{manual}:{manual}/:'], 1),
+        ):
+            with self.subTest(name=name):
+                result, calls = run(path, manpath=manpath)
+                self.assertEqual(result.stdout.splitlines(), expected)
+                self.assertEqual((calls, result.stderr), (['shellenv zsh'] * count, ''))
+
+        # Failures are not retried in the same shell and never write to stdout.
+        prepended = joined(kervlo, '/project', local, go, '/usr/bin', '/bin')
+        for mode, expected, diagnostic in (
+            ('fail', [base, default_manual, base], 'kervlo shellenv failed'),
+            ('partial', [base, default_manual, base], 'kervlo shellenv failed'),
+            ('eval-fail', [prepended, f'{manual}:{default_manual}', prepended], 'evaluation failed'),
+        ):
+            for flags in ('-dfc', '-dfic'):
+                with self.subTest(mode=mode, flags=flags):
+                    result, calls = run(inherited, 'resource', mode, flags=flags)
+                    self.assertEqual(result.stdout.splitlines(), expected)
+                    self.assertEqual(calls, ['shellenv zsh'])
+                    if flags == '-dfc':
+                        self.assertEqual(result.stderr, '')
+                    else:
+                        self.assertEqual(result.stderr.count(diagnostic), 1, result.stderr)
+
+        cargo = self.home / '.cargo/env'
+        cargo.parent.mkdir()
+        cargo.write_text('case ":${PATH}:" in *:"$HOME/.cargo/bin":*) ;; '
+                         '*) export PATH="$HOME/.cargo/bin:$PATH" ;; esac\n')
+        result, calls = run('/project:/usr/bin')
+        self.assertEqual(result.stdout.splitlines()[0],
+                         joined(kervlo, f'{self.home}/.cargo/bin', '/project', local, go, '/usr/bin'))
+        self.assertEqual(calls, ['shellenv zsh'])
+        cargo.unlink()
+
+        module = self.shell_dir / 'kervlo.zsh'
+        original = module.read_text()
+        marker = self.work / 'synoinfo.conf'
+        marker.touch()
+        self.assertIn('/etc/synoinfo.conf', original)
+        for state in ('DSM', 'missing module'):
+            with self.subTest(state=state):
+                if state == 'DSM':
+                    module.write_text(original.replace('/etc/synoinfo.conf', str(marker)))
+                else:
+                    module.unlink()
+                result, calls = run(inherited)
+                self.assertEqual(result.stdout.splitlines(), [base, default_manual])
+                self.assertEqual((calls, result.stderr), ([], ''))
+        module.write_text(original)

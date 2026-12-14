@@ -120,6 +120,10 @@ if (( ! ${+_dotfiles_base_initialized} )); then
 	if [[ -f $HOME/.cargo/env ]]; then
 		source "$HOME/.cargo/env"
 	fi
+	# Add the optional Kervlo paths after the user and Cargo paths.
+	if [[ -r $ZDOTDIR/kervlo.zsh ]]; then
+		source "$ZDOTDIR/kervlo.zsh"
+	fi
 
 	# The user's file runs once per shell, and its paths are final.
 	if [[ -f $HOME/.zshenv.path ]]; then

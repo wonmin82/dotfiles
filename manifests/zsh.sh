@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2154 # Platform is set by collect_targets.
 
+file zsh/kervlo.zsh .zsh/kervlo.zsh
 if [[ $manifest_platform == macos ]]; then
     file zsh/homebrew.zsh .zsh/homebrew.zsh
     file zsh/.zprofile.macos .zsh/.zprofile
