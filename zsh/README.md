@@ -83,6 +83,8 @@ partly updated, and Dotfiles does not roll that back. Interactive shells
 report either failure on stderr. Non-interactive shells stay silent. Startup
 does not retry in the same shell, even if you source `.zshenv` again or remove
 a Kervlo entry. Run `kervlo shellenv zsh` yourself for details or to retry.
+If `~/.zshenv.path` removes a Kervlo directory, each new Zsh process runs the
+command once more before your file removes it again.
 
 ### Your PATH override
 
@@ -556,9 +558,11 @@ them unset when Python is missing. When mise is active and either value is
 missing, this runs once at the first prompt, after mise selects the initial
 tools. Otherwise it runs during startup. virtualenvwrapper loads in the same
 step, so with mise it is not available in `zsh -ic` commands unless both
-interpreters are set beforehand. Values inherited from a parent shell count as
-set. Unset them before starting a shell to select again. `PIP_CONFIG_FILE` and
-`WORKON_HOME` keep their settings.
+interpreters are set beforehand. virtualenvwrapper is sourced inside a
+function, so its hooks must use `typeset -g` for variables they want to keep
+global. Values inherited from a parent shell count as set. Unset them before
+starting a shell to select again. `PIP_CONFIG_FILE` and `WORKON_HOME` keep
+their settings.
 
 Explicit or empty `GOPATH` and any `GOBIN` stay unchanged. Dotfiles does not
 create Go directories. Rust continues to use your `~/.cargo/env`.
