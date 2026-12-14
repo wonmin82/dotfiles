@@ -1,6 +1,7 @@
 import os
 import re
 import shlex
+import shutil
 
 from support import IsolatedTest, ROOT, snapshot_tree
 
@@ -138,6 +139,22 @@ print -r -- "status $call_status"
         self.assertNotIn('Unexpected command:', run.stderr)
         self.assertEqual(run.stdout.splitlines(), [*calls, f'status {code}'], run.stderr)
         return run.stderr
+
+    def startup_shell(self, script, *args, flags='-dfc', code=0):
+        # With -f, only the test script sources the installed startup files.
+        return self.run_command([self.zsh, flags, script, 'startup', *args], code=code)
+
+    def user_paths(self):
+        return [f'{self.home}/.local/bin', f'{self.home}/.local/go/bin']
+
+    def with_platform_paths(self, entries):
+        # Base initialization appends the host's Snap and DSM directories when present.
+        entries = list(entries)
+        if '/snap/bin' not in entries and shutil.which('snap', path=os.pathsep.join(entries)):
+            entries.append('/snap/bin')
+        if os.path.exists('/etc/synoinfo.conf') and '/usr/local/git/bin' not in entries:
+            entries.append('/usr/local/git/bin')
+        return entries
 
     def mock_brew(self):
         return self.mock_command('brew', '''
@@ -1439,3 +1456,110 @@ __dotfiles_uv_completions
 (( ! $+functions[z] && ! $+aliases[bcat] )) || exit 11
 [[ $(bindkey -M emacs '^R') != *atuin-search ]] || exit 12
 '''])
+
+    def test_base_paths_keep_inherited_order_without_startup_writes(self):
+        local, go = self.user_paths()
+        trace = self.work / 'uname-trace'
+        self.mock_command('uname', f'printf "%s\\n" "$*" >> {shlex.quote(str(trace))}')
+        script = '''
+if [[ $1 == unset ]]; then
+    unset PATH
+else
+    PATH=$1
+fi
+source "$HOME/.zshenv"
+print -r -- "$PATH"
+# Sourcing again keeps the user's removal.
+path=("${(@)path:#$2}")
+source "$HOME/.zshenv"
+print -r -- "$PATH"
+'''
+        before = snapshot_tree(self.home)
+        for inherited, expected in (
+            ('unset', [local, go]),
+            ('', [local, go]),
+            ('/project::/usr/bin:/project:relative/bin:/missing:',
+             ['/project', local, go, '/usr/bin', 'relative/bin', '/missing']),
+            (f'/project:{go}:/usr/bin', ['/project', local, go, '/usr/bin']),
+            (f'/usr/bin:/project:{local}', [go, '/usr/bin', '/project', local]),
+            ('/custom/one:/custom/two', ['/custom/one', '/custom/two', local, go]),
+            (str(self.bin), [str(self.bin), local, go]),
+        ):
+            with self.subTest(inherited=inherited):
+                expected = self.with_platform_paths(expected)
+                result = self.startup_shell(script, inherited, local)
+                self.assertEqual(result.stderr, '')
+                first, second = result.stdout.splitlines()
+                self.assertEqual(first.split(':'), expected)
+                self.assertEqual(second.split(':'), [entry for entry in expected if entry != local])
+        self.assertFalse(trace.exists())
+        self.assertFalse((self.home / '.local').exists())
+        self.assertEqual(before, snapshot_tree(self.home))
+
+    def test_search_and_build_variables_keep_inherited_values(self):
+        names = ('MANPATH', 'INFOPATH', 'GOPATH', 'LD_LIBRARY_PATH', 'LD_RUN_PATH',
+                 'LIBRARY_PATH', 'CPATH', 'PKG_CONFIG_PATH')
+        home = self.home
+        defaults = {
+            'MANPATH': f'{home}/.local/share/man:',
+            'INFOPATH': f'{home}/.local/share/info:',
+            'GOPATH': f'{home}/.local/go:{home}/work/go',
+        }
+        explicit = {
+            'MANPATH': ':/manual::', 'INFOPATH': '/info:', 'GOPATH': '/go path',
+            'LD_LIBRARY_PATH': '/lib:', 'LD_RUN_PATH': '/run', 'LIBRARY_PATH': '/library',
+            'CPATH': ':/include', 'PKG_CONFIG_PATH': '/pkgconfig',
+        }
+        script = '''
+source "$HOME/.zshenv"
+for name in "$@"; do
+    if [[ -v $name ]]; then
+        print -r -- "$name=${(P)name}"
+    else
+        print -r -- "$name unset"
+    fi
+done
+# An older .zshrc still uses the directory helper.
+(( $+functions[__ensure_dir_exists] ))
+'''
+        for state in ('unset', 'empty', 'explicit'):
+            with self.subTest(state=state):
+                expected = []
+                for name in names:
+                    self.env.pop(name, None)
+                    value = None
+                    if state == 'explicit':
+                        value = self.env[name] = explicit[name]
+                    elif name in defaults and (name != 'GOPATH' or state == 'unset'):
+                        value = defaults[name]
+                        if state == 'empty':
+                            self.env[name] = ''
+                    elif state == 'empty':
+                        value = self.env[name] = ''
+                    expected.append(f'{name} unset' if value is None else f'{name}={value}')
+                result = self.startup_shell(script, *names)
+                self.assertEqual(result.stdout.splitlines(), expected)
+        self.assertFalse((self.home / '.local').exists())
+
+    def test_user_override_runs_once_per_shell_and_is_final(self):
+        local, go = self.user_paths()
+        trace = self.work / 'override-trace'
+        self.env.update(TEST_TRACE=str(trace), TEST_ZSH=self.zsh)
+        (self.home / '.zshenv.path').write_text(
+            'print -r -- sourced >> "$TEST_TRACE"\npath=(/override $path)\n')
+        result = self.startup_shell('''
+PATH=/first:/second
+source "$HOME/.zshenv"
+print -r -- "$PATH"
+path=("${(@)path:#/first}")
+source "$HOME/.zshenv"
+print -r -- "$PATH"
+# A new process initializes again but does not normalize the user's result.
+"$TEST_ZSH" -dfc 'source "$HOME/.zshenv"; print -r -- "$PATH"'
+''')
+        self.assertEqual([line.split(':') for line in result.stdout.splitlines()], [
+            ['/override', '/first', '/second', local, go],
+            ['/override', '/second', local, go],
+            ['/override', '/override', '/second', local, go],
+        ])
+        self.assertEqual(trace.read_text().splitlines(), ['sourced', 'sourced'])
