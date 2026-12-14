@@ -92,8 +92,9 @@ if (( ! ${+_dotfiles_base_initialized} )); then
 	() {
 		emulate -L zsh
 		# Drop empty components, which would search the current directory,
-		# and later duplicates. Keep relative and missing directories.
-		path=("${(@u)${(@)path:#}}")
+		# and later duplicates. Keep relative and missing directories. The
+		# unquoted expansion removes empty words, also when PATH is unset.
+		path=(${(u)path})
 		__dotfiles_path_insert "$HOME/.local/bin"
 		__dotfiles_path_insert "$HOME/.local/go/bin"
 		if (( $+commands[snap] && ! ${path[(Ie)/snap/bin]} )); then
