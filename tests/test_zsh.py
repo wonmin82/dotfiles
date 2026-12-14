@@ -1874,3 +1874,159 @@ print -r -- "${VIRTUALENV_PYTHON-unset}|${VIRTUALENVWRAPPER_PYTHON-unset}"
                 self.assertEqual(result.stdout.splitlines(), [startup, prompt])
                 calls = trace.read_text().splitlines()
                 self.assertEqual(calls, [call if call != 'unset' else '' for call in wrapper_calls])
+
+    def test_mc_sources_only_the_wrapper_of_the_selected_executable(self):
+        self.isolate_startup()
+        trace = self.home / 'mc-trace'
+        start, target = self.work / 'start', self.work / 'mc target'
+        start.mkdir()
+        target.mkdir()
+        self.env.update(TEST_MC_TARGET=str(target), TEST_START=str(start))
+        executable_source = r'''#!/bin/bash
+if [[ ${1-} == -P ]]; then
+    printf '%s' "$TEST_MC_TARGET" > "$2"
+    shift 2
+    set -- wrapped "$@"
+fi
+printf 'exec LABEL|%s|%s\n' "${TERM-}" "$*" >> "$HOME/mc-trace"
+exit "${TEST_MC_STATUS:-0}"
+'''
+        # Like the upstream wrapper, it runs its own absolute executable.
+        wrapper_source = r'''MC_PWD_FILE="$HOME/mc-pwd"
+EXECUTABLE -P "$MC_PWD_FILE" "$@"
+MC_STATUS=$?
+printf 'wrapper LABEL|%s\n' "$*" >> "$HOME/mc-trace"
+if test -r "$MC_PWD_FILE"; then
+    MC_PWD="`cat "$MC_PWD_FILE"`"
+    if test -n "$MC_PWD" && test -d "$MC_PWD"; then cd "$MC_PWD"; fi
+    unset MC_PWD
+fi
+rm -f "$MC_PWD_FILE"
+unset MC_PWD_FILE
+return $MC_STATUS
+'''
+
+        def install(executable, label, wrapper=None):
+            executable.parent.mkdir(parents=True, exist_ok=True)
+            executable.write_text(executable_source.replace('LABEL', label))
+            executable.chmod(0o755)
+            if wrapper is not None:
+                wrapper.parent.mkdir(parents=True, exist_ok=True)
+                wrapper.write_text(wrapper_source.replace('LABEL', label)
+                                   .replace('EXECUTABLE', shlex.quote(str(executable))))
+                wrapper.chmod(0o644)
+
+        store = self.work / 'kervlo store'
+        kervlo = self.home / '.local/kervlo'
+        for profile in ('A', 'B'):
+            install(store / profile / 'bin/mc', f'kervlo-{profile}',
+                    store / profile / 'share/kervlo/kervlo-mc-wrapper-path')
+            (kervlo / 'profiles' / profile / 'bin').mkdir(parents=True)
+            (kervlo / 'profiles' / profile / 'bin/mc').symlink_to(store / profile / 'bin/mc')
+        # This wrapper calls mc by name, which must not recurse into the function.
+        nested = store / 'A/share/kervlo/nested-wrapper'
+        nested.write_text(wrapper_source.replace('LABEL', 'nested').replace('EXECUTABLE', 'mc'))
+        nested.chmod(0o644)
+        (kervlo / 'active').symlink_to('profiles/A')
+        wrapper = store / 'A/share/kervlo/kervlo-mc-wrapper-path'
+        helper = kervlo / 'profiles/A/bin/kervlo-mc-wrapper-path'
+        helper.write_text(f'''#!/bin/bash
+case ${{TEST_HELPER_MODE-valid}} in
+    valid) printf '%s\\n' {shlex.quote(str(wrapper))} ;;
+    nested) printf '%s\\n' {shlex.quote(str(store / 'A/share/kervlo/nested-wrapper'))} ;;
+    relative) printf '%s\\n' relative/mc-wrapper.sh ;;
+    lines) printf '%s\\n%s\\n' {shlex.quote(str(wrapper))} {shlex.quote(str(wrapper))} ;;
+    missing) printf '%s\\n' {shlex.quote(str(wrapper) + '.missing')} ;;
+    fail) printf '%s\\n' {shlex.quote(str(wrapper))}; exit 1 ;;
+    switch)
+        ln -sfn profiles/B "$HOME/.local/kervlo/active"
+        printf '%s\\n' {shlex.quote(str(wrapper))}
+        ;;
+esac
+''')
+        helper.chmod(0o755)
+        brew = self.work / 'brew'
+        keg = brew / 'opt/midnight-commander'
+        install(keg / 'bin/mc', 'brew', keg / 'libexec/mc/mc-wrapper.sh')
+        (brew / 'bin').mkdir()
+        (brew / 'bin/mc').symlink_to('../opt/midnight-commander/bin/mc')
+        system = self.work / 'system'
+        install(system / 'bin/mc', 'system', system / 'lib/mc-wrapper.sh')
+        install(self.work / 'other/mc', 'other')
+        # Point the distribution paths at the fixture package.
+        zshrc = self.shell_dir / '.zshrc'
+        zshrc.write_text(zshrc.read_text().replace('/usr/bin/mc', str(system / 'bin/mc'))
+                         .replace('/usr/lib/mc/mc-wrapper.sh', str(system / 'lib/mc-wrapper.sh'))
+                         .replace('/usr/share/mc/bin/mc-wrapper.sh', str(system / 'share/mc-wrapper.sh')))
+
+        script = '''
+source "$HOME/.zshenv"
+readonly _SYSENV_OS=linux _SYSENV_DIST=$1
+source "$ZDOTDIR/.zshrc"
+cd "$TEST_START" || exit 10
+mc first 'two words'
+print -r -- "status $?|$PWD|$TERM"
+'''
+
+        def run(directory, dist='', **environment):
+            trace.unlink(missing_ok=True)
+            for name in ('TEST_HELPER_MODE', 'TEST_MC_STATUS', 'HOMEBREW_PREFIX'):
+                self.env.pop(name, None)
+            self.env.update(TERM='xterm-256color', PATH=f'{directory}:{self.bin}')
+            self.env.update(environment)
+            result = self.run_command([self.zsh, '-dfi', '-c', script, 'mc', dist])
+            return result.stdout.splitlines()[-1], trace.read_text().splitlines()
+
+        active = str(kervlo / 'active/bin')
+        sourced = ['exec {0}|{1}|wrapped {2}first two words', 'wrapper {3}|{2}first two words']
+        direct = ['exec {0}|{1}|first two words']
+        cases = (
+            ('Kervlo', active, '', {}, sourced, 'kervlo-A', 0),
+            ('Kervlo in screen', active, '', dict(TERM='screen-256color'), sourced, 'kervlo-A', 0),
+            ('Kervlo status', active, '', dict(TEST_MC_STATUS='7'), sourced, 'kervlo-A', 7),
+            ('nested name', active, '', dict(TEST_HELPER_MODE='nested'), sourced, 'kervlo-A', 0),
+            ('relative helper path', active, '', dict(TEST_HELPER_MODE='relative'), direct, 'kervlo-A', 0),
+            ('multiple helper lines', active, '', dict(TEST_HELPER_MODE='lines'), direct, 'kervlo-A', 0),
+            ('missing wrapper', active, '', dict(TEST_HELPER_MODE='missing'), direct, 'kervlo-A', 0),
+            ('helper failure', active, '', dict(TEST_HELPER_MODE='fail', TEST_MC_STATUS='5'), direct, 'kervlo-A', 5),
+            ('Homebrew', brew / 'bin', '', dict(HOMEBREW_PREFIX=str(brew)), sourced, 'brew', 0),
+            ('unknown Homebrew prefix', brew / 'bin', '', {}, direct, 'brew', 0),
+            ('Ubuntu', system / 'bin', 'ubuntu', {}, sourced, 'system', 0),
+            ('system on DSM', system / 'bin', 'synologydsm', {}, direct, 'system', 0),
+            ('unknown provenance', self.work / 'other', 'ubuntu', {}, direct, 'other', 0),
+            # The helper changes the active profile before its result can be used.
+            ('profile switch', active, '', dict(TEST_HELPER_MODE='switch'), direct, 'kervlo-B', 0),
+        )
+        for name, directory, dist, environment, expected, label, status in cases:
+            with self.subTest(name=name):
+                summary, calls = run(directory, dist, **environment)
+                term = self.env['TERM']
+                flags = '-a -x ' if term == 'screen-256color' else '-a '
+                wrapper_label = 'nested' if name == 'nested name' else label
+                self.assertEqual(calls, [line.format(label, 'screen' if flags == '-a -x ' else term,
+                                                     flags, wrapper_label) for line in expected])
+                directory = target if expected is sourced else start
+                self.assertEqual(summary, f'status {status}|{directory}|{term}')
+        (kervlo / 'active').unlink()
+        (kervlo / 'active').symlink_to('profiles/A')
+
+        # The function exists only for an external mc and never replaces a user definition.
+        script = '''
+source "$HOME/.zshenv"
+readonly _SYSENV_OS=linux _SYSENV_DIST=ubuntu
+source "$ZDOTDIR/.zshrc"
+print -r -- "${aliases[mc]-none}|${+functions[mc]}|${functions[mc]//[[:space:]]/}"
+'''
+        override = self.home / '.zshenv.path'
+        for name, directory, definition, expected in (
+            ('absent', self.bin, None, 'none|0|'),
+            ('user alias', self.work / 'other', "alias mc='print user-alias'", 'print user-alias|0|'),
+            ('user function', self.work / 'other', 'mc() { print user-function; }', 'none|1|printuser-function'),
+        ):
+            with self.subTest(name=name):
+                override.unlink(missing_ok=True)
+                if definition is not None:
+                    override.write_text(definition + '\n')
+                self.env['PATH'] = f'{directory}:{self.bin}' if directory != self.bin else str(self.bin)
+                result = self.run_command([self.zsh, '-dfi', '-c', script])
+                self.assertEqual(result.stdout.splitlines()[-1], expected)
