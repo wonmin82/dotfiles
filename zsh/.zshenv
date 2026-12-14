@@ -106,11 +106,14 @@ if (( ! ${+_dotfiles_base_initialized} )); then
 	export PATH
 
 	# Keep inherited values. A trailing colon keeps the default search path.
+	# Homebrew may extend only these defaults.
 	if [[ -z ${MANPATH-} ]]; then
 		export MANPATH="$HOME/.local/share/man:"
+		typeset -g _dotfiles_manpath_default=1
 	fi
 	if [[ -z ${INFOPATH-} ]]; then
 		export INFOPATH="$HOME/.local/share/info:"
+		typeset -g _dotfiles_infopath_default=1
 	fi
 	if [[ -z ${GOPATH+x} ]]; then
 		export GOPATH="$HOME/.local/go:$HOME/work/go"
@@ -125,9 +128,28 @@ if (( ! ${+_dotfiles_base_initialized} )); then
 		source "$ZDOTDIR/kervlo.zsh"
 	fi
 
-	# The user's file runs once per shell, and its paths are final.
+	# The user's file runs once per shell, and its paths are final. Compare each
+	# value and whether it is set. Any change counts as an explicit override.
 	if [[ -f $HOME/.zshenv.path ]]; then
+		typeset -g _dotfiles_path_before="${+PATH}:${PATH-}"
+		typeset -g _dotfiles_manpath_before="${+MANPATH}:${MANPATH-}"
+		typeset -g _dotfiles_infopath_before="${+INFOPATH}:${INFOPATH-}"
 		source "$HOME/.zshenv.path"
+		[[ ${+PATH}:${PATH-} == "$_dotfiles_path_before" ]] || typeset -g _dotfiles_path_override=1
+		[[ ${+MANPATH}:${MANPATH-} == "$_dotfiles_manpath_before" ]] || unset _dotfiles_manpath_default
+		[[ ${+INFOPATH}:${INFOPATH-} == "$_dotfiles_infopath_before" ]] || unset _dotfiles_infopath_default
+		unset _dotfiles_path_before _dotfiles_manpath_before _dotfiles_infopath_before
+	fi
+
+	# macOS login reconciliation and Homebrew initialization read this state
+	# later in startup and remove it. None of it is exported.
+	if [[ $OSTYPE == darwin* && -o login ]]; then
+		typeset -ga _dotfiles_login_path=("${path[@]}")
+		(( ! ${+MANPATH} )) || typeset -g _dotfiles_login_manpath=$MANPATH
+	fi
+	if [[ $OSTYPE != darwin* || ! -o interactive ]]; then
+		unset _dotfiles_manpath_default _dotfiles_infopath_default
+		[[ $OSTYPE == darwin* && -o login ]] || unset _dotfiles_path_override
 	fi
 fi
 #}}}
