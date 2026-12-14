@@ -639,15 +639,9 @@ export LESS_TERMCAP_ue=$'\E[0m'
 export LESS_TERMCAP_us=$'\E[01;32m'
 
 # python configurations
+# The interpreter and virtualenvwrapper are initialized after mise below.
 export PIP_CONFIG_FILE="$HOME/.config/pip/pip.conf"
-export VIRTUALENV_PYTHON="$(command which python3)"
-export VIRTUALENVWRAPPER_PYTHON="$(command which python3)"
 export WORKON_HOME="$HOME/.virtualenvs"
-if [[ -s $HOME/.local/bin/virtualenvwrapper.sh ]]; then
-	source $HOME/.local/bin/virtualenvwrapper.sh
-elif [[ -s /usr/share/virtualenvwrapper/virtualenvwrapper.sh ]]; then
-	source /usr/share/virtualenvwrapper/virtualenvwrapper.sh
-fi
 
 # homebrew configurations
 if (( $+commands[brew] )); then
@@ -697,6 +691,36 @@ if [[ -o interactive ]]; then
 	else
 		__dotfiles_uv_completions
 	fi
+fi
+#}}}
+
+# Python interpreter and virtualenvwrapper {{{
+function __dotfiles_python_environment()
+{
+	add-zsh-hook -d precmd __dotfiles_python_environment
+	unfunction __dotfiles_python_environment
+
+	# Keep explicit interpreters and look up python3 once for the others.
+	local python
+	if [[ -z ${VIRTUALENV_PYTHON-} || -z ${VIRTUALENVWRAPPER_PYTHON-} ]]; then
+		python=${commands[python3]-}
+		if [[ -n $python ]]; then
+			[[ -n ${VIRTUALENV_PYTHON-} ]] || export VIRTUALENV_PYTHON=$python
+			[[ -n ${VIRTUALENVWRAPPER_PYTHON-} ]] || export VIRTUALENVWRAPPER_PYTHON=$python
+		fi
+	fi
+	if [[ -s $HOME/.local/bin/virtualenvwrapper.sh ]]; then
+		source "$HOME/.local/bin/virtualenvwrapper.sh"
+	elif [[ -s /usr/share/virtualenvwrapper/virtualenvwrapper.sh ]]; then
+		source /usr/share/virtualenvwrapper/virtualenvwrapper.sh
+	fi
+}
+
+if (( $+functions[_mise_hook] )) && [[ -z ${VIRTUALENV_PYTHON-} || -z ${VIRTUALENVWRAPPER_PYTHON-} ]]; then
+	# Select python3 once, after mise selects the initial tools in its first precmd hook.
+	add-zsh-hook precmd __dotfiles_python_environment
+else
+	__dotfiles_python_environment
 fi
 #}}}
 

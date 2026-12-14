@@ -1825,3 +1825,52 @@ esac
                 self.assertEqual(result.stdout.splitlines(), [base, default_manual])
                 self.assertEqual((calls, result.stderr), ([], ''))
         module.write_text(original)
+
+    def test_python_selection_follows_mise_and_keeps_explicit_interpreters(self):
+        self.isolate_startup()
+        tools = self.work / 'mise tools'
+        tools.mkdir()
+        for directory in (tools, self.bin):
+            (directory / 'python3').write_text('#!/bin/sh\n')
+            (directory / 'python3').chmod(0o755)
+        self.env['TEST_MISE_TOOLS'] = str(tools)
+        mise = self.mock_command('mise', r'''
+[[ "$*" == 'activate zsh' ]]
+printf '%s\n' '_mise_hook() { path=("$TEST_MISE_TOOLS" "${(@)path:#$TEST_MISE_TOOLS}"); }' \
+    'precmd_functions=(_mise_hook $precmd_functions)'
+''')
+        wrapper = self.home / '.local/bin/virtualenvwrapper.sh'
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text('print -r -- "$VIRTUALENVWRAPPER_PYTHON" >> "$HOME/wrapper-trace"\n')
+        trace = self.home / 'wrapper-trace'
+        script = '''
+print -r -- "${VIRTUALENV_PYTHON-unset}|${VIRTUALENVWRAPPER_PYTHON-unset}"
+for hook in $precmd_functions; do $hook; done
+for hook in $precmd_functions; do $hook; done
+print -r -- "${VIRTUALENV_PYTHON-unset}|${VIRTUALENVWRAPPER_PYTHON-unset}"
+[[ $PIP_CONFIG_FILE == "$HOME/.config/pip/pip.conf" && $WORKON_HOME == "$HOME/.virtualenvs" ]]
+'''
+        mise_python, host_python = str(tools / 'python3'), str(self.bin / 'python3')
+        for name, environment, startup, prompt, wrapper_calls in (
+            ('mise', {}, 'unset|unset', f'{mise_python}|{mise_python}', [mise_python]),
+            ('one explicit', {'VIRTUALENV_PYTHON': '/explicit/python'}, '/explicit/python|unset',
+             f'/explicit/python|{mise_python}', [mise_python]),
+            ('both explicit', {'VIRTUALENV_PYTHON': '/explicit/a', 'VIRTUALENVWRAPPER_PYTHON': '/explicit/b'},
+             '/explicit/a|/explicit/b', '/explicit/a|/explicit/b', ['/explicit/b']),
+            ('no mise', {}, f'{host_python}|{host_python}', f'{host_python}|{host_python}', [host_python]),
+            ('no python', {}, 'unset|unset', 'unset|unset', ['unset']),
+        ):
+            with self.subTest(name=name):
+                for variable in ('VIRTUALENV_PYTHON', 'VIRTUALENVWRAPPER_PYTHON'):
+                    self.env.pop(variable, None)
+                self.env.update(environment)
+                if name == 'no mise':
+                    mise.unlink()
+                if name == 'no python':
+                    (self.bin / 'python3').unlink()
+                trace.unlink(missing_ok=True)
+                # The first line is printed before any prompt hook runs.
+                result = self.run_command([self.zsh, '-dic', script])
+                self.assertEqual(result.stdout.splitlines(), [startup, prompt])
+                calls = trace.read_text().splitlines()
+                self.assertEqual(calls, [call if call != 'unset' else '' for call in wrapper_calls])
