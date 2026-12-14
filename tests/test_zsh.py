@@ -1480,7 +1480,7 @@ source "$TEST_BREW_SOURCE"
 print -r -- "$PATH"
 print -r -- "${HOMEBREW_PREFIX-unset}|$(whence -p brew)"
 print -r -- "${MANPATH-unset}|${INFOPATH-unset}|$fpath[1]"
-(( ! ${+_dotfiles_path_override} && ! ${+_dotfiles_manpath_default} && ! ${+_dotfiles_infopath_default} ))
+(( ! ${+_dotfiles_path_override} && ! ${+_dotfiles_infopath_default} ))
 '''
         manual, info = f'{self.home}/.local/share/man:', f'{self.home}/.local/share/info:'
         user = f'{local}:{go}'
@@ -1546,8 +1546,9 @@ print -r -- "${MANPATH-unset}|${INFOPATH-unset}|$fpath[1]"
                 if name == 'explicit documents':
                     self.assertEqual((manpath, infopath), ('/manual', '/info'))
                 elif calls:
+                    # Homebrew's leading MANPATH colon is discarded. It may extend only the Info default.
                     self.assertEqual((manpath, infopath, completion),
-                                     (f':{manual}', f'{prefix}/share/info:{info}',
+                                     (manual, f'{prefix}/share/info:{info}',
                                       f'{prefix}/share/zsh/site-functions'))
                 else:
                     self.assertEqual((manpath, infopath), (manual, info))

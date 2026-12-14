@@ -87,11 +87,11 @@ a Kervlo entry. Run `kervlo shellenv zsh` yourself for details or to retry.
 ### Your PATH override
 
 `~/.zshenv.path` runs once per shell after the steps above. Dotfiles compares
-`PATH`, `MANPATH` and `INFOPATH` before and after it, including whether each
-is set. A changed `PATH` becomes the final base `PATH`. Dotfiles then
-leaves it as you set it and does not restore Kervlo, Homebrew, user or system
-directories. A changed `MANPATH` or `INFOPATH` keeps its exact text, including
-an unset or empty value. Adding a single directory counts as a change. Later
+`PATH` and `INFOPATH` before and after it, including whether each is set. A
+changed `PATH` becomes the final base `PATH`. Dotfiles then leaves it as you
+set it and does not restore Kervlo, Homebrew, user or system directories. A
+changed `INFOPATH` and the final `MANPATH` keep their exact text, including an
+unset or empty value. Adding a single directory counts as a change. Later
 changes by mise or by tools you activate are unaffected.
 
 After an override, Homebrew does not add its directories, and a macOS login
@@ -136,10 +136,13 @@ programs there that Homebrew did not install.
 
 With a `PATH` override, Dotfiles only initializes the official installation
 whose `brew` your `PATH` already selects, and keeps your `PATH`. It ignores an
-unknown `brew`. Homebrew may extend `MANPATH` and `INFOPATH` only when they
-hold the defaults from `.zshenv`. Explicit values are restored. Homebrew's
-completion directory stays on `fpath`. A failed evaluation is reported and can
-leave the environment partly updated. [Startup directory check](#startup-directory-check)
+unknown `brew`. `MANPATH` keeps its text, because the trailing colon of the
+default already includes the system search and a leading colon from Homebrew
+would place system manuals ahead of Kervlo's. Homebrew may add its Info
+directory only to the `.zshenv` `INFOPATH` default. Explicit values are
+restored. Homebrew's completion directory stays on `fpath`. A failed
+evaluation is reported and can leave the environment partly updated.
+[Startup directory check](#startup-directory-check)
 
 ### Mixed versions
 

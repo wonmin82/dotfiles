@@ -41,10 +41,10 @@ typeset -g _dotfiles_homebrew_checked=1
             fi
             # Keep the existing order instead of the order from Homebrew's path_helper.
             path=("${original_path[@]}")
-            # Homebrew may extend only the manual and Info defaults from .zshenv.
-            if (( ! ${+_dotfiles_manpath_default} )); then
-                if (( manpath_set )); then MANPATH=$manpath_value; else unset MANPATH; fi
-            fi
+            # Keep the MANPATH text. A trailing colon in the default already
+            # includes the system search, and a leading one would put the system
+            # manuals ahead of Kervlo's. Homebrew may extend only the Info default.
+            if (( manpath_set )); then MANPATH=$manpath_value; else unset MANPATH; fi
             if (( ! ${+_dotfiles_infopath_default} )); then
                 if (( infopath_set )); then INFOPATH=$infopath_value; else unset INFOPATH; fi
             fi
@@ -69,4 +69,4 @@ typeset -g _dotfiles_homebrew_checked=1
         return 0
     done
 }
-unset _dotfiles_path_override _dotfiles_manpath_default _dotfiles_infopath_default
+unset _dotfiles_path_override _dotfiles_infopath_default
