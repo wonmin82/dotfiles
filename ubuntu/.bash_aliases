@@ -1,33 +1,6 @@
 # to use Ctrl-s
 stty -ixon
 
-# Ensure some directories exist.
-if [ ! -d $HOME/.local/bin ]; then
-	mkdir -p $HOME/.local/bin
-fi
-
-if [ ! -d $HOME/.local/share/man ]; then
-	mkdir -p $HOME/.local/share/man
-fi
-
-if [ ! -d $HOME/.local/share/info ]; then
-	mkdir -p $HOME/.local/share/info
-fi
-
-if [ ! -d $HOME/.local/lib ]; then
-	mkdir -p $HOME/.local/lib
-fi
-
-if [ $(uname -m | grep 'x86_64' | wc -l) != 0 ]; then
-	if [ ! -d $HOME/.local/lib64 ]; then
-		mkdir -p $HOME/.local/lib64
-	fi
-
-	if [ ! -d $HOME/.local/lib32 ]; then
-		mkdir -p $HOME/.local/lib32
-	fi
-fi
-
 # Set some paths
 if [[ ! ":$PATH:" == *":$HOME/.local/bin:"* ]]; then
 	PATH=$HOME/.local/bin:$PATH
@@ -47,30 +20,6 @@ if [[ ! ":$INFOPATH:" == *":$HOME/.local/share/info:"* ]]; then
 	INFOPATH=$(echo $INFOPATH | sed -e 's/^:*//g' -e 's/:*$//g')
 	export INFOPATH
 fi
-
-unset LD_PATH_SCRATCH
-if [[ ! ":$LD_LIBRARY_PATH:" == *":$HOME/.local/lib:"* ]]; then
-	LD_PATH_SCRATCH=$LD_PATH_SCRATCH:$HOME/.local/lib
-fi
-
-if [ $(uname -m | grep 'x86_64' | wc -l) != 0 ]; then
-	if [[ ! ":$LD_LIBRARY_PATH:" == *":$HOME/.local/lib64:"* ]]; then
-		LD_PATH_SCRATCH=$LD_PATH_SCRATCH:$HOME/.local/lib64
-	fi
-
-	if [[ ! ":$LD_LIBRARY_PATH:" == *":$HOME/.local/lib32:"* ]]; then
-		LD_PATH_SCRATCH=$LD_PATH_SCRATCH:$HOME/.local/lib32
-	fi
-fi
-
-LD_PATH_SCRATCH=$(echo $LD_PATH_SCRATCH | sed -e 's/^:*//g' -e 's/:*$//g')
-LD_LIBRARY_PATH=$LD_PATH_SCRATCH:$LD_LIBRARY_PATH
-LD_LIBRARY_PATH=$(echo $LD_LIBRARY_PATH | sed -e 's/^:*//g' -e 's/:*$//g')
-LD_RUN_PATH=$LD_PATH_SCRATCH:$LD_RUN_PATH
-LD_RUN_PATH=$(echo $LD_RUN_PATH | sed -e 's/^:*//g' -e 's/:*$//g')
-unset LD_PATH_SCRATCH
-export LD_LIBRARY_PATH
-export LD_RUN_PATH
 
 # Aliases
 # #######

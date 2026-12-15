@@ -50,6 +50,26 @@ Homebrew and CLI fixtures for startup. tmux uses an identified server
 with a disposable socket. Run tmux tests where Unix-domain sockets are
 available. The tests fail if they cannot create the socket.
 
+Zsh startup tests source the installed files with `zsh -f` and an explicit
+`PATH`, so host startup files and tools do not change the result. A mock
+Kervlo CLI at `~/.local/bin/kervlo` in the temporary home records its calls and
+prints `shellenv` code, a failure, partial output or code that fails to
+evaluate. Fixture Homebrew prefixes with the Apple Silicon and Intel
+repository layouts, an unknown and a linked `brew`, a simulated `path_helper`,
+mise hooks and MC installations with their wrappers cover the remaining
+startup paths. The fixture `brew` follows Homebrew's Cellar rule and zsh
+`shellenv` output, including `export FPATH`. Its modes print empty, partial
+or inconsistent metadata, fail during evaluation or put another `brew` first,
+and the tests check the final PATH, metadata, `fpath` entries, the `FPATH`
+export state seen by a child process and the diagnostics. The MC fixtures
+record the argument count and each argument separately. Kervlo cases set `OSTYPE` to simulate supported and unsupported
+systems. The
+temporary home contains a space, which checks Dotfiles' quoting. These tests
+are hosted regressions. They do not cover the real Kervlo CLI, its HOME
+validation, native Homebrew, `man` lookup, Intel or Rosetta macOS, or DSM.
+Under Phase 4, the required hosted checks govern integration and DT01–DT36
+remain unverified. See the [migration verification record](../docs/kervlo-migration.md#verification-status).
+
 Native checks are conditional on the host platform and available commands.
 The Ubuntu root and ownership test uses an already available `ubuntu:26.04`
 image and the local Docker socket. It creates a uniquely named and labeled

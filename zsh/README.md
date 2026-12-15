@@ -8,7 +8,8 @@ paths with `--dry-run --verbose`.
 The [Zsh manifest](../manifests/zsh.sh) serves both the standalone and macOS
 installers. Add managed files and keyboard aliases explicitly to keep each
 platform's scope visible. The manifest selects the macOS startup-loader policy,
-keeps the Synology login profile conditional, and installs `~/.zshenv` last.
+keeps the Synology login profile conditional, and installs supporting modules
+such as `kervlo.zsh` before the startup files and `~/.zshenv` last.
 The installer checks Liquidprompt, Atuin and bat destinations against the
 catalog of all supported Zsh variants and other installers, including Vim.
 Zsh can proceed when a required
@@ -20,11 +21,192 @@ The standalone installer changes the login shell only with `--change-shell`.
 The macOS installer includes Zsh in its combined plan without changing the
 login shell. Synology retains its profile-based login initialization.
 
-Interactive login and non-login shells initialize Homebrew for their running
-architecture. The standard prefix for that architecture takes priority, followed
-by the other prefix if its executable can provide the shell environment. The
-initializer runs once per shell. Non-interactive startup keeps the inherited
-Homebrew environment.
+## Shell environment and search paths
+
+`.zshenv` prepares the base environment once per shell, in this order:
+
+1. Read the inherited `PATH`. Remove empty components, which would search the
+   current directory, and later duplicates. Keep relative entries and
+   directories that do not exist yet in their order.
+2. Add `~/.local/bin` and `~/.local/go/bin` when they are missing, before the
+   first known user, Homebrew or system directory, or at the end. Existing
+   entries keep their positions. Snap's `/snap/bin` and DSM's
+   `/usr/local/git/bin` are appended as before.
+3. Set `MANPATH` to `~/.local/share/man:` and `INFOPATH` to
+   `~/.local/share/info:` only when they are unset or empty. The trailing colon
+   keeps the system's default search. Set `GOPATH` to
+   `~/.local/go:~/work/go` only when it is unset.
+4. Source `~/.cargo/env` when it exists.
+5. Add the optional Kervlo paths, as described below.
+6. Source `~/.zshenv.path` once.
+
+A non-exported variable records that this shell finished these steps.
+Sourcing `.zshenv` again in the same shell keeps later changes, including
+entries you removed, and does not run Cargo, Kervlo or your file again. A new
+Zsh process initializes on its own. These steps create no directories, files
+or caches, use no network, and install nothing. Your own Cargo environment and
+`~/.zshenv.path` can still have side effects. The legacy `buildpkg`
+directory creation, `uname` probe, `manpath` call, existence filtering and
+global compiler and library variables are gone. Dotfiles neither sets nor
+removes `LD_LIBRARY_PATH`, `LD_RUN_PATH`, `LIBRARY_PATH`, `CPATH` or
+`PKG_CONFIG_PATH`. [Kervlo migration](../docs/kervlo-migration.md)
+
+The default precedence is explicit project tools, then Kervlo, then existing
+user tools and Homebrew in their current order, then system tools. Dotfiles
+does not try to classify arbitrary inherited directories. Entries you inherit
+keep their relative order, and explicit overrides take precedence.
+
+| Inherited `PATH` | Result, with K for Kervlo and U for the missing user paths |
+| --- | --- |
+| Project, System | Project, K, U, System |
+| Project, User, System | Project, K, User, System |
+| Project, System, K | Unchanged order |
+| System, Project | K and U before System, then Project |
+| Custom directories only | Custom directories, K, U |
+
+### Kervlo
+
+Install Kervlo's optional CLI link with `kervlo install-cli`. Startup runs
+`~/.local/bin/kervlo shellenv zsh` once when that link is an executable file
+and either `~/.local/kervlo/active/bin` or `~/.local/kervlo/active/share/man`
+is missing from `PATH` or `MANPATH`. It evaluates the output only if the
+command succeeded. Another `kervlo` on `PATH` is never run automatically.
+The integration runs only on macOS and Linux, as reported by Zsh's `OSTYPE`,
+and Synology DSM skips it. On other systems, inherited Kervlo entries stay
+where they are. The check runs no extra commands and does not mean that
+Kervlo supports every Linux distribution or architecture. Without the link,
+startup continues without Kervlo. Dotfiles never installs, links or updates
+Kervlo.
+
+A Kervlo entry that is already present keeps its position. A newly added entry
+moves before the first standard user, Cargo, Homebrew or system directory. The
+default `MANPATH` becomes
+`~/.local/kervlo/active/share/man:~/.local/share/man:`. A failed command
+leaves `PATH` and `MANPATH` unchanged. A failed evaluation can leave them
+partly updated, and Dotfiles does not roll that back. Interactive shells
+report either failure on stderr. Non-interactive shells stay silent. Startup
+does not retry in the same shell, even if you source `.zshenv` again or remove
+a Kervlo entry. Run `kervlo shellenv zsh` yourself for details or to retry.
+If `~/.zshenv.path` removes a Kervlo directory, each new Zsh process runs the
+command once more before your file removes it again.
+
+### Your PATH override
+
+`~/.zshenv.path` runs once per shell after the steps above. Dotfiles compares
+`PATH` and `INFOPATH` before and after it, including whether each is set. A
+changed `PATH` becomes the final base `PATH`. Dotfiles then leaves it as you
+set it and does not restore Kervlo, Homebrew, user or system directories. A
+changed `INFOPATH` and the final `MANPATH` keep their exact text, including an
+unset or empty value. An unset or empty `PATH` also stays unset or empty after
+macOS login and Homebrew initialization. Adding a single directory counts as a
+change. Later changes by mise or by tools you activate are unaffected.
+
+After an override, Homebrew does not add its directories, and a macOS login
+shell does not add the directories that `path_helper` reads from `/etc/paths`
+and `/etc/paths.d`. Include the directories you need in your file, for
+example:
+
+```zsh
+path=("$HOME/project/bin" "${path[@]}" /opt/homebrew/bin /opt/homebrew/sbin)
+```
+
+### macOS login and Homebrew
+
+macOS runs `/etc/zprofile` and `path_helper` after `.zshenv` in login shells.
+`~/.zsh/.zprofile` then restores the `PATH` from the end of `.zshenv`, and
+those entries keep their order. Directories that login added are kept once.
+Known user, Homebrew and system directories, such as `/usr/local/bin`, are
+inserted by the same rule as in `.zshenv`, so they stay behind project and
+Kervlo entries and ahead of system directories. Others are appended in their
+current order. After a `PATH` override it restores your `PATH` exactly,
+including an unset or empty `PATH`, and adds nothing. It restores the exact
+`MANPATH` text or unset value, so manual paths that system login files add
+explicitly can be dropped. Kervlo is not run again.
+
+| Shell | Login restoration | Homebrew |
+| --- | --- | --- |
+| Interactive login | Yes | Yes |
+| Non-interactive login | Yes | No |
+| Interactive non-login | No | Yes |
+| Non-interactive non-login | No | No |
+
+Interactive shells initialize Homebrew once for the running architecture. Apple
+Silicon prefers `/opt/homebrew` and then `/usr/local`. Intel and Rosetta
+shells prefer `/usr/local` and then `/opt/homebrew`. Dotfiles first arranges
+`PATH` for the preferred installation:
+
+- A missing `bin` or `sbin` is added next to the installation's other
+  directory. If both are missing, they are added before the other Homebrew
+  installation and the system directories, behind project, Kervlo and user
+  entries.
+- If an entry of the other installation comes before the selected
+  installation's last entry, the selected installation's entries move just
+  ahead of the other installation. This happens only when every entry from the
+  other installation's first entry to the selected installation's last entry,
+  including duplicates, belongs to one of the two installations, so no moved
+  entry crosses a project, Kervlo, user, system or unknown directory. Each
+  installation keeps the order of its own entries, and other entries keep
+  their positions. Otherwise nothing moves. Moving ahead of `/usr/local/bin`
+  also affects programs there that Homebrew did not install.
+
+The `brew` that the arranged `PATH` selects must be that installation's
+`bin/brew`, possibly through a symbolic link. Otherwise, for example with your
+own `brew` wrapper or with the other installation still first, Dotfiles keeps
+`PATH` and the Homebrew variables unchanged and initializes nothing. It never
+runs a `brew` that is not an official installation's.
+
+Dotfiles runs that installation's `brew shellenv zsh` when `HOMEBREW_PREFIX`,
+`HOMEBREW_CELLAR` or `HOMEBREW_REPOSITORY` does not describe it. It applies
+the rules of Homebrew's
+[`bin/brew`](https://github.com/Homebrew/brew/blob/792ffcb301b226982615f96d85ddd0e1badb2343/bin/brew#L81-L110)
+and
+[`brew.sh`](https://github.com/Homebrew/brew/blob/792ffcb301b226982615f96d85ddd0e1badb2343/Library/Homebrew/brew.sh#L31-L40):
+the repository is the directory above the real `brew` file, which is the
+prefix on Apple Silicon and `/usr/local/Homebrew` on Intel. The Cellar is
+the repository's `Cellar` directory when it exists, and otherwise the
+prefix's `Cellar`, even if that does not exist yet. Any other Cellar does not
+match.
+
+| Installation | `HOMEBREW_REPOSITORY` | `HOMEBREW_CELLAR` |
+| --- | --- | --- |
+| Apple Silicon | `/opt/homebrew` | `/opt/homebrew/Cellar` |
+| Intel | `/usr/local/Homebrew` | `/usr/local/Cellar` |
+| Intel with `/usr/local/Homebrew/Cellar` | `/usr/local/Homebrew` | `/usr/local/Homebrew/Cellar` |
+
+Dotfiles evaluates the whole output and then restores the arranged `PATH`.
+It then checks the result with the same rules, including that `PATH` still
+selects the installation's `brew`. Generator and evaluation success alone are
+not enough. If the command fails, the other installation is tried. If the
+evaluation fails or the result does not match, Dotfiles reports it once,
+restores `PATH`, `MANPATH`, `INFOPATH` and `fpath`, and does not try the other
+installation or retry in that shell. Homebrew variables and anything else the
+generated code changed can remain partly updated.
+
+Because `FPATH` is normally not exported, every new shell adds the
+installation's `share/zsh/site-functions` to `fpath` once, before completion
+starts, also when inherited values need no command. The other installation's
+completions are not added. Homebrew's
+[zsh code](https://github.com/Homebrew/brew/blob/792ffcb301b226982615f96d85ddd0e1badb2343/Library/Homebrew/cmd/shellenv.sh#L62-L66)
+exports `FPATH`, so Dotfiles restores the export state that `FPATH` had
+before. It stays unexported by default and exported if you exported it, for
+example in `~/.zshenv.path`.
+
+With a `PATH` override, Dotfiles moves nothing. It only initializes the
+official installation whose `brew` your `PATH` already selects, and keeps your
+`PATH`, including an unset or empty one. `MANPATH` keeps its exact text,
+including leading, trailing and repeated colons, because the trailing colon of
+the default already includes the system search and a leading colon from
+Homebrew would place system manuals ahead of Kervlo's. Homebrew may add its
+Info directory only to the `.zshenv` `INFOPATH` default. Explicit values are
+restored. [Startup directory check](#startup-directory-check)
+
+### Mixed versions
+
+Install the Zsh files together. The full behavior requires matching versions
+of `.zshenv`, `kervlo.zsh`, `.zprofile`, `homebrew.zsh` and `.zshrc`. A
+missing `kervlo.zsh` skips Kervlo. An older `.zshrc` still finds the helper it
+uses. With an older `.zshenv`, `homebrew.zsh` skips initialization. An older
+`homebrew.zsh` keeps its previous `PATH` behavior.
 
 ## Prompt styles
 
@@ -420,6 +602,27 @@ To keep the existing `PATH` order, the shell defaults `MISE_ACTIVATE_SHIMS` to
 `false` and lets mise add the active tool directories directly. Set
 `MISE_ACTIVATE_SHIMS=true` in your startup environment if you use mise shims.
 
+mise activates after the base paths, Kervlo and Homebrew, so its tool
+directories come first for the current project. Dotfiles does not add Kervlo
+again after mise and leaves `MISE_ACTIVATE_AGGRESSIVE` unchanged.
+
+Zsh sets `VIRTUALENV_PYTHON` and `VIRTUALENVWRAPPER_PYTHON` to the `python3`
+on `PATH` only when they are unset, using a single lookup, and leaves them
+unset when Python is missing. A value that is set, including an empty one,
+stays unchanged, so virtualenvwrapper applies its own handling of an empty
+`VIRTUALENVWRAPPER_PYTHON`, such as its own Python lookup. When mise
+is active and either variable is unset, this runs once at the first prompt,
+after mise selects the initial tools. Otherwise it runs during startup.
+virtualenvwrapper loads in the same step, so with mise it is not available in
+`zsh -ic` commands unless both variables are set beforehand. virtualenvwrapper is sourced inside a
+function, so its hooks must use `typeset -g` for variables they want to keep
+global. Values inherited from a parent shell count as set. Unset them before
+starting a shell to select again. `PIP_CONFIG_FILE` and `WORKON_HOME` keep
+their settings.
+
+Explicit or empty `GOPATH` and any `GOBIN` stay unchanged. Dotfiles does not
+create Go directories. Rust continues to use your `~/.cargo/env`.
+
 At the first prompt, Zsh enables completions for `uv` and `uvx` independently
 when each executable is on `PATH`, including tools made available by mise at
 startup. It reuses completions already registered by Zsh or a package manager.
@@ -432,6 +635,33 @@ brew install mise uv
 The managed zsh-autosuggestions plugin tries history first and falls back
 to shell completion. Suggestions are enabled for input up to 80 characters
 and retain the existing `fg=8` style.
+
+## Midnight Commander
+
+Interactive Zsh defines an `mc` function when an `mc` executable is on `PATH`
+and you have not defined an `mc` alias or function yourself. Each call finds
+the executable on `PATH` again and sources the wrapper installed with it, so
+leaving MC changes the shell's directory. The wrapper file can have mode 0644.
+
+| Selected `mc` | Wrapper |
+| --- | --- |
+| `~/.local/kervlo/active/bin/mc` | The path printed by `~/.local/kervlo/active/bin/kervlo-mc-wrapper-path` |
+| Homebrew | `libexec/mc/mc-wrapper.sh` in the same `opt/midnight-commander` prefix, under `HOMEBREW_PREFIX`, `/opt/homebrew` or `/usr/local` |
+| `/usr/bin/mc` on Ubuntu or Raspbian | `/usr/lib/mc/mc-wrapper.sh` or `/usr/share/mc/bin/mc-wrapper.sh` |
+| Anything else, including Synology DSM | None. `mc` runs directly |
+
+The Kervlo helper must succeed and print one absolute path to a readable file.
+If the active profile's `mc` changes while the helper runs, `mc` runs
+directly. When a wrapper cannot be confirmed, the function runs the selected
+executable directly, which keeps working but does not change the directory.
+With a wrapper, it passes `-a`, plus `-x` and `TERM=screen` in
+`screen-256color` terminals, followed by your arguments. Your arguments are
+passed unchanged in both cases, including empty arguments, spaces and glob
+characters. It returns the wrapper's status. A failed wrapper is not retried, and a wrapper that calls
+`mc` by name runs the executable directly. Profile switches during a call are
+detected only where they are visible. The function does not lock Kervlo.
+After installing MC for the first time, open a new interactive shell to get
+the function.
 
 ## Optional CLI tools
 
@@ -573,4 +803,7 @@ to the controlling terminal. The actual grid size can differ.
 
 Run `./tests/run.sh --native --verbose` from the root checkout. The Zsh
 regressions use an isolated home with controlled Antidote, CLI, and Homebrew
-fixtures. Native tmux tests use a separate socket and server.
+fixtures. Kervlo, MC, mise, Homebrew and `path_helper` fixtures are mocks, so
+they do not replace native acceptance on each platform, including Intel and
+Rosetta Homebrew layouts and real manual lookup. Native tmux tests use a
+separate socket and server.

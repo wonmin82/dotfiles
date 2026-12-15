@@ -1,6 +1,8 @@
 import os
 import re
 import shlex
+import shutil
+from pathlib import Path
 
 from support import IsolatedTest, ROOT, snapshot_tree
 
@@ -138,6 +140,22 @@ print -r -- "status $call_status"
         self.assertNotIn('Unexpected command:', run.stderr)
         self.assertEqual(run.stdout.splitlines(), [*calls, f'status {code}'], run.stderr)
         return run.stderr
+
+    def startup_shell(self, script, *args, flags='-dfc', code=0):
+        # With -f, only the test script sources the installed startup files.
+        return self.run_command([self.zsh, flags, script, 'startup', *args], code=code)
+
+    def user_paths(self):
+        return [f'{self.home}/.local/bin', f'{self.home}/.local/go/bin']
+
+    def with_platform_paths(self, entries):
+        # Base initialization appends the host's Snap and DSM directories when present.
+        entries = list(entries)
+        if '/snap/bin' not in entries and shutil.which('snap', path=os.pathsep.join(entries)):
+            entries.append('/snap/bin')
+        if os.path.exists('/etc/synoinfo.conf') and '/usr/local/git/bin' not in entries:
+            entries.append('/usr/local/git/bin')
+        return entries
 
     def mock_brew(self):
         return self.mock_command('brew', '''
@@ -1363,39 +1381,385 @@ install-plugins && [[ $aliases[git] == false && $aliases[zsh] == false ]] &&
         self.assertNotIn('loader missing or incompatible', shell('true').stderr)
         self.assertFalse(lock.exists())
 
-    def test_homebrew_architecture_preference_fallback_and_path_uniqueness(self):
-        fixture = self.fixtures / 'homebrew.zsh'
-        arm = self.work / 'arm'
-        intel = self.work / 'intel'
-        original = (ROOT / 'zsh/homebrew.zsh').read_text()
-        fixture.write_text(original.replace('/opt/homebrew', str(arm))
-                           .replace('/usr/local', str(intel))
-                           .replace('/usr/bin/uname -m', 'uname -m'))
-        for prefix in (arm, intel):
-            (prefix / 'bin').mkdir(parents=True)
-            brew = prefix / 'bin/brew'
-            brew.write_text(f'''#!/bin/bash
-[[ "$*" == "shellenv zsh" ]] || exit 1
-printf '%s\\n' 'export HOMEBREW_PREFIX={prefix}'
-''')
-            brew.chmod(0o755)
-        real_uname = self.bin / 'uname'
-        self.env['TEST_BREW_SOURCE'] = str(fixture)
-        command = '''
+    def test_macos_login_restores_startup_paths_after_path_helper(self):
+        local, go = self.user_paths()
+        script = '''
 OSTYPE=darwin26.0
-source "$TEST_BREW_SOURCE"
-source "$TEST_BREW_SOURCE"
-print -r -- "$HOMEBREW_PREFIX"
-print -r -l -- $path
+PATH=/project:/usr/bin:/bin
+source "$HOME/.zshenv"
+[[ ${(t)_dotfiles_login_path} == scalar ]] || exit 10
+# Simulate /etc/zprofile, where path_helper moves system entries first.
+path=(/usr/local/bin /usr/bin /bin /Library/Apple/usr/bin $path /Library/Apple/usr/bin)
+export MANPATH=/usr/share/man:/usr/local/share/man
+source "$ZDOTDIR/.zprofile"
+print -r -- "${PATH-unset}|${+path}|${(j.:.)path}"
+print -r -- "${MANPATH-unset}"
+(( ! ${+_dotfiles_login_path} && ! ${+_dotfiles_login_manpath} && ! ${+_dotfiles_path_override} )) || exit 11
+# Base initialization runs once, so sourcing again keeps the restored state.
+source "$HOME/.zshenv"
+print -r -- "${PATH-unset}"
+# PATH and path stay tied.
+path=(/after)
+print -r -- "$PATH"
 '''
-        for arch, preferred in (('arm64', arm), ('x86_64', intel), ('arm64', intel)):
-            self.mock_command(real_uname.name, f"printf '%s\\n' {shlex.quote(arch)}")
-            run = self.run_command([self.zsh, '-fic', command])
-            lines = run.stdout.splitlines()
-            self.assertEqual(lines[:2], [str(preferred), str(preferred / 'bin')])
-            self.assertEqual(len(lines[1:]), len(set(lines[1:])))
-            if arch == 'x86_64':
-                (arm / 'bin/brew').unlink()
+        # A known directory added at login follows the base insertion rule. Others are appended.
+        restored = ':'.join(self.with_platform_paths(['/project', local, go, '/usr/local/bin', '/usr/bin', '/bin'])
+                            + ['/Library/Apple/usr/bin'])
+        manual = f'{self.home}/.local/share/man:'
+        override = self.home / '.zshenv.path'
+        # An explicit PATH, including an unset or empty one, and an unset MANPATH stay exactly as set.
+        for name, text, state, manpath in (
+            ('no override', None, f'{restored}|1|{restored}', manual),
+            ('replaced', 'path=(/mine /usr/bin)\nunset MANPATH', '/mine:/usr/bin|1|/mine:/usr/bin', 'unset'),
+            ('unset', 'unset PATH', 'unset|0|', manual),
+            ('empty', "PATH=''", '|1|', manual),
+        ):
+            with self.subTest(name=name):
+                override.unlink(missing_ok=True)
+                if text is not None:
+                    override.write_text(text + '\n')
+                result = self.startup_shell(script, flags='-dflc')
+                self.assertEqual(result.stdout.splitlines(), [state, manpath, state.split('|')[0], '/after'])
+        override.unlink(missing_ok=True)
+
+        # On Intel, path_helper adds Homebrew's /usr/local/bin. It must stay ahead of /usr/bin.
+        arm, intel = str(self.work / 'arm'), str(self.work / 'intel')
+        for name in ('.zshenv', '.zsh/homebrew.zsh'):
+            startup = self.home / name
+            startup.write_text(startup.read_text().replace('/opt/homebrew', arm).replace('/usr/local', intel)
+                               .replace('/usr/bin/uname -m', 'print -r -- $TEST_ARCH'))
+        brew = self.work / 'intel/bin/brew'
+        brew.parent.mkdir(parents=True)
+        brew.write_text(r'''#!/bin/bash
+[[ $* == 'shellenv zsh' ]] || exit 1
+printf '%s\n' 'export HOMEBREW_PREFIX="@P@";' 'export HOMEBREW_CELLAR="@P@/Cellar";' \
+    'export HOMEBREW_REPOSITORY="@P@";' 'path=("@P@/bin" "@P@/sbin" "${(@)path:#@P@/(s|)bin}");'
+'''.replace('@P@', intel))
+        brew.chmod(0o755)
+        self.env.update(TEST_ARCH='x86_64', TEST_INTEL=intel)
+        script = '''
+OSTYPE=darwin26.0
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+source "$HOME/.zshenv"
+path=("$TEST_INTEL/bin" /usr/bin /bin /usr/sbin /sbin /Library/Apple/usr/bin $path)
+source "$ZDOTDIR/.zprofile"
+print -r -- "${PATH-unset}"
+print -r -- "${HOMEBREW_PREFIX-unset}|${commands[brew]-none}"
+'''
+        restored = self.with_platform_paths([local, go, f'{intel}/bin', f'{intel}/sbin',
+                                             '/usr/bin', '/bin', '/usr/sbin', '/sbin'])
+        # Homebrew initialization keeps an explicit PATH, also when it is unset or empty.
+        for name, text, expected in (
+            ('no override', None, [':'.join(restored + ['/Library/Apple/usr/bin']), f'{intel}|{intel}/bin/brew']),
+            ('replaced', 'path=("$TEST_INTEL/bin" /usr/bin)', [f'{intel}/bin:/usr/bin', f'{intel}|{intel}/bin/brew']),
+            ('unset', 'unset PATH', ['unset', 'unset|none']),
+            ('empty', "PATH=''", ['', 'unset|none']),
+        ):
+            with self.subTest(name=f'Homebrew {name}'):
+                override.unlink(missing_ok=True)
+                if text is not None:
+                    override.write_text(text + '\n')
+                result = self.startup_shell(script, flags='-dflic')
+                self.assertEqual(result.stderr, '')
+                self.assertEqual(result.stdout.splitlines(), expected)
+
+    def test_homebrew_architecture_precedence_and_explicit_choices(self):
+        local, go = self.user_paths()
+        kervlo = f'{self.home}/.local/kervlo/active/bin'
+        arm, intel, unknown, link, shadow, wrong = (
+            str(self.work / name) for name in ('arm', 'intel', 'unknown', 'link', 'shadow', 'wrong'))
+        original = (ROOT / 'zsh/homebrew.zsh').read_text()
+        fixture, absent = self.fixtures / 'homebrew.zsh', self.fixtures / 'homebrew-absent.zsh'
+        fixture.write_text(original.replace('/opt/homebrew', arm).replace('/usr/local', intel)
+                           .replace('/usr/bin/uname -m', 'print -r -- $TEST_ARCH'))
+        absent.write_text(original.replace('/opt/homebrew', str(self.work / 'no-arm'))
+                          .replace('/usr/local', str(self.work / 'no-intel'))
+                          .replace('/usr/bin/uname -m', 'print -r -- $TEST_ARCH'))
+        trace = self.work / 'brew-trace'
+        # Like Homebrew's zsh shellenv, the generated code moves its directories
+        # first and exports FPATH. Like brew.sh, the Cellar is the repository's
+        # Cellar directory when it exists, otherwise the prefix's. Modes produce
+        # output that evaluates but does not describe the installation.
+        brew_source = r'''#!/bin/bash
+printf '%s %s\n' @PREFIX@ "${PATH%%:*}" >> "$TEST_BREW_TRACE"
+[[ $* == 'shellenv zsh' && ${TEST_BREW_FAIL-} != @PREFIX@ ]] || exit 1
+prefix='@PREFIX@' repository='@REPOSITORY@'
+if [[ -d $repository/Cellar ]]; then cellar=$repository/Cellar; else cellar=$prefix/Cellar; fi
+mode=${TEST_BREW_MODE-}
+case $mode in
+    empty) exit 0 ;;
+    prefix) prefix_value=$TEST_WORK/wrong ;;
+    cellar) cellar=$TEST_WORK/wrong/Cellar ;;
+    repository) repository=$TEST_WORK/wrong ;;
+esac
+printf 'export HOMEBREW_PREFIX=%q;\n' "${prefix_value-$prefix}"
+printf 'export HOMEBREW_CELLAR=%q;\n' "$cellar"
+[[ $mode == missing ]] || printf 'export HOMEBREW_REPOSITORY=%q;\n' "$repository"
+printf '%s\n' "fpath[1,0]=\"$prefix/share/zsh/site-functions\";" 'export FPATH;' \
+    "export PATH=\"$prefix/bin:$prefix/sbin\${PATH+:\$PATH}\";" \
+    '[ -z "${MANPATH-}" ] || export MANPATH=":${MANPATH#:}";' \
+    "export INFOPATH=\"$prefix/share/info:\${INFOPATH:-}\";"
+case $mode in
+    eval-fail) printf '%s\n' false ;;
+    shadow) printf '/bin/ln -s %q %q;\n' "$TEST_UNKNOWN/bin/brew" "$TEST_WORK/shadow/brew" ;;
+esac
+'''
+        # ARM Homebrew keeps its repository in the prefix. Intel Homebrew links
+        # bin/brew to the repository in its Homebrew subdirectory.
+        repositories = {arm: arm, intel: f'{intel}/Homebrew', unknown: unknown}
+        for prefix, repository in repositories.items():
+            executable = Path(repository, 'bin/brew')
+            executable.parent.mkdir(parents=True)
+            executable.write_text(brew_source.replace('@PREFIX@', prefix).replace('@REPOSITORY@', repository))
+            executable.chmod(0o755)
+            if repository != prefix:
+                Path(prefix, 'bin').mkdir()
+                Path(prefix, 'bin/brew').symlink_to('../Homebrew/bin/brew')
+        # Another directory name reaches the official ARM brew.
+        (self.work / 'link').symlink_to('arm')
+        Path(shadow).mkdir()
+        self.env.update(TEST_BREW_TRACE=str(trace), TEST_ARM=arm, TEST_INTEL=intel, TEST_UNKNOWN=unknown,
+                        TEST_WORK=str(self.work))
+        script = '''
+OSTYPE=darwin26.0
+PATH=$1
+source "$HOME/.zshenv"
+# A later startup stage can leave other entries, such as duplicates.
+[[ -z $2 ]] || PATH=$2
+source "$TEST_BREW_SOURCE"
+source "$TEST_BREW_SOURCE"
+print -r -- "$PATH"
+print -r -- "${HOMEBREW_PREFIX-unset}|${HOMEBREW_CELLAR-unset}|${HOMEBREW_REPOSITORY-unset}|$(whence -p brew)"
+print -r -- "${MANPATH-unset}|${INFOPATH-unset}"
+# Match each fpath entry, not the joined string. A child sees FPATH only when it is exported.
+[[ ${(t)FPATH} == *-export* ]] && exported=exported || exported=local
+child=$(/bin/sh -c 'printf %s "${FPATH+exported}"')
+print -r -- "${(j.:.)${(@M)fpath:#$TEST_WORK/*}}|$exported|${child:-local}"
+(( ! ${+_dotfiles_path_override} && ! ${+_dotfiles_infopath_default} && ! ${+functions[__dotfiles_homebrew_matches]} ))
+'''
+        manual, info = f'{self.home}/.local/share/man:', f'{self.home}/.local/share/info:'
+        user = f'{local}:{go}'
+        metadata = ('HOMEBREW_PREFIX', 'HOMEBREW_CELLAR', 'HOMEBREW_REPOSITORY')
+        consistent = dict(zip(metadata, (arm, f'{arm}/Cellar', arm)))
+        consistent_intel = dict(zip(metadata, (intel, f'{intel}/Cellar', f'{intel}/Homebrew')))
+        override = self.home / '.zshenv.path'
+        variables = ('TEST_ARCH', 'TEST_BREW_FAIL', 'TEST_BREW_MODE', 'MANPATH', 'INFOPATH', *metadata)
+
+        def run(architecture, inherited, environment=None, text=None, *, source=fixture, after=''):
+            trace.write_text('')
+            for name in variables:
+                self.env.pop(name, None)
+            self.env.update(TEST_ARCH=architecture, TEST_BREW_SOURCE=str(source), **(environment or {}))
+            override.unlink(missing_ok=True)
+            if text is not None:
+                override.write_text(text + '\n')
+            result = self.startup_shell(script, inherited, after, flags='-dfic')
+            path, selection, documents, completion = result.stdout.splitlines()
+            return result.stderr, path.split(':'), selection, documents, completion, trace.read_text().splitlines()
+
+        def summary(prefix, brew):
+            # Metadata of an initialized installation, or unset, and the brew that PATH selects.
+            selected = f'{brew}/bin/brew' if brew else ''
+            if prefix == 'unset':
+                return f'unset|unset|unset|{selected}'
+            return f'{prefix}|{prefix}/Cellar|{repositories[prefix]}|{selected}'
+
+        def completion(prefix, *extra, exported='local'):
+            entries = [f'{prefix}/share/zsh/site-functions'] if prefix != 'unset' else []
+            return f'{":".join(entries + list(extra))}|{exported}|{exported}'
+
+        # name, architecture, inherited PATH, environment, user override, expected PATH, prefix, brew, brew calls
+        cases = (
+            ('preferred', 'arm64', f'/project:{kervlo}:/usr/bin:/bin', {}, None,
+             ['/project', kervlo, local, go, f'{arm}/bin', f'{arm}/sbin', '/usr/bin', '/bin'], arm, arm, [arm]),
+            ('dual ARM', 'arm64', f'/project:{kervlo}:{intel}/bin:{intel}/sbin:{arm}/bin:{arm}/sbin:{user}:/usr/bin',
+             {}, None, ['/project', kervlo, f'{arm}/bin', f'{arm}/sbin', f'{intel}/bin', f'{intel}/sbin',
+                        local, go, '/usr/bin'], arm, arm, [arm]),
+            ('dual Rosetta', 'x86_64', f'{arm}/bin:{intel}/bin:{user}:/usr/bin', {}, None,
+             [f'{intel}/bin', f'{intel}/sbin', f'{arm}/bin', local, go, '/usr/bin'], intel, intel, [intel]),
+            # Entries move only across the two installations' own entries, and only
+            # when every moved entry stays within that range.
+            ('system first', 'arm64', f'/usr/bin:/project:{kervlo}:{intel}/bin:{arm}/bin', {}, None,
+             [local, go, '/usr/bin', '/project', kervlo, f'{arm}/bin', f'{arm}/sbin', f'{intel}/bin'],
+             arm, arm, [arm]),
+            ('Kervlo between', 'arm64', f'/project:{intel}/bin:{kervlo}:{arm}/bin:{arm}/sbin:/usr/bin', {}, None,
+             ['/project', f'{intel}/bin', kervlo, f'{arm}/bin', f'{arm}/sbin', local, go, '/usr/bin'],
+             'unset', intel, []),
+            ('Kervlo between bin and sbin', 'arm64',
+             f'/project:{intel}/bin:{arm}/bin:{kervlo}:{arm}/sbin:/usr/bin', {}, None,
+             ['/project', f'{intel}/bin', f'{arm}/bin', kervlo, f'{arm}/sbin', local, go, '/usr/bin'],
+             'unset', intel, []),
+            ('project between bin and sbin', 'arm64', f'{intel}/bin:{arm}/bin:/project:{arm}/sbin:{user}:/usr/bin',
+             {}, None, [f'{intel}/bin', f'{arm}/bin', '/project', f'{arm}/sbin', local, go, '/usr/bin'],
+             'unset', intel, []),
+            ('user between bin and sbin', 'arm64', f'{intel}/bin:{arm}/bin:{local}:{arm}/sbin:{go}:/usr/bin', {}, None,
+             [f'{intel}/bin', f'{arm}/bin', local, f'{arm}/sbin', go, '/usr/bin'], 'unset', intel, []),
+            ('system between bin and sbin', 'arm64', f'{intel}/bin:{arm}/bin:/usr/bin:{arm}/sbin:{user}', {}, None,
+             [f'{intel}/bin', f'{arm}/bin', '/usr/bin', f'{arm}/sbin', local, go], 'unset', intel, []),
+            ('Rosetta Kervlo between bin and sbin', 'x86_64',
+             f'{arm}/bin:{intel}/bin:{kervlo}:{intel}/sbin:{user}:/usr/bin', {}, None,
+             [f'{arm}/bin', f'{intel}/bin', kervlo, f'{intel}/sbin', local, go, '/usr/bin'], 'unset', arm, []),
+            ('sbin before bin', 'arm64', f'/project:{intel}/bin:{arm}/sbin:{arm}/bin:{user}:/usr/bin', {}, None,
+             ['/project', f'{arm}/sbin', f'{arm}/bin', f'{intel}/bin', local, go, '/usr/bin'], arm, arm, [arm]),
+            ('interleaved', 'arm64', f'/project:{intel}/bin:{arm}/bin:{intel}/sbin:{arm}/sbin:/usr/bin', {}, None,
+             ['/project', f'{arm}/bin', f'{arm}/sbin', f'{intel}/bin', f'{intel}/sbin', local, go, '/usr/bin'],
+             arm, arm, [arm]),
+            ('moved bin, missing sbin', 'arm64', f'{intel}/bin:{arm}/bin:{kervlo}:/usr/bin', {}, None,
+             [f'{arm}/bin', f'{arm}/sbin', f'{intel}/bin', kervlo, local, go, '/usr/bin'], arm, arm, [arm]),
+            ('alternate sbin first', 'arm64', f'/project:{intel}/sbin:{arm}/bin:{user}:/usr/bin', {}, None,
+             ['/project', f'{arm}/bin', f'{arm}/sbin', f'{intel}/sbin', local, go, '/usr/bin'], arm, arm, [arm]),
+            ('alternate only', 'arm64', f'{intel}/bin:{user}:/usr/bin', {}, None,
+             [f'{arm}/bin', f'{arm}/sbin', f'{intel}/bin', local, go, '/usr/bin'], arm, arm, [arm]),
+            ('preferred bin only', 'arm64', f'/project:{arm}/bin:{kervlo}:/usr/bin', {}, None,
+             ['/project', f'{arm}/bin', f'{arm}/sbin', kervlo, local, go, '/usr/bin'], arm, arm, [arm]),
+            ('preferred sbin only', 'arm64', f'/project:{kervlo}:{arm}/sbin:/usr/bin', {}, None,
+             ['/project', kervlo, f'{arm}/bin', f'{arm}/sbin', local, go, '/usr/bin'], arm, arm, [arm]),
+            ('existing position', 'arm64', f'{user}:/usr/bin:{arm}/bin:{arm}/sbin', {}, None,
+             [local, go, '/usr/bin', f'{arm}/bin', f'{arm}/sbin'], arm, arm, [arm]),
+            # A brew that is not the selected official one is never evaluated.
+            ('unknown brew', 'arm64', f'{unknown}/bin:{user}:/usr/bin', {}, None,
+             [f'{unknown}/bin', local, go, '/usr/bin'], 'unset', unknown, []),
+            ('linked brew', 'arm64', f'{link}/bin:{user}:/usr/bin', {}, None,
+             [f'{link}/bin', local, go, f'{arm}/bin', f'{arm}/sbin', '/usr/bin'], arm, link, [arm]),
+            # Matching inherited metadata needs no brew call, but completions are still added.
+            ('consistent', 'arm64', f'{arm}/bin:{arm}/sbin:{user}:/usr/bin', consistent, None,
+             [f'{arm}/bin', f'{arm}/sbin', local, go, '/usr/bin'], arm, arm, []),
+            ('consistent Intel', 'x86_64', f'{intel}/bin:{intel}/sbin:{user}:/usr/bin', consistent_intel, None,
+             [f'{intel}/bin', f'{intel}/sbin', local, go, '/usr/bin'], intel, intel, []),
+            ('stale', 'arm64', f'{user}:/usr/bin', consistent_intel, None,
+             [local, go, f'{arm}/bin', f'{arm}/sbin', '/usr/bin'], arm, arm, [arm]),
+            ('stale repository', 'arm64', f'{arm}/bin:{arm}/sbin:{user}:/usr/bin',
+             {**consistent, 'HOMEBREW_REPOSITORY': f'{intel}/Homebrew'}, None,
+             [f'{arm}/bin', f'{arm}/sbin', local, go, '/usr/bin'], arm, arm, [arm]),
+            ('Intel repository at prefix', 'x86_64', f'{intel}/bin:{intel}/sbin:{user}:/usr/bin',
+             {**consistent_intel, 'HOMEBREW_REPOSITORY': intel}, None,
+             [f'{intel}/bin', f'{intel}/sbin', local, go, '/usr/bin'], intel, intel, [intel]),
+            ('generation failure', 'arm64', f'{user}:/usr/bin', dict(TEST_BREW_FAIL=arm), None,
+             [local, go, f'{intel}/bin', f'{intel}/sbin', '/usr/bin'], intel, intel, [arm, intel]),
+            ('explicit documents', 'arm64', f'{user}:/usr/bin', dict(MANPATH='/manual::/other:', INFOPATH='/info'),
+             None, [local, go, f'{arm}/bin', f'{arm}/sbin', '/usr/bin'], arm, arm, [arm]),
+            # An explicit PATH is never arranged.
+            ('override Intel', 'arm64', '/usr/bin', {}, 'path=(/mine "$TEST_INTEL/bin" /usr/bin)',
+             ['/mine', f'{intel}/bin', '/usr/bin'], intel, intel, [intel]),
+            ('override dual', 'arm64', '/usr/bin', {}, 'path=("$TEST_INTEL/bin" "$TEST_ARM/bin" /usr/bin)',
+             [f'{intel}/bin', f'{arm}/bin', '/usr/bin'], intel, intel, [intel]),
+            ('override without brew', 'arm64', '/usr/bin', {}, 'path=(/mine /usr/bin)',
+             ['/mine', '/usr/bin'], 'unset', None, []),
+            ('override unknown brew', 'arm64', '/usr/bin', {}, 'path=("$TEST_UNKNOWN/bin" /usr/bin)',
+             [f'{unknown}/bin', '/usr/bin'], 'unset', unknown, []),
+        )
+        for name, architecture, inherited, environment, text, expected, prefix, brew, calls in cases:
+            with self.subTest(name=name):
+                stderr, path, selection, documents, fpath, brew_calls = run(architecture, inherited, environment, text)
+                self.assertEqual(stderr, '')
+                self.assertEqual(path, self.with_platform_paths(expected) if text is None else expected)
+                # The selected brew matches the initialized installation. Otherwise nothing is initialized.
+                self.assertEqual(selection, summary(prefix, brew))
+                # Each call requests the full environment instead of an idempotent empty result.
+                self.assertEqual(brew_calls, [f'{call} /usr/bin' for call in calls])
+                # Only the initialized installation adds its completions, also without a brew call.
+                # FPATH stays unexported, although Homebrew's code exports it.
+                self.assertEqual(fpath, completion(prefix))
+                if name == 'explicit documents':
+                    self.assertEqual(documents, '/manual::/other:|/info')
+                elif calls:
+                    # Homebrew's leading MANPATH colon is discarded. It may extend only the Info default.
+                    self.assertEqual(documents, f'{manual}|{prefix}/share/info:{info}')
+                else:
+                    self.assertEqual(documents, f'{manual}|{info}')
+
+        # A later duplicate of this installation outside the range is not moved across other entries.
+        base = self.with_platform_paths([local, go, '/usr/bin'])
+        for name, after, expected, prefix, brew, calls in (
+            ('duplicate across Kervlo', [f'{intel}/bin', f'{arm}/bin', kervlo, f'{arm}/bin', f'{arm}/sbin', '/usr/bin'],
+             None, 'unset', intel, []),
+            ('duplicate alternate', [f'{intel}/bin', f'{arm}/bin', f'{intel}/bin', f'{arm}/sbin', '/usr/bin'],
+             [f'{arm}/bin', f'{arm}/sbin', f'{intel}/bin', f'{intel}/bin', '/usr/bin'], arm, arm, [arm]),
+        ):
+            with self.subTest(name=name):
+                stderr, path, selection, documents, fpath, brew_calls = run(
+                    'arm64', f'{user}:/usr/bin', after=':'.join(after))
+                self.assertEqual((stderr, path, selection, fpath), ('', expected or after, summary(prefix, brew),
+                                                                   completion(prefix)))
+                self.assertEqual(brew_calls, [f'{call} /usr/bin' for call in calls])
+
+        # Generator or evaluation success alone does not complete initialization. A
+        # failure is reported once and leaves PATH, the document paths, fpath and the
+        # FPATH export state as before. The other installation is not tried, and the
+        # second source does not retry.
+        for mode, inherited, values, selected, diagnostic in (
+            ('empty', f'{user}:/usr/bin', ('unset', 'unset', 'unset'), '', 'did not get a consistent'),
+            ('missing', f'{user}:/usr/bin', (arm, f'{arm}/Cellar', 'unset'), '', 'did not get a consistent'),
+            ('prefix', f'{user}:/usr/bin', (wrong, f'{arm}/Cellar', arm), '', 'did not get a consistent'),
+            ('cellar', f'{user}:/usr/bin', (arm, f'{wrong}/Cellar', arm), '', 'did not get a consistent'),
+            ('repository', f'{user}:/usr/bin', (arm, f'{arm}/Cellar', wrong), '', 'did not get a consistent'),
+            ('eval-fail', f'{user}:/usr/bin', (arm, f'{arm}/Cellar', arm), '', 'could not evaluate'),
+            # The evaluated code puts another brew first on the arranged PATH.
+            ('shadow', f'{shadow}:{user}:/usr/bin', (arm, f'{arm}/Cellar', arm), f'{shadow}/brew',
+             'did not get a consistent'),
+        ):
+            with self.subTest(mode=mode):
+                stderr, path, selection, documents, fpath, brew_calls = run(
+                    'arm64', inherited, dict(TEST_BREW_MODE=mode))
+                expected = self.with_platform_paths(inherited.split(':')[:-1] + ['/usr/bin'])
+                self.assertEqual(path, expected)
+                self.assertEqual(selection, f'{"|".join(values)}|{selected}')
+                self.assertEqual((documents, fpath), (f'{manual}|{info}', completion('unset')))
+                self.assertEqual(brew_calls, [f'{arm} /usr/bin'])
+                self.assertEqual(stderr.count(f'dotfiles: {diagnostic}'), 1, stderr)
+                self.assertEqual(stderr.count('dotfiles:'), 1, stderr)
+                Path(shadow, 'brew').unlink(missing_ok=True)
+
+        # Homebrew uses the repository's Cellar directory when it exists, otherwise the prefix's.
+        repository_cellar, prefix_cellar = f'{intel}/Homebrew/Cellar', f'{intel}/Cellar'
+        intel_path = self.with_platform_paths([f'{intel}/bin', f'{intel}/sbin', local, go, '/usr/bin'])
+        for name, directories, inherited_cellar, cellar, calls in (
+            ('repository Cellar', [repository_cellar], None, repository_cellar, [intel]),
+            ('both Cellars', [repository_cellar, prefix_cellar], None, repository_cellar, [intel]),
+            ('no Cellar', [], None, prefix_cellar, [intel]),
+            ('inherited repository Cellar', [repository_cellar], repository_cellar, repository_cellar, []),
+            ('stale prefix Cellar', [repository_cellar], prefix_cellar, repository_cellar, [intel]),
+            ('unrelated Cellar', [], f'{wrong}/Cellar', prefix_cellar, [intel]),
+        ):
+            with self.subTest(name=name):
+                for directory in directories:
+                    Path(directory).mkdir()
+                environment = {} if inherited_cellar is None else {**consistent_intel,
+                                                                    'HOMEBREW_CELLAR': inherited_cellar}
+                stderr, path, selection, documents, fpath, brew_calls = run(
+                    'x86_64', f'{intel}/bin:{intel}/sbin:{user}:/usr/bin', environment)
+                for directory in directories:
+                    Path(directory).rmdir()
+                self.assertEqual((stderr, path, fpath), ('', intel_path, completion(intel)))
+                self.assertEqual(selection, f'{intel}|{cellar}|{intel}/Homebrew|{intel}/bin/brew')
+                self.assertEqual(brew_calls, [f'{call} /usr/bin' for call in calls])
+
+        # An exported FPATH stays exported, and existing completion entries are kept once.
+        own = f'{self.work}/own-completions'
+        for name, environment, text, expected, calls in (
+            ('exported FPATH', {}, f'export FPATH\nfpath=("{own}" $fpath)',
+             completion(arm, own, exported='exported'), [arm]),
+            ('existing completions', consistent, f'fpath=("{arm}/share/zsh/site-functions" "{own}" $fpath)',
+             completion(arm, own), []),
+        ):
+            with self.subTest(name=name):
+                stderr, path, selection, documents, fpath, brew_calls = run(
+                    'arm64', f'{arm}/bin:{arm}/sbin:{user}:/usr/bin', environment, text)
+                self.assertEqual((stderr, selection, fpath), ('', summary(arm, arm), expected))
+                self.assertEqual(brew_calls, [f'{call} /usr/bin' for call in calls])
+
+        with self.subTest(name='no installation'):
+            stderr, path, selection, documents, fpath, brew_calls = run(
+                'arm64', f'{user}:/usr/bin', source=absent)
+            self.assertEqual((stderr, path, selection, documents, fpath, brew_calls),
+                             ('', base, 'unset|unset|unset|', f'{manual}|{info}', completion('unset'), []))
+
+        # Without the matching .zshenv, the module leaves startup unchanged.
+        override.unlink(missing_ok=True)
+        trace.write_text('')
+        result = self.run_command([self.zsh, '-dfic', 'OSTYPE=darwin26.0; source "$TEST_BREW_SOURCE" || exit 10; '
+                                   'print -r -- "${HOMEBREW_PREFIX-unset}"'])
+        self.assertEqual((result.stdout, result.stderr, trace.read_text()), ('unset\n', '', ''))
 
     def test_mise_uv_and_optional_cli_integrations_with_offline_fixtures(self):
         self.isolate_startup()
@@ -1439,3 +1803,523 @@ __dotfiles_uv_completions
 (( ! $+functions[z] && ! $+aliases[bcat] )) || exit 11
 [[ $(bindkey -M emacs '^R') != *atuin-search ]] || exit 12
 '''])
+
+    def test_base_paths_keep_inherited_order_without_startup_writes(self):
+        local, go = self.user_paths()
+        trace = self.work / 'uname-trace'
+        self.mock_command('uname', f'printf "%s\\n" "$*" >> {shlex.quote(str(trace))}')
+        script = '''
+if [[ $1 == unset ]]; then
+    unset PATH
+else
+    PATH=$1
+fi
+source "$HOME/.zshenv"
+print -r -- "$PATH"
+# Sourcing again keeps the user's removal.
+path=("${(@)path:#$2}")
+source "$HOME/.zshenv"
+print -r -- "$PATH"
+'''
+        before = snapshot_tree(self.home)
+        for inherited, expected in (
+            ('unset', [local, go]),
+            ('', [local, go]),
+            ('/project::/usr/bin:/project:relative/bin:/missing:',
+             ['/project', local, go, '/usr/bin', 'relative/bin', '/missing']),
+            (f'/project:{go}:/usr/bin', ['/project', local, go, '/usr/bin']),
+            (f'/usr/bin:/project:{local}', [go, '/usr/bin', '/project', local]),
+            ('/custom/one:/custom/two', ['/custom/one', '/custom/two', local, go]),
+            (str(self.bin), [str(self.bin), local, go]),
+        ):
+            with self.subTest(inherited=inherited):
+                expected = self.with_platform_paths(expected)
+                result = self.startup_shell(script, inherited, local)
+                self.assertEqual(result.stderr, '')
+                first, second = result.stdout.splitlines()
+                self.assertEqual(first.split(':'), expected)
+                self.assertEqual(second.split(':'), [entry for entry in expected if entry != local])
+        self.assertFalse(trace.exists())
+        self.assertFalse((self.home / '.local').exists())
+        self.assertEqual(before, snapshot_tree(self.home))
+
+    def test_search_and_build_variables_keep_inherited_values(self):
+        names = ('MANPATH', 'INFOPATH', 'GOPATH', 'LD_LIBRARY_PATH', 'LD_RUN_PATH',
+                 'LIBRARY_PATH', 'CPATH', 'PKG_CONFIG_PATH')
+        home = self.home
+        defaults = {
+            'MANPATH': f'{home}/.local/share/man:',
+            'INFOPATH': f'{home}/.local/share/info:',
+            'GOPATH': f'{home}/.local/go:{home}/work/go',
+        }
+        explicit = {
+            'MANPATH': ':/manual::', 'INFOPATH': '/info:', 'GOPATH': '/go path',
+            'LD_LIBRARY_PATH': '/lib:', 'LD_RUN_PATH': '/run', 'LIBRARY_PATH': '/library',
+            'CPATH': ':/include', 'PKG_CONFIG_PATH': '/pkgconfig',
+        }
+        script = '''
+source "$HOME/.zshenv"
+for name in "$@"; do
+    if [[ -v $name ]]; then
+        print -r -- "$name=${(P)name}"
+    else
+        print -r -- "$name unset"
+    fi
+done
+# An older .zshrc still uses the directory helper.
+(( $+functions[__ensure_dir_exists] ))
+'''
+        for state in ('unset', 'empty', 'explicit'):
+            with self.subTest(state=state):
+                expected = []
+                for name in names:
+                    self.env.pop(name, None)
+                    value = None
+                    if state == 'explicit':
+                        value = self.env[name] = explicit[name]
+                    elif name in defaults and (name != 'GOPATH' or state == 'unset'):
+                        value = defaults[name]
+                        if state == 'empty':
+                            self.env[name] = ''
+                    elif state == 'empty':
+                        value = self.env[name] = ''
+                    expected.append(f'{name} unset' if value is None else f'{name}={value}')
+                result = self.startup_shell(script, *names)
+                self.assertEqual(result.stdout.splitlines(), expected)
+        self.assertFalse((self.home / '.local').exists())
+
+    def test_user_override_runs_once_per_shell_and_is_final(self):
+        local, go = self.user_paths()
+        trace = self.work / 'override-trace'
+        self.env.update(TEST_TRACE=str(trace), TEST_ZSH=self.zsh)
+        (self.home / '.zshenv.path').write_text(
+            'print -r -- sourced >> "$TEST_TRACE"\npath=(/override $path)\n')
+        result = self.startup_shell('''
+PATH=/first:/second
+source "$HOME/.zshenv"
+print -r -- "$PATH"
+path=("${(@)path:#/first}")
+source "$HOME/.zshenv"
+print -r -- "$PATH"
+# A new process initializes again but does not normalize the user's result.
+"$TEST_ZSH" -dfc 'source "$HOME/.zshenv"; print -r -- "$PATH"'
+''')
+        self.assertEqual([line.split(':') for line in result.stdout.splitlines()], [
+            ['/override', '/first', '/second', local, go],
+            ['/override', '/second', local, go],
+            ['/override', '/override', '/second', local, go],
+        ])
+        self.assertEqual(trace.read_text().splitlines(), ['sourced', 'sourced'])
+
+    def mock_kervlo(self):
+        cli = self.home / '.local/bin/kervlo'
+        cli.parent.mkdir(parents=True, exist_ok=True)
+        cli.unlink(missing_ok=True)
+        # Bash builtins keep the mock independent of the PATH under test.
+        cli.write_text(r'''#!/bin/bash
+printf '%s\n' "$*" >> "$TEST_KERVLO_TRACE"
+[[ $* == 'shellenv zsh' ]] || exit 2
+case ${TEST_KERVLO_MODE-} in
+    fail) exit 1 ;;
+    partial) printf '%s\n' 'PATH=/unexpected:$PATH'; exit 1 ;;
+esac
+bin=$(printf '%q' "$HOME/.local/kervlo/active/bin")
+man=$(printf '%q' "$HOME/.local/kervlo/active/share/man")
+# Prepend each exact component only when it is absent, as documented.
+printf 'case ":${PATH-}:" in *:%s:*) ;; *) PATH=%s${PATH:+":$PATH"} ;; esac\n' "$bin" "$bin"
+printf 'case ":${MANPATH-}:" in *:%s:*) ;; *) MANPATH=%s:"${MANPATH-}" ;; esac\n' "$man" "$man"
+printf '%s\n' 'export PATH MANPATH'
+if [[ ${TEST_KERVLO_MODE-} == eval-fail ]]; then printf '%s\n' false; fi
+''')
+        cli.chmod(0o755)
+        return cli
+
+    def test_kervlo_shellenv_runs_at_most_once_when_paths_are_missing(self):
+        local, go = self.user_paths()
+        kervlo = f'{self.home}/.local/kervlo/active/bin'
+        manual = f'{self.home}/.local/kervlo/active/share/man'
+        default_manual = f'{self.home}/.local/share/man:'
+        trace = self.work / 'kervlo-trace'
+        self.env.update(TEST_KERVLO_TRACE=str(trace), TEST_ZSH=self.zsh)
+        script = '''
+PATH=$1
+[[ -z $TEST_OSTYPE ]] || OSTYPE=$TEST_OSTYPE
+source "$HOME/.zshenv"
+print -r -- "$PATH"
+print -r -- "${MANPATH-unset}"
+kervlo=$HOME/.local/kervlo/active/bin
+case $2 in
+    resource) source "$HOME/.zshenv" ;;
+    remove)
+        path=("${(@)path:#$kervlo}")
+        source "$HOME/.zshenv"
+        ;;
+    child)
+        path=("${(@)path:#$kervlo}")
+        "$TEST_ZSH" -dfc 'source "$HOME/.zshenv"; print -r -- "$PATH"'
+        ;;
+esac
+[[ -z $2 ]] || print -r -- "$PATH"
+'''
+
+        def run(inherited, action='', mode='', manpath=None, flags='-dfc', ostype=''):
+            trace.write_text('')
+            self.env.update(TEST_KERVLO_MODE=mode, TEST_OSTYPE=ostype)
+            self.env.pop('MANPATH', None)
+            if manpath is not None:
+                self.env['MANPATH'] = manpath
+            result = self.startup_shell(script, inherited, action, flags=flags)
+            return result, trace.read_text().splitlines()
+
+        def joined(*entries):
+            return ':'.join(self.with_platform_paths(entries))
+
+        inherited = '/project:/usr/bin:/bin'
+        base = joined('/project', local, go, '/usr/bin', '/bin')
+        added = joined('/project', kervlo, local, go, '/usr/bin', '/bin')
+        cli = self.home / '.local/bin/kervlo'
+        cli.parent.mkdir(parents=True)
+        for state in ('absent', 'broken link'):
+            if state == 'broken link':
+                cli.symlink_to(self.work / 'missing kervlo')
+            for ostype in ('darwin26.0', 'linux-gnu'):
+                with self.subTest(cli=state, ostype=ostype):
+                    result, calls = run(inherited, ostype=ostype)
+                    self.assertEqual(result.stdout.splitlines(), [base, default_manual])
+                    self.assertEqual((calls, result.stderr), ([], ''))
+        cli.unlink()
+
+        self.mock_kervlo()
+        before = snapshot_tree(self.home)
+        for action, expected, count in (
+            ('resource', [added, f'{manual}:{default_manual}', added], 1),
+            ('remove', [added, f'{manual}:{default_manual}', base], 1),
+            ('child', [added, f'{manual}:{default_manual}', added, base], 2),
+        ):
+            with self.subTest(action=action):
+                result, calls = run(inherited, action)
+                self.assertEqual(result.stdout.splitlines(), expected)
+                self.assertEqual((calls, result.stderr), (['shellenv zsh'] * count, ''))
+        self.assertEqual(before, snapshot_tree(self.home))
+
+        # Automatic integration runs only on macOS and Linux, and keeps inherited entries elsewhere.
+        for ostype, path, expected, count in (
+            ('darwin26.0', inherited, [added, f'{manual}:{default_manual}'], 1),
+            ('linux-gnu', inherited, [added, f'{manual}:{default_manual}'], 1),
+            ('freebsd14.3', inherited, [base, default_manual], 0),
+            ('freebsd14.3', f'/usr/bin:{kervlo}', [joined(local, go, '/usr/bin', kervlo), default_manual], 0),
+        ):
+            with self.subTest(ostype=ostype, path=path):
+                result, calls = run(path, ostype=ostype)
+                self.assertEqual(result.stdout.splitlines(), expected)
+                self.assertEqual((calls, result.stderr), (['shellenv zsh'] * count, ''))
+
+        lookalikes = f'{kervlo}/:{self.home}/.local/Kervlo/active/bin:/usr/bin'
+        for name, path, manpath, expected, count in (
+            ('both inherited', f'/usr/bin:{kervlo}', f'{manual}:',
+             [joined(local, go, '/usr/bin', kervlo), f'{manual}:'], 0),
+            ('only PATH inherited', f'/usr/bin:{kervlo}', None,
+             [joined(local, go, '/usr/bin', kervlo), f'{manual}:{default_manual}'], 1),
+            ('inexact components', lookalikes, f'{manual}/:',
+             [joined(f'{kervlo}/', f'{self.home}/.local/Kervlo/active/bin', kervlo, local, go, '/usr/bin'),
+              f'{manual}:{manual}/:'], 1),
+        ):
+            with self.subTest(name=name):
+                result, calls = run(path, manpath=manpath)
+                self.assertEqual(result.stdout.splitlines(), expected)
+                self.assertEqual((calls, result.stderr), (['shellenv zsh'] * count, ''))
+
+        # Failures are not retried in the same shell and never write to stdout.
+        prepended = joined(kervlo, '/project', local, go, '/usr/bin', '/bin')
+        for mode, expected, diagnostic in (
+            ('fail', [base, default_manual, base], 'kervlo shellenv failed'),
+            ('partial', [base, default_manual, base], 'kervlo shellenv failed'),
+            ('eval-fail', [prepended, f'{manual}:{default_manual}', prepended], 'evaluation failed'),
+        ):
+            for flags in ('-dfc', '-dfic'):
+                with self.subTest(mode=mode, flags=flags):
+                    result, calls = run(inherited, 'resource', mode, flags=flags)
+                    self.assertEqual(result.stdout.splitlines(), expected)
+                    self.assertEqual(calls, ['shellenv zsh'])
+                    if flags == '-dfc':
+                        self.assertEqual(result.stderr, '')
+                    else:
+                        self.assertEqual(result.stderr.count(diagnostic), 1, result.stderr)
+
+        cargo = self.home / '.cargo/env'
+        cargo.parent.mkdir()
+        cargo.write_text('case ":${PATH}:" in *:"$HOME/.cargo/bin":*) ;; '
+                         '*) export PATH="$HOME/.cargo/bin:$PATH" ;; esac\n')
+        result, calls = run('/project:/usr/bin')
+        self.assertEqual(result.stdout.splitlines()[0],
+                         joined(kervlo, f'{self.home}/.cargo/bin', '/project', local, go, '/usr/bin'))
+        self.assertEqual(calls, ['shellenv zsh'])
+        cargo.unlink()
+
+        module = self.shell_dir / 'kervlo.zsh'
+        original = module.read_text()
+        marker = self.work / 'synoinfo.conf'
+        marker.touch()
+        self.assertIn('/etc/synoinfo.conf', original)
+        for state in ('DSM', 'missing module'):
+            with self.subTest(state=state):
+                if state == 'DSM':
+                    module.write_text(original.replace('/etc/synoinfo.conf', str(marker)))
+                else:
+                    module.unlink()
+                result, calls = run(inherited)
+                self.assertEqual(result.stdout.splitlines(), [base, default_manual])
+                self.assertEqual((calls, result.stderr), ([], ''))
+        module.write_text(original)
+
+    def test_python_selection_follows_mise_and_keeps_explicit_interpreters(self):
+        self.isolate_startup()
+        tools = self.work / 'mise tools'
+        tools.mkdir()
+        for directory in (tools, self.bin):
+            (directory / 'python3').write_text('#!/bin/sh\n')
+            (directory / 'python3').chmod(0o755)
+        self.env['TEST_MISE_TOOLS'] = str(tools)
+        mise = self.mock_command('mise', r'''
+[[ "$*" == 'activate zsh' ]]
+printf '%s\n' '_mise_hook() { path=("$TEST_MISE_TOOLS" "${(@)path:#$TEST_MISE_TOOLS}"); }' \
+    'precmd_functions=(_mise_hook $precmd_functions)'
+''')
+        wrapper = self.home / '.local/bin/virtualenvwrapper.sh'
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text('print -r -- "$VIRTUALENVWRAPPER_PYTHON" >>| "$HOME/wrapper-trace"\n')
+        trace = self.home / 'wrapper-trace'
+        script = '''
+print -r -- "${VIRTUALENV_PYTHON-unset}|${VIRTUALENVWRAPPER_PYTHON-unset}"
+for hook in $precmd_functions; do $hook; done
+for hook in $precmd_functions; do $hook; done
+print -r -- "${VIRTUALENV_PYTHON-unset}|${VIRTUALENVWRAPPER_PYTHON-unset}"
+[[ $PIP_CONFIG_FILE == "$HOME/.config/pip/pip.conf" && $WORKON_HOME == "$HOME/.virtualenvs" ]]
+'''
+        mise_python, host_python = str(tools / 'python3'), str(self.bin / 'python3')
+        # Only unset interpreters are selected. Set values, including empty ones, stay unchanged,
+        # and startup does not wait for mise when neither variable is unset.
+        for name, environment, startup, prompt, wrapper_calls in (
+            ('mise', {}, 'unset|unset', f'{mise_python}|{mise_python}', [mise_python]),
+            ('both empty', {'VIRTUALENV_PYTHON': '', 'VIRTUALENVWRAPPER_PYTHON': ''}, '|', '|', ['']),
+            ('empty and unset', {'VIRTUALENV_PYTHON': ''}, '|unset', f'|{mise_python}', [mise_python]),
+            ('unset and empty', {'VIRTUALENVWRAPPER_PYTHON': ''}, 'unset|', f'{mise_python}|', ['']),
+            ('explicit and empty', {'VIRTUALENV_PYTHON': '/explicit/a', 'VIRTUALENVWRAPPER_PYTHON': ''},
+             '/explicit/a|', '/explicit/a|', ['']),
+            ('one explicit', {'VIRTUALENV_PYTHON': '/explicit/python'}, '/explicit/python|unset',
+             f'/explicit/python|{mise_python}', [mise_python]),
+            ('both explicit', {'VIRTUALENV_PYTHON': '/explicit/a', 'VIRTUALENVWRAPPER_PYTHON': '/explicit/b'},
+             '/explicit/a|/explicit/b', '/explicit/a|/explicit/b', ['/explicit/b']),
+            ('no mise', {}, f'{host_python}|{host_python}', f'{host_python}|{host_python}', [host_python]),
+            ('no python', {}, 'unset|unset', 'unset|unset', ['unset']),
+        ):
+            with self.subTest(name=name):
+                for variable in ('VIRTUALENV_PYTHON', 'VIRTUALENVWRAPPER_PYTHON'):
+                    self.env.pop(variable, None)
+                self.env.update(environment)
+                if name == 'no mise':
+                    mise.unlink()
+                if name == 'no python':
+                    (self.bin / 'python3').unlink()
+                trace.unlink(missing_ok=True)
+                # The first line is printed before any prompt hook runs.
+                result = self.run_command([self.zsh, '-dic', script])
+                self.assertEqual(result.stdout.splitlines(), [startup, prompt])
+                calls = trace.read_text().splitlines()
+                self.assertEqual(calls, [call if call != 'unset' else '' for call in wrapper_calls])
+
+    def test_mc_sources_only_the_wrapper_of_the_selected_executable(self):
+        self.isolate_startup()
+        trace = self.home / 'mc-trace'
+        start, target = self.work / 'start', self.work / 'mc target'
+        start.mkdir()
+        target.mkdir()
+        self.env.update(TEST_MC_TARGET=str(target), TEST_START=str(start))
+        # Both record the argument count and each argument, so boundaries stay visible.
+        executable_source = r'''#!/bin/bash
+mode=direct
+if [[ ${1-} == -P ]]; then
+    printf '%s' "$TEST_MC_TARGET" > "$2"
+    shift 2
+    mode=wrapped
+fi
+{
+    printf 'exec LABEL|%s|%s|%s' "$mode" "${TERM-}" "$#"
+    for argument in "$@"; do printf ' <%s>' "$argument"; done
+    printf '\n'
+} >> "$HOME/mc-trace"
+exit "${TEST_MC_STATUS:-0}"
+'''
+        # Like the upstream wrapper, it runs its own absolute executable.
+        wrapper_source = r'''MC_PWD_FILE="$HOME/mc-pwd"
+EXECUTABLE -P "$MC_PWD_FILE" "$@"
+MC_STATUS=$?
+printf 'wrapper LABEL|%s' "$#" >> "$HOME/mc-trace"
+for MC_ARGUMENT in "$@"; do printf ' <%s>' "$MC_ARGUMENT" >> "$HOME/mc-trace"; done
+printf '\n' >> "$HOME/mc-trace"
+unset MC_ARGUMENT
+if test -r "$MC_PWD_FILE"; then
+    MC_PWD="`cat "$MC_PWD_FILE"`"
+    if test -n "$MC_PWD" && test -d "$MC_PWD"; then cd "$MC_PWD"; fi
+    unset MC_PWD
+fi
+rm -f "$MC_PWD_FILE"
+unset MC_PWD_FILE
+return $MC_STATUS
+'''
+
+        def install(executable, label, wrapper=None):
+            executable.parent.mkdir(parents=True, exist_ok=True)
+            executable.write_text(executable_source.replace('LABEL', label))
+            executable.chmod(0o755)
+            if wrapper is not None:
+                wrapper.parent.mkdir(parents=True, exist_ok=True)
+                wrapper.write_text(wrapper_source.replace('LABEL', label)
+                                   .replace('EXECUTABLE', shlex.quote(str(executable))))
+                wrapper.chmod(0o644)
+
+        store = self.work / 'kervlo store'
+        kervlo = self.home / '.local/kervlo'
+        for profile in ('A', 'B'):
+            install(store / profile / 'bin/mc', f'kervlo-{profile}',
+                    store / profile / 'share/kervlo/kervlo-mc-wrapper-path')
+            (kervlo / 'profiles' / profile / 'bin').mkdir(parents=True)
+            (kervlo / 'profiles' / profile / 'bin/mc').symlink_to(store / profile / 'bin/mc')
+        # This wrapper calls mc by name, which must not recurse into the function.
+        nested = store / 'A/share/kervlo/nested-wrapper'
+        nested.write_text(wrapper_source.replace('LABEL', 'nested').replace('EXECUTABLE', 'mc'))
+        nested.chmod(0o644)
+        (kervlo / 'active').symlink_to('profiles/A')
+        wrapper = store / 'A/share/kervlo/kervlo-mc-wrapper-path'
+        helper = kervlo / 'profiles/A/bin/kervlo-mc-wrapper-path'
+        helper.write_text(f'''#!/bin/bash
+case ${{TEST_HELPER_MODE-valid}} in
+    valid) printf '%s\\n' {shlex.quote(str(wrapper))} ;;
+    nested) printf '%s\\n' {shlex.quote(str(store / 'A/share/kervlo/nested-wrapper'))} ;;
+    relative) printf '%s\\n' relative/mc-wrapper.sh ;;
+    lines) printf '%s\\n%s\\n' {shlex.quote(str(wrapper))} {shlex.quote(str(wrapper))} ;;
+    missing) printf '%s\\n' {shlex.quote(str(wrapper) + '.missing')} ;;
+    fail) printf '%s\\n' {shlex.quote(str(wrapper))}; exit 1 ;;
+    switch)
+        ln -sfn profiles/B "$HOME/.local/kervlo/active"
+        printf '%s\\n' {shlex.quote(str(wrapper))}
+        ;;
+esac
+''')
+        helper.chmod(0o755)
+        brew = self.work / 'brew'
+        keg = brew / 'opt/midnight-commander'
+        install(keg / 'bin/mc', 'brew', keg / 'libexec/mc/mc-wrapper.sh')
+        (brew / 'bin').mkdir()
+        (brew / 'bin/mc').symlink_to('../opt/midnight-commander/bin/mc')
+        system = self.work / 'system'
+        install(system / 'bin/mc', 'system', system / 'lib/mc-wrapper.sh')
+        install(self.work / 'other/mc', 'other')
+        # Point the distribution paths at the fixture package.
+        zshrc = self.shell_dir / '.zshrc'
+        zshrc.write_text(zshrc.read_text().replace('/usr/bin/mc', str(system / 'bin/mc'))
+                         .replace('/usr/lib/mc/mc-wrapper.sh', str(system / 'lib/mc-wrapper.sh'))
+                         .replace('/usr/share/mc/bin/mc-wrapper.sh', str(system / 'share/mc-wrapper.sh')))
+
+        script = '''
+source "$HOME/.zshenv"
+readonly _SYSENV_OS=linux _SYSENV_DIST=$1
+test_mc_scope=$2
+set --
+source "$ZDOTDIR/.zshrc"
+function test_mc_call() {
+    cd "$TEST_START" || exit 10
+    mc "$@"
+    print -r -- "status $?|$PWD|$TERM"
+}
+test_mc_call first 'two words'
+if [[ $test_mc_scope == all ]]; then
+    test_mc_call first two words
+    test_mc_call ''
+    test_mc_call 'argument with spaces'
+    test_mc_call '*'
+    test_mc_call -a -x
+fi
+'''
+        every = (('first', 'two words'), ('first', 'two', 'words'), ('',), ('argument with spaces',), ('*',),
+                 ('-a', '-x'))
+
+        def run(directory, dist='', scope='', **environment):
+            trace.unlink(missing_ok=True)
+            for name in ('TEST_HELPER_MODE', 'TEST_MC_STATUS', 'HOMEBREW_PREFIX'):
+                self.env.pop(name, None)
+            self.env.update(TERM='xterm-256color', PATH=f'{directory}:{self.bin}')
+            self.env.update(environment)
+            result = self.run_command([self.zsh, '-dfi', '-c', script, 'mc', dist, scope])
+            count = len(every) if scope == 'all' else 1
+            return result.stdout.splitlines()[-count:], trace.read_text().splitlines()
+
+        def recorded(prefix, arguments):
+            return f'{prefix}|{len(arguments)}' + ''.join(f' <{argument}>' for argument in arguments)
+
+        active = str(kervlo / 'active/bin')
+        sourced, direct = 'sourced', 'direct'
+        # These paths run every argument list. The others run the first one.
+        boundaries = {'Kervlo', 'Kervlo in screen', 'Kervlo status', 'helper failure', 'Homebrew', 'Ubuntu',
+                      'unknown provenance'}
+        cases = (
+            ('Kervlo', active, '', {}, sourced, 'kervlo-A', 0),
+            ('Kervlo in screen', active, '', dict(TERM='screen-256color'), sourced, 'kervlo-A', 0),
+            ('Kervlo status', active, '', dict(TEST_MC_STATUS='7'), sourced, 'kervlo-A', 7),
+            ('nested name', active, '', dict(TEST_HELPER_MODE='nested'), sourced, 'kervlo-A', 0),
+            ('relative helper path', active, '', dict(TEST_HELPER_MODE='relative'), direct, 'kervlo-A', 0),
+            ('multiple helper lines', active, '', dict(TEST_HELPER_MODE='lines'), direct, 'kervlo-A', 0),
+            ('missing wrapper', active, '', dict(TEST_HELPER_MODE='missing'), direct, 'kervlo-A', 0),
+            ('helper failure', active, '', dict(TEST_HELPER_MODE='fail', TEST_MC_STATUS='5'), direct, 'kervlo-A', 5),
+            ('Homebrew', brew / 'bin', '', dict(HOMEBREW_PREFIX=str(brew)), sourced, 'brew', 0),
+            ('unknown Homebrew prefix', brew / 'bin', '', {}, direct, 'brew', 0),
+            ('Ubuntu', system / 'bin', 'ubuntu', {}, sourced, 'system', 0),
+            ('system on DSM', system / 'bin', 'synologydsm', {}, direct, 'system', 0),
+            ('unknown provenance', self.work / 'other', 'ubuntu', {}, direct, 'other', 0),
+            # The helper changes the active profile before its result can be used.
+            ('profile switch', active, '', dict(TEST_HELPER_MODE='switch'), direct, 'kervlo-B', 0),
+        )
+        for name, directory, dist, environment, expected, label, status in cases:
+            with self.subTest(name=name):
+                scope = 'all' if name in boundaries else ''
+                summaries, calls = run(directory, dist, scope, **environment)
+                term = self.env['TERM']
+                screen = term == 'screen-256color'
+                # The function adds its options as separate arguments ahead of the user's arguments.
+                flags = ('-a', '-x') if screen else ('-a',)
+                wrapper_label = 'nested' if name == 'nested name' else label
+                lines = []
+                for arguments in every[:len(summaries)]:
+                    if expected == sourced:
+                        lines += [recorded(f'exec {label}|wrapped|{"screen" if screen else term}', flags + arguments),
+                                  recorded(f'wrapper {wrapper_label}', flags + arguments)]
+                    else:
+                        lines.append(recorded(f'exec {label}|direct|{term}', arguments))
+                # Each call runs mc once, also when the sourced wrapper returns a failure status.
+                self.assertEqual(calls, lines)
+                directory = target if expected == sourced else start
+                self.assertEqual(summaries, [f'status {status}|{directory}|{term}'] * len(summaries))
+                self.assertEqual(len(summaries), len(every) if scope else 1)
+        (kervlo / 'active').unlink()
+        (kervlo / 'active').symlink_to('profiles/A')
+
+        # The function exists only for an external mc and never replaces a user definition.
+        script = '''
+source "$HOME/.zshenv"
+readonly _SYSENV_OS=linux _SYSENV_DIST=ubuntu
+source "$ZDOTDIR/.zshrc"
+print -r -- "${aliases[mc]-none}|${+functions[mc]}|${functions[mc]//[[:space:]]/}"
+'''
+        override = self.home / '.zshenv.path'
+        for name, directory, definition, expected in (
+            ('absent', self.bin, None, 'none|0|'),
+            ('user alias', self.work / 'other', "alias mc='print user-alias'", 'print user-alias|0|'),
+            ('user function', self.work / 'other', 'mc() { print user-function; }', 'none|1|printuser-function'),
+        ):
+            with self.subTest(name=name):
+                override.unlink(missing_ok=True)
+                if definition is not None:
+                    override.write_text(definition + '\n')
+                self.env['PATH'] = f'{directory}:{self.bin}' if directory != self.bin else str(self.bin)
+                result = self.run_command([self.zsh, '-dfi', '-c', script])
+                self.assertEqual(result.stdout.splitlines()[-1], expected)

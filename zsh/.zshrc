@@ -639,15 +639,9 @@ export LESS_TERMCAP_ue=$'\E[0m'
 export LESS_TERMCAP_us=$'\E[01;32m'
 
 # python configurations
+# The interpreter and virtualenvwrapper are initialized after mise below.
 export PIP_CONFIG_FILE="$HOME/.config/pip/pip.conf"
-export VIRTUALENV_PYTHON="$(command which python3)"
-export VIRTUALENVWRAPPER_PYTHON="$(command which python3)"
 export WORKON_HOME="$HOME/.virtualenvs"
-if [[ -s $HOME/.local/bin/virtualenvwrapper.sh ]]; then
-	source $HOME/.local/bin/virtualenvwrapper.sh
-elif [[ -s /usr/share/virtualenvwrapper/virtualenvwrapper.sh ]]; then
-	source /usr/share/virtualenvwrapper/virtualenvwrapper.sh
-fi
 
 # homebrew configurations
 if (( $+commands[brew] )); then
@@ -697,6 +691,37 @@ if [[ -o interactive ]]; then
 	else
 		__dotfiles_uv_completions
 	fi
+fi
+#}}}
+
+# Python interpreter and virtualenvwrapper {{{
+function __dotfiles_python_environment()
+{
+	add-zsh-hook -d precmd __dotfiles_python_environment
+	unfunction __dotfiles_python_environment
+
+	# Set only unset interpreters, and look up python3 once for them. Values
+	# that are set, including empty ones, stay unchanged.
+	local python
+	if (( ! ${+VIRTUALENV_PYTHON} || ! ${+VIRTUALENVWRAPPER_PYTHON} )); then
+		python=${commands[python3]-}
+		if [[ -n $python ]]; then
+			(( ${+VIRTUALENV_PYTHON} )) || export VIRTUALENV_PYTHON=$python
+			(( ${+VIRTUALENVWRAPPER_PYTHON} )) || export VIRTUALENVWRAPPER_PYTHON=$python
+		fi
+	fi
+	if [[ -s $HOME/.local/bin/virtualenvwrapper.sh ]]; then
+		source "$HOME/.local/bin/virtualenvwrapper.sh"
+	elif [[ -s /usr/share/virtualenvwrapper/virtualenvwrapper.sh ]]; then
+		source /usr/share/virtualenvwrapper/virtualenvwrapper.sh
+	fi
+}
+
+if (( $+functions[_mise_hook] && ( ! ${+VIRTUALENV_PYTHON} || ! ${+VIRTUALENVWRAPPER_PYTHON} ) )); then
+	# Select python3 once, after mise selects the initial tools in its first precmd hook.
+	add-zsh-hook precmd __dotfiles_python_environment
+else
+	__dotfiles_python_environment
 fi
 #}}}
 
@@ -973,29 +998,69 @@ alias wget='wget --retry-connrefused'
 alias minicom='minicom --wrap --color=on'
 
 # mc options
-#type -p -a mc > /dev/null && alias mc='. /usr/share/mc/bin/mc-wrapper.sh -a'
-if type -p -a mc > /dev/null; then
-	unset MCWRAPPERSH
-	if [[ -x $HOME/.local/libexec/mc/mc-wrapper.sh ]]; then
-		local MCWRAPPERSH="$HOME/.local/libexec/mc/mc-wrapper.sh"
-	elif [[ -x /usr/share/mc/bin/mc-wrapper.sh ]]; then
-		local MCWRAPPERSH="/usr/share/mc/bin/mc-wrapper.sh"
-	elif (( $+commands[brew] )); then
-		brew --prefix mc &> /dev/null
-		if [[ $? -eq 0 ]]; then
-			local MCWRAPPERSH="$(brew --prefix mc)/libexec/mc/mc-wrapper.sh"
+# Define mc only when an external mc exists and the name is free. Each call
+# resolves the executable again and uses only the wrapper installed with it,
+# so mc can change this shell's directory.
+if (( $+commands[mc] && ! $+aliases[mc] && ! $+functions[mc] )); then
+	function mc()
+	{
+		local executable target wrapper candidate prefix
+		local kervlo_bin="$HOME/.local/kervlo/active/bin"
+		executable=$(whence -p mc) || {
+			print -ru2 -- 'mc: command not found'
+			return 127
+		}
+		[[ $executable == /* ]] || executable=${executable:a}
+		# A wrapper that calls mc by name runs the executable directly.
+		if (( ${+_dotfiles_mc_running} )); then
+			"$executable" "$@"
+			return
 		fi
-	fi
-	if [[ ! -z $MCWRAPPERSH ]]; then
-		case "$TERM" in
-			screen-256color)
-				alias mc="TERM=screen . $MCWRAPPERSH -a -x"
-				;;
-			*)
-				alias mc=". $MCWRAPPERSH -a"
-				;;
-		esac
-	fi
+		local _dotfiles_mc_running=1
+
+		if [[ $executable -ef $kervlo_bin/mc ]]; then
+			# Ask the active Kervlo profile for its wrapper. If the profile's mc
+			# changes meanwhile, run the executable directly.
+			target=${executable:A}
+			if [[ -f $kervlo_bin/kervlo-mc-wrapper-path && -x $kervlo_bin/kervlo-mc-wrapper-path ]] &&
+					candidate=$("$kervlo_bin/kervlo-mc-wrapper-path") &&
+					[[ $candidate == /* && $candidate != *$'\n'* && -f $candidate && -r $candidate &&
+					   $target -ef $kervlo_bin/mc ]]; then
+				wrapper=$candidate
+			fi
+		else
+			# Homebrew installs the wrapper in the same formula prefix as mc.
+			for prefix in ${HOMEBREW_PREFIX:+"$HOMEBREW_PREFIX"} /opt/homebrew /usr/local; do
+				candidate=$prefix/opt/midnight-commander
+				if [[ $prefix == /* && $executable -ef $candidate/bin/mc ]]; then
+					candidate=$candidate/libexec/mc/mc-wrapper.sh
+					[[ -f $candidate && -r $candidate ]] && wrapper=$candidate
+					break
+				fi
+			done
+			# The Ubuntu and Raspbian packages install the wrapper for /usr/bin/mc.
+			if [[ -z $wrapper && ${_SYSENV_DIST} == (ubuntu|raspbian) && $executable -ef /usr/bin/mc ]]; then
+				for candidate in /usr/lib/mc/mc-wrapper.sh /usr/share/mc/bin/mc-wrapper.sh; do
+					if [[ -f $candidate && -r $candidate ]]; then
+						wrapper=$candidate
+						break
+					fi
+				done
+			fi
+		fi
+
+		if [[ -z $wrapper ]]; then
+			"$executable" "$@"
+			return
+		fi
+		# Source the wrapper in this shell and return its status. mc is not
+		# started again if the wrapper fails.
+		if [[ $TERM == screen-256color ]]; then
+			TERM=screen . "$wrapper" -a -x "$@"
+		else
+			. "$wrapper" -a "$@"
+		fi
+	}
 fi
 #}}}
 

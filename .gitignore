@@ -1,6 +1,3 @@
-# Build artifacts
-/buildpkg/build/
-
 # Verification artifacts
 /work/codex-watch/
 
