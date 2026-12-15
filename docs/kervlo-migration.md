@@ -36,9 +36,10 @@ the repository does not remove anything that `buildpkg` installed earlier.
 - When the official `~/.local/bin/kervlo` link exists, startup runs
   `kervlo shellenv zsh` at most once per shell to add
   `~/.local/kervlo/active/bin` and `~/.local/kervlo/active/share/man`.
-  Synology DSM skips it.
+  This runs only on macOS and Linux. Synology DSM and other systems skip it.
 - `mc` uses the wrapper installed with the selected executable.
-- `~/.zshenv.path` runs once per shell, and the PATH it leaves is final.
+- `~/.zshenv.path` runs once per shell, and the PATH it leaves is final,
+  including an unset or empty PATH.
 
 The [Zsh guide](../zsh/README.md#shell-environment-and-search-paths) describes
 the order, precedence and platform behavior in detail.
@@ -203,14 +204,20 @@ Avoid `git clean` and recursive removal of shared prefixes such as
   run Kervlo automatically. Kervlo native builds on DSM are not claimed.
   Programs that an old installation built against the removed library paths
   may stop working.
+- Automatic Kervlo integration is limited to macOS and Linux. This does not
+  claim Kervlo native support for every Linux distribution or architecture.
 - On macOS, login shells restore the startup `PATH` and `MANPATH` after
   `path_helper`, and Homebrew no longer moves ahead of project and Kervlo
-  paths. See the [Zsh guide](../zsh/README.md#macos-login-and-homebrew).
+  paths. Homebrew is initialized only when `PATH` selects the official `brew`
+  of the chosen installation. With your own `brew` wrapper first on `PATH`,
+  Homebrew variables stay as they are. See the
+  [Zsh guide](../zsh/README.md#macos-login-and-homebrew).
 
 ## Verification status
 
 The implementation was checked statically, and the hosted CI exercises it with
 a mock Kervlo CLI and Homebrew, MC and mise fixtures on Ubuntu and macOS ARM64.
+The Homebrew fixtures imitate the Apple Silicon and Intel repository layouts.
 These fixtures are not real Kervlo acceptance. Pending checks include real
 Kervlo behavior, Intel macOS, Rosetta, dual Homebrew installations, Synology
 DSM, other Linux architectures, actual `man` lookup, your own migration and

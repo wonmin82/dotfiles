@@ -54,8 +54,12 @@ Zsh startup tests source the installed files with `zsh -f` and an explicit
 `PATH`, so host startup files and tools do not change the result. A mock
 Kervlo CLI at `~/.local/bin/kervlo` in the temporary home records its calls and
 prints `shellenv` code, a failure, partial output or code that fails to
-evaluate. Fixture Homebrew prefixes, a simulated `path_helper`, mise hooks and
-MC installations with their wrappers cover the remaining startup paths. The
+evaluate. Fixture Homebrew prefixes with the Apple Silicon and Intel
+repository layouts, an unknown and a linked `brew`, a simulated `path_helper`,
+mise hooks and MC installations with their wrappers cover the remaining
+startup paths. The MC fixtures record the argument count and each argument
+separately. Kervlo cases set `OSTYPE` to simulate supported and unsupported
+systems. The
 temporary home contains a space, which checks Dotfiles' quoting. These tests
 are hosted regressions. They do not cover the real Kervlo CLI, its HOME
 validation, native Homebrew, `man` lookup, Intel or Rosetta macOS, or DSM.

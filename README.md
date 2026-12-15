@@ -23,7 +23,8 @@ Python is needed only to run tests.
 Native source builds are handled by [Kervlo](https://github.com/wonmin82/kervlo).
 The legacy `buildpkg` installers have been removed, without a compatibility
 mode. Dotfiles works without Kervlo. When the optional `~/.local/bin/kervlo`
-link exists, Zsh adds Kervlo's public paths through its `shellenv` command.
+link exists on macOS or Linux other than Synology DSM, Zsh adds Kervlo's
+public paths through its `shellenv` command.
 Startup no longer creates `~/.local` directories or sets global compiler and
 library variables. Existing installations and user data stay in place.
 [Kervlo migration](docs/kervlo-migration.md) ·
