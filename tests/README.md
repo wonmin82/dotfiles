@@ -57,8 +57,12 @@ prints `shellenv` code, a failure, partial output or code that fails to
 evaluate. Fixture Homebrew prefixes with the Apple Silicon and Intel
 repository layouts, an unknown and a linked `brew`, a simulated `path_helper`,
 mise hooks and MC installations with their wrappers cover the remaining
-startup paths. The MC fixtures record the argument count and each argument
-separately. Kervlo cases set `OSTYPE` to simulate supported and unsupported
+startup paths. The fixture `brew` follows Homebrew's Cellar rule and zsh
+`shellenv` output, including `export FPATH`. Its modes print empty, partial
+or inconsistent metadata, fail during evaluation or put another `brew` first,
+and the tests check the final PATH, metadata, `fpath` entries, the `FPATH`
+export state seen by a child process and the diagnostics. The MC fixtures
+record the argument count and each argument separately. Kervlo cases set `OSTYPE` to simulate supported and unsupported
 systems. The
 temporary home contains a space, which checks Dotfiles' quoting. These tests
 are hosted regressions. They do not cover the real Kervlo CLI, its HOME

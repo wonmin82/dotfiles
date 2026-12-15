@@ -209,15 +209,20 @@ Avoid `git clean` and recursive removal of shared prefixes such as
 - On macOS, login shells restore the startup `PATH` and `MANPATH` after
   `path_helper`, and Homebrew no longer moves ahead of project and Kervlo
   paths. Homebrew is initialized only when `PATH` selects the official `brew`
-  of the chosen installation. With your own `brew` wrapper first on `PATH`,
-  Homebrew variables stay as they are. See the
+  of the chosen installation, and only if the result is checked to describe
+  that installation, including a Cellar under `/usr/local/Homebrew`. With your
+  own `brew` wrapper first on `PATH`, Homebrew variables stay as they are.
+  Moving a Homebrew installation ahead of the other never crosses project,
+  Kervlo, user or system directories. `FPATH` keeps its export state. See the
   [Zsh guide](../zsh/README.md#macos-login-and-homebrew).
 
 ## Verification status
 
 The implementation was checked statically, and the hosted CI exercises it with
 a mock Kervlo CLI and Homebrew, MC and mise fixtures on Ubuntu and macOS ARM64.
-The Homebrew fixtures imitate the Apple Silicon and Intel repository layouts.
+The Homebrew fixtures imitate the Apple Silicon and Intel repository layouts,
+the Cellar selection and the zsh `shellenv` output of Homebrew revision
+`792ffcb`, not a real installation.
 These fixtures are not real Kervlo acceptance. Pending checks include real
 Kervlo behavior, Intel macOS, Rosetta, dual Homebrew installations, Synology
 DSM, other Linux architectures, actual `man` lookup, your own migration and

@@ -139,11 +139,15 @@ shells prefer `/usr/local` and then `/opt/homebrew`. Dotfiles first arranges
   directory. If both are missing, they are added before the other Homebrew
   installation and the system directories, behind project, Kervlo and user
   entries.
-- If the other installation comes first and only its own directories lie
-  between the two, the selected installation's directories move just ahead of
-  it. Other entries keep their order. If anything else lies between them,
-  such as a project or Kervlo directory, nothing moves. Moving ahead of
-  `/usr/local/bin` also affects programs there that Homebrew did not install.
+- If an entry of the other installation comes before the selected
+  installation's last entry, the selected installation's entries move just
+  ahead of the other installation. This happens only when every entry from the
+  other installation's first entry to the selected installation's last entry,
+  including duplicates, belongs to one of the two installations, so no moved
+  entry crosses a project, Kervlo, user, system or unknown directory. Each
+  installation keeps the order of its own entries, and other entries keep
+  their positions. Otherwise nothing moves. Moving ahead of `/usr/local/bin`
+  also affects programs there that Homebrew did not install.
 
 The `brew` that the arranged `PATH` selects must be that installation's
 `bin/brew`, possibly through a symbolic link. Otherwise, for example with your
@@ -152,15 +156,40 @@ own `brew` wrapper or with the other installation still first, Dotfiles keeps
 runs a `brew` that is not an official installation's.
 
 Dotfiles runs that installation's `brew shellenv zsh` when `HOMEBREW_PREFIX`,
-`HOMEBREW_CELLAR` or `HOMEBREW_REPOSITORY` does not describe it. The
-repository is the directory above the real `brew` file, as Homebrew determines
-it: the prefix on Apple Silicon and `/usr/local/Homebrew` on Intel. Dotfiles
-evaluates the whole output and then restores the arranged `PATH`. If the
-command fails, the other installation is tried. Because `FPATH` is not
-exported, every new shell adds the installation's
-`share/zsh/site-functions` to `fpath` once, before completion starts, also
-when inherited values need no command. The other installation's completions
-are not added.
+`HOMEBREW_CELLAR` or `HOMEBREW_REPOSITORY` does not describe it. It applies
+the rules of Homebrew's
+[`bin/brew`](https://github.com/Homebrew/brew/blob/792ffcb301b226982615f96d85ddd0e1badb2343/bin/brew#L81-L110)
+and
+[`brew.sh`](https://github.com/Homebrew/brew/blob/792ffcb301b226982615f96d85ddd0e1badb2343/Library/Homebrew/brew.sh#L31-L40):
+the repository is the directory above the real `brew` file, which is the
+prefix on Apple Silicon and `/usr/local/Homebrew` on Intel. The Cellar is
+the repository's `Cellar` directory when it exists, and otherwise the
+prefix's `Cellar`, even if that does not exist yet. Any other Cellar does not
+match.
+
+| Installation | `HOMEBREW_REPOSITORY` | `HOMEBREW_CELLAR` |
+| --- | --- | --- |
+| Apple Silicon | `/opt/homebrew` | `/opt/homebrew/Cellar` |
+| Intel | `/usr/local/Homebrew` | `/usr/local/Cellar` |
+| Intel with `/usr/local/Homebrew/Cellar` | `/usr/local/Homebrew` | `/usr/local/Homebrew/Cellar` |
+
+Dotfiles evaluates the whole output and then restores the arranged `PATH`.
+It then checks the result with the same rules, including that `PATH` still
+selects the installation's `brew`. Generator and evaluation success alone are
+not enough. If the command fails, the other installation is tried. If the
+evaluation fails or the result does not match, Dotfiles reports it once,
+restores `PATH`, `MANPATH`, `INFOPATH` and `fpath`, and does not try the other
+installation or retry in that shell. Homebrew variables and anything else the
+generated code changed can remain partly updated.
+
+Because `FPATH` is normally not exported, every new shell adds the
+installation's `share/zsh/site-functions` to `fpath` once, before completion
+starts, also when inherited values need no command. The other installation's
+completions are not added. Homebrew's
+[zsh code](https://github.com/Homebrew/brew/blob/792ffcb301b226982615f96d85ddd0e1badb2343/Library/Homebrew/cmd/shellenv.sh#L62-L66)
+exports `FPATH`, so Dotfiles restores the export state that `FPATH` had
+before. It stays unexported by default and exported if you exported it, for
+example in `~/.zshenv.path`.
 
 With a `PATH` override, Dotfiles moves nothing. It only initializes the
 official installation whose `brew` your `PATH` already selects, and keeps your
@@ -169,8 +198,7 @@ including leading, trailing and repeated colons, because the trailing colon of
 the default already includes the system search and a leading colon from
 Homebrew would place system manuals ahead of Kervlo's. Homebrew may add its
 Info directory only to the `.zshenv` `INFOPATH` default. Explicit values are
-restored. A failed evaluation is reported and can leave the environment partly
-updated. [Startup directory check](#startup-directory-check)
+restored. [Startup directory check](#startup-directory-check)
 
 ### Mixed versions
 
