@@ -1813,6 +1813,7 @@ if [[ ${TEST_KERVLO_MODE-} == eval-fail ]]; then printf '%s\n' false; fi
         self.env.update(TEST_KERVLO_TRACE=str(trace), TEST_ZSH=self.zsh)
         script = '''
 PATH=$1
+[[ -z $TEST_OSTYPE ]] || OSTYPE=$TEST_OSTYPE
 source "$HOME/.zshenv"
 print -r -- "$PATH"
 print -r -- "${MANPATH-unset}"
@@ -1831,9 +1832,9 @@ esac
 [[ -z $2 ]] || print -r -- "$PATH"
 '''
 
-        def run(inherited, action='', mode='', manpath=None, flags='-dfc'):
+        def run(inherited, action='', mode='', manpath=None, flags='-dfc', ostype=''):
             trace.write_text('')
-            self.env['TEST_KERVLO_MODE'] = mode
+            self.env.update(TEST_KERVLO_MODE=mode, TEST_OSTYPE=ostype)
             self.env.pop('MANPATH', None)
             if manpath is not None:
                 self.env['MANPATH'] = manpath
@@ -1849,12 +1850,13 @@ esac
         cli = self.home / '.local/bin/kervlo'
         cli.parent.mkdir(parents=True)
         for state in ('absent', 'broken link'):
-            with self.subTest(cli=state):
-                if state == 'broken link':
-                    cli.symlink_to(self.work / 'missing kervlo')
-                result, calls = run(inherited)
-                self.assertEqual(result.stdout.splitlines(), [base, default_manual])
-                self.assertEqual((calls, result.stderr), ([], ''))
+            if state == 'broken link':
+                cli.symlink_to(self.work / 'missing kervlo')
+            for ostype in ('darwin26.0', 'linux-gnu'):
+                with self.subTest(cli=state, ostype=ostype):
+                    result, calls = run(inherited, ostype=ostype)
+                    self.assertEqual(result.stdout.splitlines(), [base, default_manual])
+                    self.assertEqual((calls, result.stderr), ([], ''))
         cli.unlink()
 
         self.mock_kervlo()
@@ -1869,6 +1871,18 @@ esac
                 self.assertEqual(result.stdout.splitlines(), expected)
                 self.assertEqual((calls, result.stderr), (['shellenv zsh'] * count, ''))
         self.assertEqual(before, snapshot_tree(self.home))
+
+        # Automatic integration runs only on macOS and Linux, and keeps inherited entries elsewhere.
+        for ostype, path, expected, count in (
+            ('darwin26.0', inherited, [added, f'{manual}:{default_manual}'], 1),
+            ('linux-gnu', inherited, [added, f'{manual}:{default_manual}'], 1),
+            ('freebsd14.3', inherited, [base, default_manual], 0),
+            ('freebsd14.3', f'/usr/bin:{kervlo}', [joined(local, go, '/usr/bin', kervlo), default_manual], 0),
+        ):
+            with self.subTest(ostype=ostype, path=path):
+                result, calls = run(path, ostype=ostype)
+                self.assertEqual(result.stdout.splitlines(), expected)
+                self.assertEqual((calls, result.stderr), (['shellenv zsh'] * count, ''))
 
         lookalikes = f'{kervlo}/:{self.home}/.local/Kervlo/active/bin:/usr/bin'
         for name, path, manpath, expected, count in (

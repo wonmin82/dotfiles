@@ -7,7 +7,12 @@
 	local man="$HOME/.local/kervlo/active/share/man" code
 	local -a original_path
 
-	# Synology DSM keeps its existing environment.
+	# Automatic integration supports macOS and Linux. Synology DSM keeps its
+	# existing environment. Native package support is Kervlo's own check.
+	case $OSTYPE in
+		darwin*|linux*) ;;
+		*) return 0 ;;
+	esac
 	[[ ! -e /etc/synoinfo.conf ]] || return 0
 	# Inherited exact components need no new validation.
 	(( ! ${path[(Ie)$bin]} || ! ${manpath[(Ie)$man]} )) || return 0
