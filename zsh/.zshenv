@@ -149,9 +149,10 @@ if (( ! ${+_dotfiles_base_initialized} )); then
 	fi
 
 	# macOS login reconciliation and Homebrew initialization read this state
-	# later in startup and remove it. None of it is exported.
+	# later in startup and remove it. None of it is exported. The PATH snapshot
+	# records whether PATH is set, so an unset PATH stays unset.
 	if [[ $OSTYPE == darwin* && -o login ]]; then
-		typeset -ga _dotfiles_login_path=("${path[@]}")
+		typeset -g _dotfiles_login_path="${+PATH}:${PATH-}"
 		(( ! ${+MANPATH} )) || typeset -g _dotfiles_login_manpath=$MANPATH
 	fi
 	if [[ $OSTYPE != darwin* || ! -o interactive ]]; then

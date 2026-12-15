@@ -1387,28 +1387,40 @@ install-plugins && [[ $aliases[git] == false && $aliases[zsh] == false ]] &&
 OSTYPE=darwin26.0
 PATH=/project:/usr/bin:/bin
 source "$HOME/.zshenv"
-[[ ${(t)_dotfiles_login_path} == array ]] || exit 10
+[[ ${(t)_dotfiles_login_path} == scalar ]] || exit 10
 # Simulate /etc/zprofile, where path_helper moves system entries first.
 path=(/usr/local/bin /usr/bin /bin /Library/Apple/usr/bin $path /Library/Apple/usr/bin)
 export MANPATH=/usr/share/man:/usr/local/share/man
 source "$ZDOTDIR/.zprofile"
-print -r -- "$PATH"
+print -r -- "${PATH-unset}|${+path}|${(j.:.)path}"
 print -r -- "${MANPATH-unset}"
-(( ! ${+_dotfiles_login_path} && ! ${+_dotfiles_login_manpath} && ! ${+_dotfiles_path_override} ))
+(( ! ${+_dotfiles_login_path} && ! ${+_dotfiles_login_manpath} && ! ${+_dotfiles_path_override} )) || exit 11
+# Base initialization runs once, so sourcing again keeps the restored state.
+source "$HOME/.zshenv"
+print -r -- "${PATH-unset}"
+# PATH and path stay tied.
+path=(/after)
+print -r -- "$PATH"
 '''
         # A known directory added at login follows the base insertion rule. Others are appended.
-        restored = self.with_platform_paths(['/project', local, go, '/usr/local/bin', '/usr/bin', '/bin'])
-        result = self.startup_shell(script, flags='-dflc')
-        self.assertEqual(result.stdout.splitlines(), [
-            ':'.join(restored + ['/Library/Apple/usr/bin']),
-            f'{self.home}/.local/share/man:',
-        ])
-        # An explicit PATH and an unset MANPATH from the user stay exactly as set.
+        restored = ':'.join(self.with_platform_paths(['/project', local, go, '/usr/local/bin', '/usr/bin', '/bin'])
+                            + ['/Library/Apple/usr/bin'])
+        manual = f'{self.home}/.local/share/man:'
         override = self.home / '.zshenv.path'
-        override.write_text('path=(/mine /usr/bin)\nunset MANPATH\n')
-        result = self.startup_shell(script, flags='-dflc')
-        self.assertEqual(result.stdout.splitlines(), ['/mine:/usr/bin', 'unset'])
-        override.unlink()
+        # An explicit PATH, including an unset or empty one, and an unset MANPATH stay exactly as set.
+        for name, text, state, manpath in (
+            ('no override', None, f'{restored}|1|{restored}', manual),
+            ('replaced', 'path=(/mine /usr/bin)\nunset MANPATH', '/mine:/usr/bin|1|/mine:/usr/bin', 'unset'),
+            ('unset', 'unset PATH', 'unset|0|', manual),
+            ('empty', "PATH=''", '|1|', manual),
+        ):
+            with self.subTest(name=name):
+                override.unlink(missing_ok=True)
+                if text is not None:
+                    override.write_text(text + '\n')
+                result = self.startup_shell(script, flags='-dflc')
+                self.assertEqual(result.stdout.splitlines(), [state, manpath, state.split('|')[0], '/after'])
+        override.unlink(missing_ok=True)
 
         # On Intel, path_helper adds Homebrew's /usr/local/bin. It must stay ahead of /usr/bin.
         arm, intel = str(self.work / 'arm'), str(self.work / 'intel')
@@ -1425,22 +1437,31 @@ printf '%s\n' 'export HOMEBREW_PREFIX="@P@";' 'export HOMEBREW_CELLAR="@P@/Cella
 '''.replace('@P@', intel))
         brew.chmod(0o755)
         self.env.update(TEST_ARCH='x86_64', TEST_INTEL=intel)
-        result = self.startup_shell('''
+        script = '''
 OSTYPE=darwin26.0
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 source "$HOME/.zshenv"
 path=("$TEST_INTEL/bin" /usr/bin /bin /usr/sbin /sbin /Library/Apple/usr/bin $path)
 source "$ZDOTDIR/.zprofile"
-print -r -- "$PATH"
-print -r -- "$HOMEBREW_PREFIX|$(whence -p brew)"
-''', flags='-dflic')
-        self.assertEqual(result.stderr, '')
+print -r -- "${PATH-unset}"
+print -r -- "${HOMEBREW_PREFIX-unset}|${commands[brew]-none}"
+'''
         restored = self.with_platform_paths([local, go, f'{intel}/bin', f'{intel}/sbin',
                                              '/usr/bin', '/bin', '/usr/sbin', '/sbin'])
-        self.assertEqual(result.stdout.splitlines(), [
-            ':'.join(restored + ['/Library/Apple/usr/bin']),
-            f'{intel}|{intel}/bin/brew',
-        ])
+        # Homebrew initialization keeps an explicit PATH, also when it is unset or empty.
+        for name, text, expected in (
+            ('no override', None, [':'.join(restored + ['/Library/Apple/usr/bin']), f'{intel}|{intel}/bin/brew']),
+            ('replaced', 'path=("$TEST_INTEL/bin" /usr/bin)', [f'{intel}/bin:/usr/bin', f'{intel}|{intel}/bin/brew']),
+            ('unset', 'unset PATH', ['unset', 'unset|none']),
+            ('empty', "PATH=''", ['', 'unset|none']),
+        ):
+            with self.subTest(name=f'Homebrew {name}'):
+                override.unlink(missing_ok=True)
+                if text is not None:
+                    override.write_text(text + '\n')
+                result = self.startup_shell(script, flags='-dflic')
+                self.assertEqual(result.stderr, '')
+                self.assertEqual(result.stdout.splitlines(), expected)
 
     def test_homebrew_architecture_precedence_and_explicit_choices(self):
         local, go = self.user_paths()

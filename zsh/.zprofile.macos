@@ -4,17 +4,29 @@ if (( ${+_dotfiles_login_path} )); then
     () {
         emulate -L zsh
         local entry
-        local -a added reply
-        # An explicit PATH from ~/.zshenv.path stays exactly as the user left it.
-        if (( ! ${+_dotfiles_path_override} )); then
-            for entry in "${path[@]}"; do
-                (( ${_dotfiles_login_path[(Ie)$entry]} || ${added[(Ie)$entry]} )) || added+=("$entry")
-            done
+        local -a current added reply
+        current=("${path[@]}")
+        # Restore the exact PATH text, or keep PATH unset if it was.
+        if [[ $_dotfiles_login_path == 1:* ]]; then
+            PATH=${_dotfiles_login_path#1:}
+        elif [[ $_dotfiles_login_path == 0: ]]; then
+            unset PATH
         fi
-        path=("${_dotfiles_login_path[@]}")
+        # Restore the exact MANPATH text, including colons and an unset value.
+        if (( ${+_dotfiles_login_manpath} )); then
+            MANPATH=$_dotfiles_login_manpath
+        else
+            unset MANPATH
+        fi
+        # An explicit PATH from ~/.zshenv.path stays exactly as the user left it.
+        (( ! ${+_dotfiles_path_override} )) || return 0
         # Place known Homebrew, user and system directories that login added,
         # such as /usr/local/bin, with the base insertion rule. Append the
-        # other added directories in their current order.
+        # other added directories in their current order. Existing entries
+        # keep their order.
+        for entry in "${current[@]}"; do
+            (( ${path[(Ie)$entry]} || ${added[(Ie)$entry]} )) || added+=("$entry")
+        done
         __dotfiles_path_order
         for entry in "${added[@]}"; do
             if (( ${reply[(Ie)$entry]} )); then
@@ -23,12 +35,6 @@ if (( ${+_dotfiles_login_path} )); then
                 path+=("$entry")
             fi
         done
-        # Restore the exact MANPATH text, including colons and an unset value.
-        if (( ${+_dotfiles_login_manpath} )); then
-            MANPATH=$_dotfiles_login_manpath
-        else
-            unset MANPATH
-        fi
     }
     unset _dotfiles_login_path _dotfiles_login_manpath
     [[ -o interactive ]] || unset _dotfiles_path_override
