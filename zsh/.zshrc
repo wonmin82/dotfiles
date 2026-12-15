@@ -700,13 +700,14 @@ function __dotfiles_python_environment()
 	add-zsh-hook -d precmd __dotfiles_python_environment
 	unfunction __dotfiles_python_environment
 
-	# Keep explicit interpreters and look up python3 once for the others.
+	# Set only unset interpreters, and look up python3 once for them. Values
+	# that are set, including empty ones, stay unchanged.
 	local python
-	if [[ -z ${VIRTUALENV_PYTHON-} || -z ${VIRTUALENVWRAPPER_PYTHON-} ]]; then
+	if (( ! ${+VIRTUALENV_PYTHON} || ! ${+VIRTUALENVWRAPPER_PYTHON} )); then
 		python=${commands[python3]-}
 		if [[ -n $python ]]; then
-			[[ -n ${VIRTUALENV_PYTHON-} ]] || export VIRTUALENV_PYTHON=$python
-			[[ -n ${VIRTUALENVWRAPPER_PYTHON-} ]] || export VIRTUALENVWRAPPER_PYTHON=$python
+			(( ${+VIRTUALENV_PYTHON} )) || export VIRTUALENV_PYTHON=$python
+			(( ${+VIRTUALENVWRAPPER_PYTHON} )) || export VIRTUALENVWRAPPER_PYTHON=$python
 		fi
 	fi
 	if [[ -s $HOME/.local/bin/virtualenvwrapper.sh ]]; then
@@ -716,7 +717,7 @@ function __dotfiles_python_environment()
 	fi
 }
 
-if (( $+functions[_mise_hook] )) && [[ -z ${VIRTUALENV_PYTHON-} || -z ${VIRTUALENVWRAPPER_PYTHON-} ]]; then
+if (( $+functions[_mise_hook] && ( ! ${+VIRTUALENV_PYTHON} || ! ${+VIRTUALENVWRAPPER_PYTHON} ) )); then
 	# Select python3 once, after mise selects the initial tools in its first precmd hook.
 	add-zsh-hook precmd __dotfiles_python_environment
 else

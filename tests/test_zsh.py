@@ -1953,8 +1953,15 @@ print -r -- "${VIRTUALENV_PYTHON-unset}|${VIRTUALENVWRAPPER_PYTHON-unset}"
 [[ $PIP_CONFIG_FILE == "$HOME/.config/pip/pip.conf" && $WORKON_HOME == "$HOME/.virtualenvs" ]]
 '''
         mise_python, host_python = str(tools / 'python3'), str(self.bin / 'python3')
+        # Only unset interpreters are selected. Set values, including empty ones, stay unchanged,
+        # and startup does not wait for mise when neither variable is unset.
         for name, environment, startup, prompt, wrapper_calls in (
             ('mise', {}, 'unset|unset', f'{mise_python}|{mise_python}', [mise_python]),
+            ('both empty', {'VIRTUALENV_PYTHON': '', 'VIRTUALENVWRAPPER_PYTHON': ''}, '|', '|', ['']),
+            ('empty and unset', {'VIRTUALENV_PYTHON': ''}, '|unset', f'|{mise_python}', [mise_python]),
+            ('unset and empty', {'VIRTUALENVWRAPPER_PYTHON': ''}, 'unset|', f'{mise_python}|', ['']),
+            ('explicit and empty', {'VIRTUALENV_PYTHON': '/explicit/a', 'VIRTUALENVWRAPPER_PYTHON': ''},
+             '/explicit/a|', '/explicit/a|', ['']),
             ('one explicit', {'VIRTUALENV_PYTHON': '/explicit/python'}, '/explicit/python|unset',
              f'/explicit/python|{mise_python}', [mise_python]),
             ('both explicit', {'VIRTUALENV_PYTHON': '/explicit/a', 'VIRTUALENVWRAPPER_PYTHON': '/explicit/b'},
