@@ -6,6 +6,11 @@ project. Dotfiles stays usable without Kervlo and only reads its optional
 public shell interface. Dotfiles does not install, update or repair Kervlo,
 and it does not read Kervlo's store, profiles or package metadata.
 
+Kervlo integrated [Core PR #2](https://github.com/wonmin82/kervlo/pull/2)
+and [Shellenv PR #4](https://github.com/wonmin82/kervlo/pull/4) before
+Dotfiles integration. The public interface used here was reviewed at
+[Kervlo main `a79f522`](https://github.com/wonmin82/kervlo/blob/a79f5227435bd363a955da1fa5647cf820b54153/docs/usage.md#dotfiles-integration-contract).
+
 | Area | Owner |
 | --- | --- |
 | Zsh, Vim, tmux and application configuration | Dotfiles |
@@ -223,7 +228,13 @@ a mock Kervlo CLI and Homebrew, MC and mise fixtures on Ubuntu and macOS ARM64.
 The Homebrew fixtures imitate the Apple Silicon and Intel repository layouts,
 the Cellar selection and the zsh `shellenv` output of Homebrew revision
 `792ffcb`, not a real installation.
-These fixtures are not real Kervlo acceptance. Pending checks include real
-Kervlo behavior, Intel macOS, Rosetta, dual Homebrew installations, Synology
-DSM, other Linux architectures, actual `man` lookup, your own migration and
-the retirement of the old installation. Startup performance was not measured.
+
+Phase 4 decisions C07 and C11 use mandatory hosted regression results for
+implementation closeout. [PR #48](https://github.com/wonmin82/dotfiles/pull/48)
+records the exact CI revision and results and the disposition of DPR01–DPR12.
+Native acceptance (DT01–DT36) was not run. Real Kervlo, native Homebrew
+including dual installations, Intel macOS and Rosetta, Synology DSM, additional
+Linux architectures, actual `man` lookup and startup performance still have no
+acceptance results from Phase 4.
+Environment cutover and retirement of confirmed legacy files remain separate
+user-controlled operations.

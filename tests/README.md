@@ -67,6 +67,8 @@ systems. The
 temporary home contains a space, which checks Dotfiles' quoting. These tests
 are hosted regressions. They do not cover the real Kervlo CLI, its HOME
 validation, native Homebrew, `man` lookup, Intel or Rosetta macOS, or DSM.
+Under Phase 4, the required hosted checks govern integration and DT01–DT36
+remain unverified. See the [migration verification record](../docs/kervlo-migration.md#verification-status).
 
 Native checks are conditional on the host platform and available commands.
 The Ubuntu root and ownership test uses an already available `ubuntu:26.04`
