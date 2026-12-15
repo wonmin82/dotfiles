@@ -2005,20 +2005,29 @@ print -r -- "${VIRTUALENV_PYTHON-unset}|${VIRTUALENVWRAPPER_PYTHON-unset}"
         start.mkdir()
         target.mkdir()
         self.env.update(TEST_MC_TARGET=str(target), TEST_START=str(start))
+        # Both record the argument count and each argument, so boundaries stay visible.
         executable_source = r'''#!/bin/bash
+mode=direct
 if [[ ${1-} == -P ]]; then
     printf '%s' "$TEST_MC_TARGET" > "$2"
     shift 2
-    set -- wrapped "$@"
+    mode=wrapped
 fi
-printf 'exec LABEL|%s|%s\n' "${TERM-}" "$*" >> "$HOME/mc-trace"
+{
+    printf 'exec LABEL|%s|%s|%s' "$mode" "${TERM-}" "$#"
+    for argument in "$@"; do printf ' <%s>' "$argument"; done
+    printf '\n'
+} >> "$HOME/mc-trace"
 exit "${TEST_MC_STATUS:-0}"
 '''
         # Like the upstream wrapper, it runs its own absolute executable.
         wrapper_source = r'''MC_PWD_FILE="$HOME/mc-pwd"
 EXECUTABLE -P "$MC_PWD_FILE" "$@"
 MC_STATUS=$?
-printf 'wrapper LABEL|%s\n' "$*" >> "$HOME/mc-trace"
+printf 'wrapper LABEL|%s' "$#" >> "$HOME/mc-trace"
+for MC_ARGUMENT in "$@"; do printf ' <%s>' "$MC_ARGUMENT" >> "$HOME/mc-trace"; done
+printf '\n' >> "$HOME/mc-trace"
+unset MC_ARGUMENT
 if test -r "$MC_PWD_FILE"; then
     MC_PWD="`cat "$MC_PWD_FILE"`"
     if test -n "$MC_PWD" && test -d "$MC_PWD"; then cd "$MC_PWD"; fi
@@ -2085,24 +2094,44 @@ esac
         script = '''
 source "$HOME/.zshenv"
 readonly _SYSENV_OS=linux _SYSENV_DIST=$1
+test_mc_scope=$2
+set --
 source "$ZDOTDIR/.zshrc"
-cd "$TEST_START" || exit 10
-mc first 'two words'
-print -r -- "status $?|$PWD|$TERM"
+function test_mc_call() {
+    cd "$TEST_START" || exit 10
+    mc "$@"
+    print -r -- "status $?|$PWD|$TERM"
+}
+test_mc_call first 'two words'
+if [[ $test_mc_scope == all ]]; then
+    test_mc_call first two words
+    test_mc_call ''
+    test_mc_call 'argument with spaces'
+    test_mc_call '*'
+    test_mc_call -a -x
+fi
 '''
+        every = (('first', 'two words'), ('first', 'two', 'words'), ('',), ('argument with spaces',), ('*',),
+                 ('-a', '-x'))
 
-        def run(directory, dist='', **environment):
+        def run(directory, dist='', scope='', **environment):
             trace.unlink(missing_ok=True)
             for name in ('TEST_HELPER_MODE', 'TEST_MC_STATUS', 'HOMEBREW_PREFIX'):
                 self.env.pop(name, None)
             self.env.update(TERM='xterm-256color', PATH=f'{directory}:{self.bin}')
             self.env.update(environment)
-            result = self.run_command([self.zsh, '-dfi', '-c', script, 'mc', dist])
-            return result.stdout.splitlines()[-1], trace.read_text().splitlines()
+            result = self.run_command([self.zsh, '-dfi', '-c', script, 'mc', dist, scope])
+            count = len(every) if scope == 'all' else 1
+            return result.stdout.splitlines()[-count:], trace.read_text().splitlines()
+
+        def recorded(prefix, arguments):
+            return f'{prefix}|{len(arguments)}' + ''.join(f' <{argument}>' for argument in arguments)
 
         active = str(kervlo / 'active/bin')
-        sourced = ['exec {0}|{1}|wrapped {2}first two words', 'wrapper {3}|{2}first two words']
-        direct = ['exec {0}|{1}|first two words']
+        sourced, direct = 'sourced', 'direct'
+        # These paths run every argument list. The others run the first one.
+        boundaries = {'Kervlo', 'Kervlo in screen', 'Kervlo status', 'helper failure', 'Homebrew', 'Ubuntu',
+                      'unknown provenance'}
         cases = (
             ('Kervlo', active, '', {}, sourced, 'kervlo-A', 0),
             ('Kervlo in screen', active, '', dict(TERM='screen-256color'), sourced, 'kervlo-A', 0),
@@ -2122,14 +2151,25 @@ print -r -- "status $?|$PWD|$TERM"
         )
         for name, directory, dist, environment, expected, label, status in cases:
             with self.subTest(name=name):
-                summary, calls = run(directory, dist, **environment)
+                scope = 'all' if name in boundaries else ''
+                summaries, calls = run(directory, dist, scope, **environment)
                 term = self.env['TERM']
-                flags = '-a -x ' if term == 'screen-256color' else '-a '
+                screen = term == 'screen-256color'
+                # The function adds its options as separate arguments ahead of the user's arguments.
+                flags = ('-a', '-x') if screen else ('-a',)
                 wrapper_label = 'nested' if name == 'nested name' else label
-                self.assertEqual(calls, [line.format(label, 'screen' if flags == '-a -x ' else term,
-                                                     flags, wrapper_label) for line in expected])
-                directory = target if expected is sourced else start
-                self.assertEqual(summary, f'status {status}|{directory}|{term}')
+                lines = []
+                for arguments in every[:len(summaries)]:
+                    if expected == sourced:
+                        lines += [recorded(f'exec {label}|wrapped|{"screen" if screen else term}', flags + arguments),
+                                  recorded(f'wrapper {wrapper_label}', flags + arguments)]
+                    else:
+                        lines.append(recorded(f'exec {label}|direct|{term}', arguments))
+                # Each call runs mc once, also when the sourced wrapper returns a failure status.
+                self.assertEqual(calls, lines)
+                directory = target if expected == sourced else start
+                self.assertEqual(summaries, [f'status {status}|{directory}|{term}'] * len(summaries))
+                self.assertEqual(len(summaries), len(every) if scope else 1)
         (kervlo / 'active').unlink()
         (kervlo / 'active').symlink_to('profiles/A')
 
