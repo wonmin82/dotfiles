@@ -1512,7 +1512,8 @@ source "$TEST_BREW_SOURCE"
 source "$TEST_BREW_SOURCE"
 print -r -- "$PATH"
 print -r -- "${HOMEBREW_PREFIX-unset}|${HOMEBREW_REPOSITORY-unset}|$(whence -p brew)"
-print -r -- "${MANPATH-unset}|${INFOPATH-unset}|${(j.:.)${(M)fpath:#$TEST_WORK/*}}"
+# Match each fpath entry, not the joined string.
+print -r -- "${MANPATH-unset}|${INFOPATH-unset}|${(j.:.)${(@M)fpath:#$TEST_WORK/*}}"
 (( ! ${+_dotfiles_path_override} && ! ${+_dotfiles_infopath_default} ))
 '''
         manual, info = f'{self.home}/.local/share/man:', f'{self.home}/.local/share/info:'
