@@ -2,6 +2,7 @@ import os
 import re
 import shlex
 import shutil
+from pathlib import Path
 
 from support import IsolatedTest, ROOT, snapshot_tree
 
@@ -1420,7 +1421,7 @@ print -r -- "${MANPATH-unset}"
         brew.write_text(r'''#!/bin/bash
 [[ $* == 'shellenv zsh' ]] || exit 1
 printf '%s\n' 'export HOMEBREW_PREFIX="@P@";' 'export HOMEBREW_CELLAR="@P@/Cellar";' \
-    'export HOMEBREW_REPOSITORY="@P@/Homebrew";' 'path=("@P@/bin" "@P@/sbin" "${(@)path:#@P@/(s|)bin}");'
+    'export HOMEBREW_REPOSITORY="@P@";' 'path=("@P@/bin" "@P@/sbin" "${(@)path:#@P@/(s|)bin}");'
 '''.replace('@P@', intel))
         brew.chmod(0o755)
         self.env.update(TEST_ARCH='x86_64', TEST_INTEL=intel)
@@ -1444,11 +1445,14 @@ print -r -- "$HOMEBREW_PREFIX|$(whence -p brew)"
     def test_homebrew_architecture_precedence_and_explicit_choices(self):
         local, go = self.user_paths()
         kervlo = f'{self.home}/.local/kervlo/active/bin'
-        arm, intel, unknown = (str(self.work / name) for name in ('arm', 'intel', 'unknown'))
-        fixture = self.fixtures / 'homebrew.zsh'
+        arm, intel, unknown, link = (str(self.work / name) for name in ('arm', 'intel', 'unknown', 'link'))
         original = (ROOT / 'zsh/homebrew.zsh').read_text()
+        fixture, absent = self.fixtures / 'homebrew.zsh', self.fixtures / 'homebrew-absent.zsh'
         fixture.write_text(original.replace('/opt/homebrew', arm).replace('/usr/local', intel)
                            .replace('/usr/bin/uname -m', 'print -r -- $TEST_ARCH'))
+        absent.write_text(original.replace('/opt/homebrew', str(self.work / 'no-arm'))
+                          .replace('/usr/local', str(self.work / 'no-intel'))
+                          .replace('/usr/bin/uname -m', 'print -r -- $TEST_ARCH'))
         trace = self.work / 'brew-trace'
         # Like Homebrew, the generated code moves its directories first.
         brew_source = r'''#!/bin/bash
@@ -1457,20 +1461,28 @@ printf '%s %s\n' @PREFIX@ "${PATH%%:*}" >> "$TEST_BREW_TRACE"
 printf '%s\n' \
     'export HOMEBREW_PREFIX="@PREFIX@";' \
     'export HOMEBREW_CELLAR="@PREFIX@/Cellar";' \
-    'export HOMEBREW_REPOSITORY="@PREFIX@";' \
+    'export HOMEBREW_REPOSITORY="@REPOSITORY@";' \
     'fpath[1,0]="@PREFIX@/share/zsh/site-functions";' \
     'path=("@PREFIX@/bin" "@PREFIX@/sbin" "${(@)path:#@PREFIX@/(s|)bin}");' \
     '[ -z "${MANPATH-}" ] || export MANPATH=":${MANPATH#:}";' \
     'export INFOPATH="@PREFIX@/share/info:${INFOPATH:-}";'
 if [[ ${TEST_BREW_EVAL_FAIL-} == @PREFIX@ ]]; then printf '%s\n' false; fi
 '''
-        for prefix in (arm, intel, unknown):
-            directory = self.work / prefix / 'bin'
-            directory.mkdir(parents=True)
-            (directory / 'brew').write_text(brew_source.replace('@PREFIX@', prefix))
-            (directory / 'brew').chmod(0o755)
-        self.env.update(TEST_BREW_SOURCE=str(fixture), TEST_BREW_TRACE=str(trace),
-                        TEST_INTEL=intel, TEST_UNKNOWN=unknown)
+        # ARM Homebrew keeps its repository in the prefix. Intel Homebrew links
+        # bin/brew to the repository in its Homebrew subdirectory.
+        repositories = {arm: arm, intel: f'{intel}/Homebrew', unknown: unknown}
+        for prefix, repository in repositories.items():
+            executable = Path(repository, 'bin/brew')
+            executable.parent.mkdir(parents=True)
+            executable.write_text(brew_source.replace('@PREFIX@', prefix).replace('@REPOSITORY@', repository))
+            executable.chmod(0o755)
+            if repository != prefix:
+                Path(prefix, 'bin').mkdir()
+                Path(prefix, 'bin/brew').symlink_to('../Homebrew/bin/brew')
+        # Another directory name reaches the official ARM brew.
+        (self.work / 'link').symlink_to('arm')
+        self.env.update(TEST_BREW_TRACE=str(trace), TEST_INTEL=intel, TEST_UNKNOWN=unknown,
+                        TEST_WORK=str(self.work))
         script = '''
 OSTYPE=darwin26.0
 PATH=$1
@@ -1478,56 +1490,85 @@ source "$HOME/.zshenv"
 source "$TEST_BREW_SOURCE"
 source "$TEST_BREW_SOURCE"
 print -r -- "$PATH"
-print -r -- "${HOMEBREW_PREFIX-unset}|$(whence -p brew)"
-print -r -- "${MANPATH-unset}|${INFOPATH-unset}|$fpath[1]"
+print -r -- "${HOMEBREW_PREFIX-unset}|${HOMEBREW_REPOSITORY-unset}|$(whence -p brew)"
+print -r -- "${MANPATH-unset}|${INFOPATH-unset}|${(j.:.)${(M)fpath:#$TEST_WORK/*}}"
 (( ! ${+_dotfiles_path_override} && ! ${+_dotfiles_infopath_default} ))
 '''
         manual, info = f'{self.home}/.local/share/man:', f'{self.home}/.local/share/info:'
         user = f'{local}:{go}'
-        consistent = dict(HOMEBREW_PREFIX=arm, HOMEBREW_CELLAR=f'{arm}/Cellar', HOMEBREW_REPOSITORY=arm)
-        stale = dict(HOMEBREW_PREFIX=intel, HOMEBREW_CELLAR=f'{intel}/Cellar', HOMEBREW_REPOSITORY=intel)
-        # name, architecture, inherited PATH, environment, user override, expected PATH, prefix, brew calls
+        metadata = ('HOMEBREW_PREFIX', 'HOMEBREW_CELLAR', 'HOMEBREW_REPOSITORY')
+        consistent = dict(zip(metadata, (arm, f'{arm}/Cellar', arm)))
+        consistent_intel = dict(zip(metadata, (intel, f'{intel}/Cellar', f'{intel}/Homebrew')))
+        # name, architecture, inherited PATH, environment, user override, expected PATH, prefix, brew, brew calls
         cases = (
             ('preferred', 'arm64', f'/project:{kervlo}:/usr/bin:/bin', {}, None,
-             ['/project', kervlo, local, go, f'{arm}/bin', f'{arm}/sbin', '/usr/bin', '/bin'], arm, [arm]),
+             ['/project', kervlo, local, go, f'{arm}/bin', f'{arm}/sbin', '/usr/bin', '/bin'], arm, arm, [arm]),
             ('dual ARM', 'arm64', f'/project:{kervlo}:{intel}/bin:{intel}/sbin:{arm}/bin:{arm}/sbin:{user}:/usr/bin',
              {}, None, ['/project', kervlo, f'{arm}/bin', f'{arm}/sbin', f'{intel}/bin', f'{intel}/sbin',
-                        local, go, '/usr/bin'], arm, [arm]),
+                        local, go, '/usr/bin'], arm, arm, [arm]),
             ('dual Rosetta', 'x86_64', f'{arm}/bin:{intel}/bin:{user}:/usr/bin', {}, None,
-             [f'{intel}/bin', f'{intel}/sbin', f'{arm}/bin', local, go, '/usr/bin'], intel, [intel]),
+             [f'{intel}/bin', f'{intel}/sbin', f'{arm}/bin', local, go, '/usr/bin'], intel, intel, [intel]),
+            # Only this installation moves, and only across the other installation's entries.
+            ('system first', 'arm64', f'/usr/bin:/project:{kervlo}:{intel}/bin:{arm}/bin', {}, None,
+             [local, go, '/usr/bin', '/project', kervlo, f'{arm}/bin', f'{arm}/sbin', f'{intel}/bin'],
+             arm, arm, [arm]),
+            ('Kervlo between', 'arm64', f'/project:{intel}/bin:{kervlo}:{arm}/bin:{arm}/sbin:/usr/bin', {}, None,
+             ['/project', f'{intel}/bin', kervlo, f'{arm}/bin', f'{arm}/sbin', local, go, '/usr/bin'],
+             'unset', intel, []),
+            ('alternate sbin first', 'arm64', f'/project:{intel}/sbin:{arm}/bin:{user}:/usr/bin', {}, None,
+             ['/project', f'{arm}/bin', f'{arm}/sbin', f'{intel}/sbin', local, go, '/usr/bin'], arm, arm, [arm]),
+            ('alternate only', 'arm64', f'{intel}/bin:{user}:/usr/bin', {}, None,
+             [f'{arm}/bin', f'{arm}/sbin', f'{intel}/bin', local, go, '/usr/bin'], arm, arm, [arm]),
+            ('preferred bin only', 'arm64', f'/project:{arm}/bin:{kervlo}:/usr/bin', {}, None,
+             ['/project', f'{arm}/bin', f'{arm}/sbin', kervlo, local, go, '/usr/bin'], arm, arm, [arm]),
+            ('preferred sbin only', 'arm64', f'/project:{kervlo}:{arm}/sbin:/usr/bin', {}, None,
+             ['/project', kervlo, f'{arm}/bin', f'{arm}/sbin', local, go, '/usr/bin'], arm, arm, [arm]),
             ('existing position', 'arm64', f'{user}:/usr/bin:{arm}/bin:{arm}/sbin', {}, None,
-             [local, go, '/usr/bin', f'{arm}/bin', f'{arm}/sbin'], arm, [arm]),
+             [local, go, '/usr/bin', f'{arm}/bin', f'{arm}/sbin'], arm, arm, [arm]),
+            # A brew that is not the selected official one is never evaluated.
+            ('unknown brew', 'arm64', f'{unknown}/bin:{user}:/usr/bin', {}, None,
+             [f'{unknown}/bin', local, go, '/usr/bin'], 'unset', unknown, []),
+            ('linked brew', 'arm64', f'{link}/bin:{user}:/usr/bin', {}, None,
+             [f'{link}/bin', local, go, f'{arm}/bin', f'{arm}/sbin', '/usr/bin'], arm, link, [arm]),
+            # Matching inherited metadata needs no brew call, but completions are still added.
             ('consistent', 'arm64', f'{arm}/bin:{arm}/sbin:{user}:/usr/bin', consistent, None,
-             [f'{arm}/bin', f'{arm}/sbin', local, go, '/usr/bin'], arm, []),
-            ('stale', 'arm64', f'{user}:/usr/bin', stale, None,
-             [local, go, f'{arm}/bin', f'{arm}/sbin', '/usr/bin'], arm, [arm]),
+             [f'{arm}/bin', f'{arm}/sbin', local, go, '/usr/bin'], arm, arm, []),
+            ('consistent Intel', 'x86_64', f'{intel}/bin:{intel}/sbin:{user}:/usr/bin', consistent_intel, None,
+             [f'{intel}/bin', f'{intel}/sbin', local, go, '/usr/bin'], intel, intel, []),
+            ('stale', 'arm64', f'{user}:/usr/bin', consistent_intel, None,
+             [local, go, f'{arm}/bin', f'{arm}/sbin', '/usr/bin'], arm, arm, [arm]),
+            ('stale repository', 'arm64', f'{arm}/bin:{arm}/sbin:{user}:/usr/bin',
+             {**consistent, 'HOMEBREW_REPOSITORY': f'{intel}/Homebrew'}, None,
+             [f'{arm}/bin', f'{arm}/sbin', local, go, '/usr/bin'], arm, arm, [arm]),
+            ('Intel repository at prefix', 'x86_64', f'{intel}/bin:{intel}/sbin:{user}:/usr/bin',
+             {**consistent_intel, 'HOMEBREW_REPOSITORY': intel}, None,
+             [f'{intel}/bin', f'{intel}/sbin', local, go, '/usr/bin'], intel, intel, [intel]),
             ('generation failure', 'arm64', f'{user}:/usr/bin', dict(TEST_BREW_FAIL=arm), None,
-             [local, go, f'{intel}/bin', f'{intel}/sbin', '/usr/bin'], intel, [arm, intel]),
-            ('explicit documents', 'arm64', f'{user}:/usr/bin', dict(MANPATH='/manual', INFOPATH='/info'), None,
-             [local, go, f'{arm}/bin', f'{arm}/sbin', '/usr/bin'], arm, [arm]),
+             [local, go, f'{intel}/bin', f'{intel}/sbin', '/usr/bin'], intel, intel, [arm, intel]),
+            ('explicit documents', 'arm64', f'{user}:/usr/bin', dict(MANPATH='/manual::/other:', INFOPATH='/info'),
+             None, [local, go, f'{arm}/bin', f'{arm}/sbin', '/usr/bin'], arm, arm, [arm]),
             ('override Intel', 'arm64', '/usr/bin', {}, 'path=(/mine "$TEST_INTEL/bin" /usr/bin)',
-             ['/mine', f'{intel}/bin', '/usr/bin'], intel, [intel]),
+             ['/mine', f'{intel}/bin', '/usr/bin'], intel, intel, [intel]),
             ('override without brew', 'arm64', '/usr/bin', {}, 'path=(/mine /usr/bin)',
-             ['/mine', '/usr/bin'], 'unset', []),
+             ['/mine', '/usr/bin'], 'unset', None, []),
             ('override unknown brew', 'arm64', '/usr/bin', {}, 'path=("$TEST_UNKNOWN/bin" /usr/bin)',
-             [f'{unknown}/bin', '/usr/bin'], 'unset', []),
+             [f'{unknown}/bin', '/usr/bin'], 'unset', unknown, []),
         )
         override = self.home / '.zshenv.path'
-        variables = ('TEST_ARCH', 'TEST_BREW_FAIL', 'TEST_BREW_EVAL_FAIL', 'MANPATH', 'INFOPATH',
-                     *consistent)
+        variables = ('TEST_ARCH', 'TEST_BREW_FAIL', 'TEST_BREW_EVAL_FAIL', 'MANPATH', 'INFOPATH', *metadata)
 
-        def run(architecture, inherited, environment, text):
+        def run(architecture, inherited, environment, text, source=fixture):
             trace.write_text('')
             for name in variables:
                 self.env.pop(name, None)
-            self.env.update(TEST_ARCH=architecture, **environment)
+            self.env.update(TEST_ARCH=architecture, TEST_BREW_SOURCE=str(source), **environment)
             override.unlink(missing_ok=True)
             if text is not None:
                 override.write_text(text + '\n')
             result = self.startup_shell(script, inherited, flags='-dfic')
             return result, trace.read_text().splitlines()
 
-        for name, architecture, inherited, environment, text, expected, prefix, calls in cases:
+        for name, architecture, inherited, environment, text, expected, prefix, brew, calls in cases:
             with self.subTest(name=name):
                 result, brew_calls = run(architecture, inherited, environment, text)
                 self.assertEqual(result.stderr, '')
@@ -1535,23 +1576,27 @@ print -r -- "${MANPATH-unset}|${INFOPATH-unset}|$fpath[1]"
                 if text is None:
                     expected = self.with_platform_paths(expected)
                 self.assertEqual(path.split(':'), expected)
-                # The PATH lookup still finds an unknown brew that was not evaluated.
-                brew = {'unset': '', **{arm: f'{arm}/bin/brew', intel: f'{intel}/bin/brew'}}[prefix]
-                if name == 'override unknown brew':
-                    brew = f'{unknown}/bin/brew'
-                self.assertEqual(selection, f'{prefix}|{brew}')
+                # The selected brew matches the initialized installation. Otherwise nothing is initialized.
+                repository = repositories.get(prefix, 'unset')
+                self.assertEqual(selection, f'{prefix}|{repository}|{f"{brew}/bin/brew" if brew else ""}')
                 # Each call requests the full environment instead of an idempotent empty result.
                 self.assertEqual(brew_calls, [f'{call} /usr/bin' for call in calls])
                 manpath, infopath, completion = documents.split('|')
+                # Only the initialized installation adds its completions, also without a brew call.
+                self.assertEqual(completion, f'{prefix}/share/zsh/site-functions' if prefix != 'unset' else '')
                 if name == 'explicit documents':
-                    self.assertEqual((manpath, infopath), ('/manual', '/info'))
+                    self.assertEqual((manpath, infopath), ('/manual::/other:', '/info'))
                 elif calls:
                     # Homebrew's leading MANPATH colon is discarded. It may extend only the Info default.
-                    self.assertEqual((manpath, infopath, completion),
-                                     (manual, f'{prefix}/share/info:{info}',
-                                      f'{prefix}/share/zsh/site-functions'))
+                    self.assertEqual((manpath, infopath), (manual, f'{prefix}/share/info:{info}'))
                 else:
                     self.assertEqual((manpath, infopath), (manual, info))
+
+        with self.subTest(name='no installation'):
+            result, brew_calls = run('arm64', f'{user}:/usr/bin', {}, None, absent)
+            self.assertEqual(result.stdout.splitlines(), [
+                ':'.join(self.with_platform_paths([local, go, '/usr/bin'])), 'unset|unset|', f'{manual}|{info}|'])
+            self.assertEqual((result.stderr, brew_calls), ('', []))
 
         result, brew_calls = run('arm64', f'{user}:/usr/bin', dict(TEST_BREW_EVAL_FAIL=arm), None)
         self.assertEqual(brew_calls, [f'{arm} /usr/bin'])
