@@ -1,11 +1,31 @@
 [[ -o interactive && $OSTYPE == darwin* && -z ${_dotfiles_homebrew_checked-} ]] || return 0
 typeset -g _dotfiles_homebrew_checked=1
 
+# function: __dotfiles_homebrew_matches
+# $1: Homebrew prefix
+# Succeed when PATH selects the prefix's bin/brew, possibly through a link, and
+# HOMEBREW_PREFIX, HOMEBREW_CELLAR and HOMEBREW_REPOSITORY describe that
+# installation. As Homebrew's bin/brew and Library/Homebrew/brew.sh derive
+# them, the repository is the directory above the real brew file, and the
+# Cellar is the repository's Cellar directory when it exists, otherwise the
+# prefix's. This file removes the function after use.
+function __dotfiles_homebrew_matches()
+{
+    emulate -L zsh
+    local prefix=$1 brew=$1/bin/brew repository cellar
+    repository=${brew:A:h:h}
+    cellar=$prefix/Cellar
+    [[ ! -d $repository/Cellar ]] || cellar=$repository/Cellar
+    [[ ${commands[brew]-} -ef $brew && ${HOMEBREW_PREFIX-} == "$prefix" &&
+       ${HOMEBREW_CELLAR-} == "$cellar" && ${HOMEBREW_REPOSITORY-} == /* &&
+       $HOMEBREW_REPOSITORY -ef $repository ]]
+}
+
 () {
     emulate -L zsh
-    local prefix other bin sbin brew shellenv manpath_value infopath_value
-    local -i first own index manpath_set infopath_set
-    local -a prefixes original_path arranged between moved
+    local prefix other bin sbin brew shellenv manpath_value infopath_value failure
+    local -i first last index manpath_set infopath_set fpath_exported
+    local -a prefixes original_path original_fpath arranged span moved kept
     # The matching .zshenv provides the PATH insertion rule.
     (( $+functions[__dotfiles_path_insert] )) || return 0
     # Match the running shell, including x86_64 shells under Rosetta.
@@ -25,23 +45,22 @@ typeset -g _dotfiles_homebrew_checked=1
         else
             path=("${original_path[@]}")
             if [[ $prefix == "${prefixes[1]}" ]]; then other=${prefixes[2]}; else other=${prefixes[1]}; fi
-            # When the other installation comes first, move this one's entries
-            # just ahead of it, but only across the other one's own entries.
+            # When the other installation comes before this one's last entry,
+            # move every entry of this installation ahead of the other one.
+            # Do so only when all entries from the other one's first entry to
+            # this one's last entry belong to the two installations, so that
+            # no moved entry crosses any other entry. Each installation keeps
+            # the order of its own entries.
             first=${path[(ie)$other/bin]}
             (( ${path[(ie)$other/sbin]} > first )) || first=${path[(ie)$other/sbin]}
-            own=${path[(ie)$bin]}
-            (( ${path[(ie)$sbin]} > own )) || own=${path[(ie)$sbin]}
-            if (( first < own && own <= $#path )) && [[ -f $other/bin/brew && -x $other/bin/brew ]]; then
-                between=("${(@)path[first,own-1]}")
-                between=("${(@)between:#$other/bin}")
-                between=("${(@)between:#$other/sbin}")
-                if (( ! $#between )); then
-                    moved=()
-                    (( ! ${path[(Ie)$bin]} )) || moved+=("$bin")
-                    (( ! ${path[(Ie)$sbin]} )) || moved+=("$sbin")
-                    path=("${(@)path:#$bin}")
-                    path=("${(@)path:#$sbin}")
-                    path=("${(@)path[1,first-1]}" "${moved[@]}" "${(@)path[first,-1]}")
+            last=${path[(Ie)$bin]}
+            (( ${path[(Ie)$sbin]} < last )) || last=${path[(Ie)$sbin]}
+            if (( first < last )) && [[ -f $other/bin/brew && -x $other/bin/brew ]]; then
+                span=("${(@)path[first,last]}")
+                moved=("${(@M)span:#($bin|$sbin)}")
+                kept=("${(@M)span:#($other/bin|$other/sbin)}")
+                if (( $#moved + $#kept == $#span )); then
+                    path[first,last]=("${moved[@]}" "${kept[@]}")
                 fi
             fi
             # Add a missing bin or sbin next to this installation's other
@@ -68,35 +87,48 @@ typeset -g _dotfiles_homebrew_checked=1
             fi
         fi
 
-        # Inherited values must describe this installation. The repository is
-        # the directory above the real brew file, as Homebrew determines it.
-        if [[ ${HOMEBREW_PREFIX-} != "$prefix" || ${HOMEBREW_CELLAR-} != "$prefix/Cellar" ||
-              ${HOMEBREW_REPOSITORY-} != /* || ! $HOMEBREW_REPOSITORY -ef ${brew:A:h:h} ]]; then
+        # Matching inherited values need no brew call. Otherwise evaluate the
+        # whole generated code and check the result in the same way.
+        if ! __dotfiles_homebrew_matches "$prefix"; then
             # Ask for the full environment even when the parent already set PATH.
             if ! shellenv=$(PATH="/usr/bin:$PATH" "$brew" shellenv zsh 2>/dev/null); then
                 path=("${original_path[@]}")
                 continue
             fi
-            arranged=("${path[@]}")
+            arranged=("${path[@]}") original_fpath=("${fpath[@]}")
             manpath_set=${+MANPATH} infopath_set=${+INFOPATH}
             manpath_value=${MANPATH-} infopath_value=${INFOPATH-}
-            if ! eval "$shellenv"; then
-                print -ru2 -- "dotfiles: could not evaluate the Homebrew environment from $prefix. PATH and related variables may be partly updated."
+            [[ ${(t)FPATH} != *-export* ]] || fpath_exported=1
+            eval "$shellenv" || failure='could not evaluate the Homebrew environment from'
+            # Keep the arranged order instead of the order from Homebrew. Keep
+            # the MANPATH text, because a trailing colon in the default already
+            # includes the system search, and a leading one would put the system
+            # manuals ahead of Kervlo's. Keep whether FPATH is exported, which
+            # Homebrew's zsh code changes.
+            path=("${arranged[@]}")
+            if (( manpath_set )); then MANPATH=$manpath_value; else unset MANPATH; fi
+            if (( fpath_exported )); then export FPATH; else typeset -g +x FPATH; fi
+            if [[ -z $failure ]] && ! __dotfiles_homebrew_matches "$prefix"; then
+                failure='did not get a consistent Homebrew environment from'
+            fi
+            if [[ -n $failure ]]; then
+                # Restore what this step protects. Other variables can remain
+                # partly updated, and nothing is retried in this shell.
+                path=("${original_path[@]}") fpath=("${original_fpath[@]}")
+                if (( infopath_set )); then INFOPATH=$infopath_value; else unset INFOPATH; fi
+                print -ru2 -- "dotfiles: $failure $prefix. PATH, MANPATH, INFOPATH and completions are unchanged, but Homebrew variables may be partly updated."
                 return 1
             fi
-            # Keep the arranged order instead of the order from Homebrew's path_helper.
-            path=("${arranged[@]}")
-            # Keep the MANPATH text. A trailing colon in the default already
-            # includes the system search, and a leading one would put the system
-            # manuals ahead of Kervlo's. Homebrew may extend only the Info default.
-            if (( manpath_set )); then MANPATH=$manpath_value; else unset MANPATH; fi
+            # Homebrew may extend only the Info default.
             if (( ! ${+_dotfiles_infopath_default} )); then
                 if (( infopath_set )); then INFOPATH=$infopath_value; else unset INFOPATH; fi
             fi
         fi
-        # FPATH is not exported, so each shell adds this installation's completions.
+        # FPATH is normally not exported, so each shell adds the installation's
+        # completions once, before compinit.
         (( ${fpath[(Ie)$prefix/share/zsh/site-functions]} )) || fpath[1,0]=("$prefix/share/zsh/site-functions")
         return 0
     done
 }
+unfunction __dotfiles_homebrew_matches
 unset _dotfiles_path_override _dotfiles_infopath_default

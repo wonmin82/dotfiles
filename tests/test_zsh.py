@@ -1466,7 +1466,8 @@ print -r -- "${HOMEBREW_PREFIX-unset}|${commands[brew]-none}"
     def test_homebrew_architecture_precedence_and_explicit_choices(self):
         local, go = self.user_paths()
         kervlo = f'{self.home}/.local/kervlo/active/bin'
-        arm, intel, unknown, link = (str(self.work / name) for name in ('arm', 'intel', 'unknown', 'link'))
+        arm, intel, unknown, link, shadow, wrong = (
+            str(self.work / name) for name in ('arm', 'intel', 'unknown', 'link', 'shadow', 'wrong'))
         original = (ROOT / 'zsh/homebrew.zsh').read_text()
         fixture, absent = self.fixtures / 'homebrew.zsh', self.fixtures / 'homebrew-absent.zsh'
         fixture.write_text(original.replace('/opt/homebrew', arm).replace('/usr/local', intel)
@@ -1475,19 +1476,33 @@ print -r -- "${HOMEBREW_PREFIX-unset}|${commands[brew]-none}"
                           .replace('/usr/local', str(self.work / 'no-intel'))
                           .replace('/usr/bin/uname -m', 'print -r -- $TEST_ARCH'))
         trace = self.work / 'brew-trace'
-        # Like Homebrew, the generated code moves its directories first.
+        # Like Homebrew's zsh shellenv, the generated code moves its directories
+        # first and exports FPATH. Like brew.sh, the Cellar is the repository's
+        # Cellar directory when it exists, otherwise the prefix's. Modes produce
+        # output that evaluates but does not describe the installation.
         brew_source = r'''#!/bin/bash
 printf '%s %s\n' @PREFIX@ "${PATH%%:*}" >> "$TEST_BREW_TRACE"
 [[ $* == 'shellenv zsh' && ${TEST_BREW_FAIL-} != @PREFIX@ ]] || exit 1
-printf '%s\n' \
-    'export HOMEBREW_PREFIX="@PREFIX@";' \
-    'export HOMEBREW_CELLAR="@PREFIX@/Cellar";' \
-    'export HOMEBREW_REPOSITORY="@REPOSITORY@";' \
-    'fpath[1,0]="@PREFIX@/share/zsh/site-functions";' \
-    'path=("@PREFIX@/bin" "@PREFIX@/sbin" "${(@)path:#@PREFIX@/(s|)bin}");' \
+prefix='@PREFIX@' repository='@REPOSITORY@'
+if [[ -d $repository/Cellar ]]; then cellar=$repository/Cellar; else cellar=$prefix/Cellar; fi
+mode=${TEST_BREW_MODE-}
+case $mode in
+    empty) exit 0 ;;
+    prefix) prefix_value=$TEST_WORK/wrong ;;
+    cellar) cellar=$TEST_WORK/wrong/Cellar ;;
+    repository) repository=$TEST_WORK/wrong ;;
+esac
+printf 'export HOMEBREW_PREFIX=%q;\n' "${prefix_value-$prefix}"
+printf 'export HOMEBREW_CELLAR=%q;\n' "$cellar"
+[[ $mode == missing ]] || printf 'export HOMEBREW_REPOSITORY=%q;\n' "$repository"
+printf '%s\n' "fpath[1,0]=\"$prefix/share/zsh/site-functions\";" 'export FPATH;' \
+    "export PATH=\"$prefix/bin:$prefix/sbin\${PATH+:\$PATH}\";" \
     '[ -z "${MANPATH-}" ] || export MANPATH=":${MANPATH#:}";' \
-    'export INFOPATH="@PREFIX@/share/info:${INFOPATH:-}";'
-if [[ ${TEST_BREW_EVAL_FAIL-} == @PREFIX@ ]]; then printf '%s\n' false; fi
+    "export INFOPATH=\"$prefix/share/info:\${INFOPATH:-}\";"
+case $mode in
+    eval-fail) printf '%s\n' false ;;
+    shadow) printf '/bin/ln -s %q %q;\n' "$TEST_UNKNOWN/bin/brew" "$TEST_WORK/shadow/brew" ;;
+esac
 '''
         # ARM Homebrew keeps its repository in the prefix. Intel Homebrew links
         # bin/brew to the repository in its Homebrew subdirectory.
@@ -1502,25 +1517,57 @@ if [[ ${TEST_BREW_EVAL_FAIL-} == @PREFIX@ ]]; then printf '%s\n' false; fi
                 Path(prefix, 'bin/brew').symlink_to('../Homebrew/bin/brew')
         # Another directory name reaches the official ARM brew.
         (self.work / 'link').symlink_to('arm')
-        self.env.update(TEST_BREW_TRACE=str(trace), TEST_INTEL=intel, TEST_UNKNOWN=unknown,
+        Path(shadow).mkdir()
+        self.env.update(TEST_BREW_TRACE=str(trace), TEST_ARM=arm, TEST_INTEL=intel, TEST_UNKNOWN=unknown,
                         TEST_WORK=str(self.work))
         script = '''
 OSTYPE=darwin26.0
 PATH=$1
 source "$HOME/.zshenv"
+# A later startup stage can leave other entries, such as duplicates.
+[[ -z $2 ]] || PATH=$2
 source "$TEST_BREW_SOURCE"
 source "$TEST_BREW_SOURCE"
 print -r -- "$PATH"
-print -r -- "${HOMEBREW_PREFIX-unset}|${HOMEBREW_REPOSITORY-unset}|$(whence -p brew)"
-# Match each fpath entry, not the joined string.
-print -r -- "${MANPATH-unset}|${INFOPATH-unset}|${(j.:.)${(@M)fpath:#$TEST_WORK/*}}"
-(( ! ${+_dotfiles_path_override} && ! ${+_dotfiles_infopath_default} ))
+print -r -- "${HOMEBREW_PREFIX-unset}|${HOMEBREW_CELLAR-unset}|${HOMEBREW_REPOSITORY-unset}|$(whence -p brew)"
+print -r -- "${MANPATH-unset}|${INFOPATH-unset}"
+# Match each fpath entry, not the joined string. A child sees FPATH only when it is exported.
+[[ ${(t)FPATH} == *-export* ]] && exported=exported || exported=local
+child=$(/bin/sh -c 'printf %s "${FPATH+exported}"')
+print -r -- "${(j.:.)${(@M)fpath:#$TEST_WORK/*}}|$exported|${child:-local}"
+(( ! ${+_dotfiles_path_override} && ! ${+_dotfiles_infopath_default} && ! ${+functions[__dotfiles_homebrew_matches]} ))
 '''
         manual, info = f'{self.home}/.local/share/man:', f'{self.home}/.local/share/info:'
         user = f'{local}:{go}'
         metadata = ('HOMEBREW_PREFIX', 'HOMEBREW_CELLAR', 'HOMEBREW_REPOSITORY')
         consistent = dict(zip(metadata, (arm, f'{arm}/Cellar', arm)))
         consistent_intel = dict(zip(metadata, (intel, f'{intel}/Cellar', f'{intel}/Homebrew')))
+        override = self.home / '.zshenv.path'
+        variables = ('TEST_ARCH', 'TEST_BREW_FAIL', 'TEST_BREW_MODE', 'MANPATH', 'INFOPATH', *metadata)
+
+        def run(architecture, inherited, environment=None, text=None, *, source=fixture, after=''):
+            trace.write_text('')
+            for name in variables:
+                self.env.pop(name, None)
+            self.env.update(TEST_ARCH=architecture, TEST_BREW_SOURCE=str(source), **(environment or {}))
+            override.unlink(missing_ok=True)
+            if text is not None:
+                override.write_text(text + '\n')
+            result = self.startup_shell(script, inherited, after, flags='-dfic')
+            path, selection, documents, completion = result.stdout.splitlines()
+            return result.stderr, path.split(':'), selection, documents, completion, trace.read_text().splitlines()
+
+        def summary(prefix, brew):
+            # Metadata of an initialized installation, or unset, and the brew that PATH selects.
+            selected = f'{brew}/bin/brew' if brew else ''
+            if prefix == 'unset':
+                return f'unset|unset|unset|{selected}'
+            return f'{prefix}|{prefix}/Cellar|{repositories[prefix]}|{selected}'
+
+        def completion(prefix, *extra, exported='local'):
+            entries = [f'{prefix}/share/zsh/site-functions'] if prefix != 'unset' else []
+            return f'{":".join(entries + list(extra))}|{exported}|{exported}'
+
         # name, architecture, inherited PATH, environment, user override, expected PATH, prefix, brew, brew calls
         cases = (
             ('preferred', 'arm64', f'/project:{kervlo}:/usr/bin:/bin', {}, None,
@@ -1530,13 +1577,35 @@ print -r -- "${MANPATH-unset}|${INFOPATH-unset}|${(j.:.)${(@M)fpath:#$TEST_WORK/
                         local, go, '/usr/bin'], arm, arm, [arm]),
             ('dual Rosetta', 'x86_64', f'{arm}/bin:{intel}/bin:{user}:/usr/bin', {}, None,
              [f'{intel}/bin', f'{intel}/sbin', f'{arm}/bin', local, go, '/usr/bin'], intel, intel, [intel]),
-            # Only this installation moves, and only across the other installation's entries.
+            # Entries move only across the two installations' own entries, and only
+            # when every moved entry stays within that range.
             ('system first', 'arm64', f'/usr/bin:/project:{kervlo}:{intel}/bin:{arm}/bin', {}, None,
              [local, go, '/usr/bin', '/project', kervlo, f'{arm}/bin', f'{arm}/sbin', f'{intel}/bin'],
              arm, arm, [arm]),
             ('Kervlo between', 'arm64', f'/project:{intel}/bin:{kervlo}:{arm}/bin:{arm}/sbin:/usr/bin', {}, None,
              ['/project', f'{intel}/bin', kervlo, f'{arm}/bin', f'{arm}/sbin', local, go, '/usr/bin'],
              'unset', intel, []),
+            ('Kervlo between bin and sbin', 'arm64',
+             f'/project:{intel}/bin:{arm}/bin:{kervlo}:{arm}/sbin:/usr/bin', {}, None,
+             ['/project', f'{intel}/bin', f'{arm}/bin', kervlo, f'{arm}/sbin', local, go, '/usr/bin'],
+             'unset', intel, []),
+            ('project between bin and sbin', 'arm64', f'{intel}/bin:{arm}/bin:/project:{arm}/sbin:{user}:/usr/bin',
+             {}, None, [f'{intel}/bin', f'{arm}/bin', '/project', f'{arm}/sbin', local, go, '/usr/bin'],
+             'unset', intel, []),
+            ('user between bin and sbin', 'arm64', f'{intel}/bin:{arm}/bin:{local}:{arm}/sbin:{go}:/usr/bin', {}, None,
+             [f'{intel}/bin', f'{arm}/bin', local, f'{arm}/sbin', go, '/usr/bin'], 'unset', intel, []),
+            ('system between bin and sbin', 'arm64', f'{intel}/bin:{arm}/bin:/usr/bin:{arm}/sbin:{user}', {}, None,
+             [f'{intel}/bin', f'{arm}/bin', '/usr/bin', f'{arm}/sbin', local, go], 'unset', intel, []),
+            ('Rosetta Kervlo between bin and sbin', 'x86_64',
+             f'{arm}/bin:{intel}/bin:{kervlo}:{intel}/sbin:{user}:/usr/bin', {}, None,
+             [f'{arm}/bin', f'{intel}/bin', kervlo, f'{intel}/sbin', local, go, '/usr/bin'], 'unset', arm, []),
+            ('sbin before bin', 'arm64', f'/project:{intel}/bin:{arm}/sbin:{arm}/bin:{user}:/usr/bin', {}, None,
+             ['/project', f'{arm}/sbin', f'{arm}/bin', f'{intel}/bin', local, go, '/usr/bin'], arm, arm, [arm]),
+            ('interleaved', 'arm64', f'/project:{intel}/bin:{arm}/bin:{intel}/sbin:{arm}/sbin:/usr/bin', {}, None,
+             ['/project', f'{arm}/bin', f'{arm}/sbin', f'{intel}/bin', f'{intel}/sbin', local, go, '/usr/bin'],
+             arm, arm, [arm]),
+            ('moved bin, missing sbin', 'arm64', f'{intel}/bin:{arm}/bin:{kervlo}:/usr/bin', {}, None,
+             [f'{arm}/bin', f'{arm}/sbin', f'{intel}/bin', kervlo, local, go, '/usr/bin'], arm, arm, [arm]),
             ('alternate sbin first', 'arm64', f'/project:{intel}/sbin:{arm}/bin:{user}:/usr/bin', {}, None,
              ['/project', f'{arm}/bin', f'{arm}/sbin', f'{intel}/sbin', local, go, '/usr/bin'], arm, arm, [arm]),
             ('alternate only', 'arm64', f'{intel}/bin:{user}:/usr/bin', {}, None,
@@ -1569,61 +1638,121 @@ print -r -- "${MANPATH-unset}|${INFOPATH-unset}|${(j.:.)${(@M)fpath:#$TEST_WORK/
              [local, go, f'{intel}/bin', f'{intel}/sbin', '/usr/bin'], intel, intel, [arm, intel]),
             ('explicit documents', 'arm64', f'{user}:/usr/bin', dict(MANPATH='/manual::/other:', INFOPATH='/info'),
              None, [local, go, f'{arm}/bin', f'{arm}/sbin', '/usr/bin'], arm, arm, [arm]),
+            # An explicit PATH is never arranged.
             ('override Intel', 'arm64', '/usr/bin', {}, 'path=(/mine "$TEST_INTEL/bin" /usr/bin)',
              ['/mine', f'{intel}/bin', '/usr/bin'], intel, intel, [intel]),
+            ('override dual', 'arm64', '/usr/bin', {}, 'path=("$TEST_INTEL/bin" "$TEST_ARM/bin" /usr/bin)',
+             [f'{intel}/bin', f'{arm}/bin', '/usr/bin'], intel, intel, [intel]),
             ('override without brew', 'arm64', '/usr/bin', {}, 'path=(/mine /usr/bin)',
              ['/mine', '/usr/bin'], 'unset', None, []),
             ('override unknown brew', 'arm64', '/usr/bin', {}, 'path=("$TEST_UNKNOWN/bin" /usr/bin)',
              [f'{unknown}/bin', '/usr/bin'], 'unset', unknown, []),
         )
-        override = self.home / '.zshenv.path'
-        variables = ('TEST_ARCH', 'TEST_BREW_FAIL', 'TEST_BREW_EVAL_FAIL', 'MANPATH', 'INFOPATH', *metadata)
-
-        def run(architecture, inherited, environment, text, source=fixture):
-            trace.write_text('')
-            for name in variables:
-                self.env.pop(name, None)
-            self.env.update(TEST_ARCH=architecture, TEST_BREW_SOURCE=str(source), **environment)
-            override.unlink(missing_ok=True)
-            if text is not None:
-                override.write_text(text + '\n')
-            result = self.startup_shell(script, inherited, flags='-dfic')
-            return result, trace.read_text().splitlines()
-
         for name, architecture, inherited, environment, text, expected, prefix, brew, calls in cases:
             with self.subTest(name=name):
-                result, brew_calls = run(architecture, inherited, environment, text)
-                self.assertEqual(result.stderr, '')
-                path, selection, documents = result.stdout.splitlines()
-                if text is None:
-                    expected = self.with_platform_paths(expected)
-                self.assertEqual(path.split(':'), expected)
+                stderr, path, selection, documents, fpath, brew_calls = run(architecture, inherited, environment, text)
+                self.assertEqual(stderr, '')
+                self.assertEqual(path, self.with_platform_paths(expected) if text is None else expected)
                 # The selected brew matches the initialized installation. Otherwise nothing is initialized.
-                repository = repositories.get(prefix, 'unset')
-                self.assertEqual(selection, f'{prefix}|{repository}|{f"{brew}/bin/brew" if brew else ""}')
+                self.assertEqual(selection, summary(prefix, brew))
                 # Each call requests the full environment instead of an idempotent empty result.
                 self.assertEqual(brew_calls, [f'{call} /usr/bin' for call in calls])
-                manpath, infopath, completion = documents.split('|')
                 # Only the initialized installation adds its completions, also without a brew call.
-                self.assertEqual(completion, f'{prefix}/share/zsh/site-functions' if prefix != 'unset' else '')
+                # FPATH stays unexported, although Homebrew's code exports it.
+                self.assertEqual(fpath, completion(prefix))
                 if name == 'explicit documents':
-                    self.assertEqual((manpath, infopath), ('/manual::/other:', '/info'))
+                    self.assertEqual(documents, '/manual::/other:|/info')
                 elif calls:
                     # Homebrew's leading MANPATH colon is discarded. It may extend only the Info default.
-                    self.assertEqual((manpath, infopath), (manual, f'{prefix}/share/info:{info}'))
+                    self.assertEqual(documents, f'{manual}|{prefix}/share/info:{info}')
                 else:
-                    self.assertEqual((manpath, infopath), (manual, info))
+                    self.assertEqual(documents, f'{manual}|{info}')
+
+        # A later duplicate of this installation outside the range is not moved across other entries.
+        base = self.with_platform_paths([local, go, '/usr/bin'])
+        for name, after, expected, prefix, brew, calls in (
+            ('duplicate across Kervlo', [f'{intel}/bin', f'{arm}/bin', kervlo, f'{arm}/bin', f'{arm}/sbin', '/usr/bin'],
+             None, 'unset', intel, []),
+            ('duplicate alternate', [f'{intel}/bin', f'{arm}/bin', f'{intel}/bin', f'{arm}/sbin', '/usr/bin'],
+             [f'{arm}/bin', f'{arm}/sbin', f'{intel}/bin', f'{intel}/bin', '/usr/bin'], arm, arm, [arm]),
+        ):
+            with self.subTest(name=name):
+                stderr, path, selection, documents, fpath, brew_calls = run(
+                    'arm64', f'{user}:/usr/bin', after=':'.join(after))
+                self.assertEqual((stderr, path, selection, fpath), ('', expected or after, summary(prefix, brew),
+                                                                   completion(prefix)))
+                self.assertEqual(brew_calls, [f'{call} /usr/bin' for call in calls])
+
+        # Generator or evaluation success alone does not complete initialization. A
+        # failure is reported once and leaves PATH, the document paths, fpath and the
+        # FPATH export state as before. The other installation is not tried, and the
+        # second source does not retry.
+        for mode, inherited, values, selected, diagnostic in (
+            ('empty', f'{user}:/usr/bin', ('unset', 'unset', 'unset'), '', 'did not get a consistent'),
+            ('missing', f'{user}:/usr/bin', (arm, f'{arm}/Cellar', 'unset'), '', 'did not get a consistent'),
+            ('prefix', f'{user}:/usr/bin', (wrong, f'{arm}/Cellar', arm), '', 'did not get a consistent'),
+            ('cellar', f'{user}:/usr/bin', (arm, f'{wrong}/Cellar', arm), '', 'did not get a consistent'),
+            ('repository', f'{user}:/usr/bin', (arm, f'{arm}/Cellar', wrong), '', 'did not get a consistent'),
+            ('eval-fail', f'{user}:/usr/bin', (arm, f'{arm}/Cellar', arm), '', 'could not evaluate'),
+            # The evaluated code puts another brew first on the arranged PATH.
+            ('shadow', f'{shadow}:{user}:/usr/bin', (arm, f'{arm}/Cellar', arm), f'{shadow}/brew',
+             'did not get a consistent'),
+        ):
+            with self.subTest(mode=mode):
+                stderr, path, selection, documents, fpath, brew_calls = run(
+                    'arm64', inherited, dict(TEST_BREW_MODE=mode))
+                expected = self.with_platform_paths(inherited.split(':')[:-1] + ['/usr/bin'])
+                self.assertEqual(path, expected)
+                self.assertEqual(selection, f'{"|".join(values)}|{selected}')
+                self.assertEqual((documents, fpath), (f'{manual}|{info}', completion('unset')))
+                self.assertEqual(brew_calls, [f'{arm} /usr/bin'])
+                self.assertEqual(stderr.count(f'dotfiles: {diagnostic}'), 1, stderr)
+                self.assertEqual(stderr.count('dotfiles:'), 1, stderr)
+                Path(shadow, 'brew').unlink(missing_ok=True)
+
+        # Homebrew uses the repository's Cellar directory when it exists, otherwise the prefix's.
+        repository_cellar, prefix_cellar = f'{intel}/Homebrew/Cellar', f'{intel}/Cellar'
+        intel_path = self.with_platform_paths([f'{intel}/bin', f'{intel}/sbin', local, go, '/usr/bin'])
+        for name, directories, inherited_cellar, cellar, calls in (
+            ('repository Cellar', [repository_cellar], None, repository_cellar, [intel]),
+            ('both Cellars', [repository_cellar, prefix_cellar], None, repository_cellar, [intel]),
+            ('no Cellar', [], None, prefix_cellar, [intel]),
+            ('inherited repository Cellar', [repository_cellar], repository_cellar, repository_cellar, []),
+            ('stale prefix Cellar', [repository_cellar], prefix_cellar, repository_cellar, [intel]),
+            ('unrelated Cellar', [], f'{wrong}/Cellar', prefix_cellar, [intel]),
+        ):
+            with self.subTest(name=name):
+                for directory in directories:
+                    Path(directory).mkdir()
+                environment = {} if inherited_cellar is None else {**consistent_intel,
+                                                                    'HOMEBREW_CELLAR': inherited_cellar}
+                stderr, path, selection, documents, fpath, brew_calls = run(
+                    'x86_64', f'{intel}/bin:{intel}/sbin:{user}:/usr/bin', environment)
+                for directory in directories:
+                    Path(directory).rmdir()
+                self.assertEqual((stderr, path, fpath), ('', intel_path, completion(intel)))
+                self.assertEqual(selection, f'{intel}|{cellar}|{intel}/Homebrew|{intel}/bin/brew')
+                self.assertEqual(brew_calls, [f'{call} /usr/bin' for call in calls])
+
+        # An exported FPATH stays exported, and existing completion entries are kept once.
+        own = f'{self.work}/own-completions'
+        for name, environment, text, expected, calls in (
+            ('exported FPATH', {}, f'export FPATH\nfpath=("{own}" $fpath)',
+             completion(arm, own, exported='exported'), [arm]),
+            ('existing completions', consistent, f'fpath=("{arm}/share/zsh/site-functions" "{own}" $fpath)',
+             completion(arm, own), []),
+        ):
+            with self.subTest(name=name):
+                stderr, path, selection, documents, fpath, brew_calls = run(
+                    'arm64', f'{arm}/bin:{arm}/sbin:{user}:/usr/bin', environment, text)
+                self.assertEqual((stderr, selection, fpath), ('', summary(arm, arm), expected))
+                self.assertEqual(brew_calls, [f'{call} /usr/bin' for call in calls])
 
         with self.subTest(name='no installation'):
-            result, brew_calls = run('arm64', f'{user}:/usr/bin', {}, None, absent)
-            self.assertEqual(result.stdout.splitlines(), [
-                ':'.join(self.with_platform_paths([local, go, '/usr/bin'])), 'unset|unset|', f'{manual}|{info}|'])
-            self.assertEqual((result.stderr, brew_calls), ('', []))
-
-        result, brew_calls = run('arm64', f'{user}:/usr/bin', dict(TEST_BREW_EVAL_FAIL=arm), None)
-        self.assertEqual(brew_calls, [f'{arm} /usr/bin'])
-        self.assertEqual(result.stderr.count('could not evaluate the Homebrew environment'), 1)
-        self.assertEqual(result.stdout.splitlines()[0].split(':')[:2], [f'{arm}/bin', f'{arm}/sbin'])
+            stderr, path, selection, documents, fpath, brew_calls = run(
+                'arm64', f'{user}:/usr/bin', source=absent)
+            self.assertEqual((stderr, path, selection, documents, fpath, brew_calls),
+                             ('', base, 'unset|unset|unset|', f'{manual}|{info}', completion('unset'), []))
 
         # Without the matching .zshenv, the module leaves startup unchanged.
         override.unlink(missing_ok=True)
