@@ -71,18 +71,26 @@ export state seen by a child process and the diagnostics. The MC fixtures
 record the argument count and each argument separately. Kervlo cases set `OSTYPE` to simulate supported and unsupported
 systems. The
 temporary home contains a space, which checks Dotfiles' quoting. The mise
-fixture prints the current and earlier activation layouts, activation
-failures and a layout without known hooks. Its hook selects the tools listed
-in the current directory and composes `MANPATH` there, restoring its recorded
-value first as mise does. It lists installations from a custom data directory
-whose path has a space, fails on request and generates its own completion. It
-rejects supplemental queries that are not offline, installation-free and
-confirmation-free, and logs each call, so the tests count the processes of
-each prompt. The host Python serves as the trusted JSON parser from the
-temporary `~/.local/bin`. A separate acceptance test runs the real mise with
-tools linked into isolated mise directories, real `man` and GNU `info`
-lookups, and Tab completion in a private tmux server. It is skipped when mise,
-`man` or tmux is missing, and its `info` check is skipped without GNU `info`.
+fixture prints the current and earlier activation layouts, with the `mise`
+function that calls the fixture executable, activation failures and a layout
+without known hooks. Copies of it report another version. Its hook selects the
+tools listed in the current directory, composes `MANPATH` there, restoring its
+recorded value first as mise does, and registers a completion itself where a
+project asks for it, as mise does for packslip tools. It lists installations
+from a custom data directory whose path has a space, fails on request and
+generates its own completion, or fails, prints another header, invalid syntax,
+or a valid script with a failing status. It rejects supplemental queries that
+are not offline, installation-free and confirmation-free, and logs each call,
+so the tests count the processes of each prompt. The host Python serves as the
+trusted JSON parser from the temporary `~/.local/bin`, and the trust checks use
+files and directories with group and world write in the temporary tree. A
+separate acceptance test runs the real mise with tools linked into isolated
+mise directories, real `man` and GNU `info` lookups, an earlier activation
+that is identified through the real `mise` function, and Tab completion in a
+private tmux server. It is skipped when mise, `man` or tmux is missing, and its
+`info` check is skipped without GNU `info`. The fixture's own completion
+registration stands in for mise's, so native completions are verified only
+with the fixture.
 These tests
 are hosted regressions. They do not cover the real Kervlo CLI, its HOME
 validation, native Homebrew, `man` lookup, Intel or Rosetta macOS, or DSM.

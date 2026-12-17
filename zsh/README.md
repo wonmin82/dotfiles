@@ -653,18 +653,32 @@ added. A missing module leaves mise inactive and prints a diagnostic.
 Non-interactive shells never activate mise, and Synology DSM behaves as before
 unless you install mise there.
 
-The executable comes from, in this order:
+Dotfiles selects the executable from `DOTFILES_MISE_BIN`, an absolute path to
+the executable or to a link to it, or else the `mise` found on `PATH`, and
+runs `mise activate zsh` with it, as before. An invalid or untrusted
+`DOTFILES_MISE_BIN` prints an error and leaves mise inactive instead of falling
+back to another executable.
 
-1. An activation that ran before `.zshrc`. Dotfiles keeps it, does not
-   activate mise again, and uses the executable selected below for its own
-   queries.
-2. `DOTFILES_MISE_BIN`, an absolute path to the executable or to a link to it.
-3. The `mise` found on `PATH`.
+An activation that ran before `.zshrc`, or that you run by hand later, takes
+precedence and is never repeated. mise offers no interface that names the
+executable of an activation, so dotfiles runs `mise --version` through the
+`mise` function that the activation defines, which calls that executable, and
+compares the result with the selected executable. Only the same version
+counts as the same executable. Otherwise, or when the activation defines no
+`mise` function, mise keeps working, dotfiles adds no manual pages, Info files
+or completions, prints one diagnostic and reports the shell as degraded. When
+the `mise` function changes, the next prompt or `refresh-mise` checks again.
 
-The selected file must be an absolute path to an executable that not everyone
-can write. An invalid `DOTFILES_MISE_BIN` prints an error and leaves mise
-inactive instead of falling back to another executable. Dotfiles runs `mise
-activate zsh` with that executable, as before.
+Dotfiles runs only executables that untrusted users cannot change: mise and
+the JSON parser below. Trusted are root and you, and for group write also the
+root group and your groups, as in a Homebrew prefix. The path must be absolute
+and name an executable regular file. A link there must belong to a trusted
+user. The file and every directory that holds it, the link or one of their
+directories, with links resolved, must belong to a trusted user and must not
+be writable by another group or by everyone, except a root-owned sticky
+directory such as `/tmp`. Relative `PATH` entries, project directories and
+shims are never used for the parser. Each run checks again, but a check cannot
+rule out a later change.
 
 mise keeps tool installation, version selection, `PATH`, trust, project
 environments, shims and its own resources, such as the man pages and
@@ -679,13 +693,17 @@ directories of the tools that are currently active and installed:
 
 It asks `mise ls --current --installed --json` once for the active
 installations and uses the result for all three resources. It parses the JSON
-with `jq` or, failing that, `python3` from the standard user, Homebrew or
-system directories on `PATH` (`~/.local/bin`, `$HOMEBREW_PREFIX/bin`,
-`/usr/bin` and the others listed in `.zshenv`), never with a shim or another
-directory. It uses the exact installation paths that mise reports, also for
-custom data directories and linked installations, and orders them by actual
-`PATH` precedence. System versions, missing installations and inactive or
-uninstalled versions are skipped. Besides each installation path, the
+with a trusted `jq` or, failing that, a trusted `python3` from the standard
+user, Homebrew or system directories on `PATH` (`~/.local/bin`,
+`$HOMEBREW_PREFIX/bin`, `/usr/bin` and the others listed in `.zshenv`), never
+with a shim or another directory. It uses the exact installation paths that
+mise reports, also for custom data directories and linked installations, and
+orders them by actual `PATH` precedence. An installation counts only when an
+entry on `PATH` lies inside it, which confirms that the native environment
+uses it. Otherwise, for example after a configuration change before mise
+updates `PATH`, its resources are not used and `mise-status` reports it.
+System versions, missing installations and inactive or uninstalled versions
+are skipped. Besides each installation path, the
 nested prefixes are its `usr` directory and the parent of every active `bin`
 directory on `PATH` inside it, such as `.deno` for `.deno/bin`. Directories
 are deduplicated, must stay inside the installation, and are never searched
@@ -723,10 +741,12 @@ Dotfiles never replaces an existing completion mapping or function, whether
 it comes from Zsh, a package manager, mise or you.
 
 - **mise:** without an existing completion, dotfiles registers `_mise`, which
-  runs `mise completion zsh` on first use, checks that the output declares
-  `#compdef mise` and parses, and then behaves like an autoloaded completion
-  file. Nothing is written to disk and `--install` is not used. A failure
-  removes the completion until `refresh-mise --force` or a new shell.
+  runs `mise completion zsh` on first use. Only when the command succeeds and
+  its output declares `#compdef mise`, parses, and defines `_mise` when run
+  does it behave like an autoloaded completion file. Other output never runs.
+  Nothing is written to disk and `--install` is not used. A failure removes
+  the mapping that dotfiles made until `refresh-mise --force` or a new shell,
+  and `mise-status` reports it.
 - **Packages:** a file is registered on its own, with `autoload` by absolute
   path and `compdef`, when its directory passes the same `compaudit` checks as
   `compinit`, the file is a readable regular file inside the installation that
@@ -737,15 +757,27 @@ it comes from Zsh, a package manager, mise or you.
   come first.
 
 `fpath`, `compinit` and the completion dump stay unchanged. When the active
-version changes, dotfiles removes the mappings it made and unloads their
-functions, so the new version's file loads next time, but only while the
-mapping and the function's source are unchanged. A function that another
-mapping still uses stays loaded. mise registers the completions of packslip
-tools before dotfiles looks, so those take precedence. mise 2026.12.7 has no
-setting that disables completions; it reports a `[completions]` table as an
-unknown field. `DOTFILES_MISE_COMPLETIONS` turns off what dotfiles adds.
-Completions generated by other tools are not supported, and the `uv` and `uvx`
-support stays independent of mise.
+version changes, a feature is turned off or mise registers the command
+itself, dotfiles removes the mappings it made and unloads their functions, so
+the new version's file loads next time, but only while the mapping and the
+function are unchanged. This applies to `_mise` as well. A function that
+another mapping still uses, such as after `compdef _mise my-mise`, stays
+loaded, and a mapping or function that someone else replaced stays as it is.
+`refresh-mise --force` registers again only what dotfiles still owns and
+applies the same checks.
+
+mise registers the completions of packslip tools itself. Dotfiles adds package
+completions only after mise has updated the shell, at the verified hook
+boundary or after an activation that selects the initial tools, so those
+registrations come first and are never replaced. Where that order cannot be
+confirmed, dotfiles adds no package completion and `mise-status` reports it,
+while the completion for mise still works. No mise release up to 2026.12.7 has
+a setting that disables completions; mise reports a `[completions]` table as
+an unknown field and `mise settings get completions` as an unknown setting.
+If mise adds such a setting, dotfiles does not read it, but the completions
+that mise itself registers still come first. `DOTFILES_MISE_COMPLETIONS`
+turns off what dotfiles adds. Completions generated by other tools are not
+supported, and the `uv` and `uvx` support stays independent of mise.
 
 ### Settings
 
@@ -785,17 +817,26 @@ prompt removes the package resources, while the completion for mise stays.
 | `refresh-mise --force` | Also register the completions that dotfiles owns again, including the one for mise |
 | `mise-status` | Print the last known state without running anything or changing anything |
 
-`refresh-mise` returns 0 when the integration is fully active, 1 when it is
-degraded, failed or mise is inactive, and 2 for invalid arguments. It never
-installs or updates anything, runs no extra native environment update, and
-leaves mise settings, caches, trust and the checks above unchanged.
-`mise-status` reports `active`, `degraded`, `failed` or `inactive`, the
-executable and where it came from, the activation, the active installations
-with their `PATH` rank, the entries and completions that dotfiles added, the
-settings, the last refresh, limitations, ownership events and skipped files.
-It reports an active installation that is not on `PATH`, which means mise and
-its listing disagree. The two commands are defined only when no command,
-alias or function already uses the name.
+Both commands derive the state from the same facts of the shell:
+
+| State | Meaning |
+| --- | --- |
+| `active` | mise is active and every enabled feature works |
+| `degraded` | mise is active, but a limitation applies, such as an unverified executable, no hook boundary, no parser, an installation that is not on `PATH`, a failed completion for mise or skipped package completions |
+| `failed` | Activation failed, no trusted executable exists, or the last query of the active tools failed |
+| `inactive` | mise was deactivated |
+
+Settings that you turn off and tools without resources are no limitation.
+`refresh-mise` prints the state and returns 0 when it is `active`, 1 otherwise
+with the reasons, and 2 for invalid arguments. When mise was activated anew, it
+checks the executable again. It never installs or updates anything, runs no
+extra native environment update, and leaves mise settings, caches, trust and
+the checks above unchanged. `mise-status` prints the state, the executable and
+where it came from, the activation, the active installations with their
+`PATH` rank, the entries and completions that dotfiles added, the settings,
+the last refresh, limitations, ownership events and skipped files. It runs
+nothing and changes nothing. The two commands are defined only when no
+command, alias or function already uses the name.
 
 Supplemental mise commands run with `MISE_OFFLINE=true`,
 `MISE_AUTO_INSTALL=false` and `MISE_YES=false`, stdin from `/dev/null` and
@@ -805,7 +846,9 @@ commands or to the activation, and they are not a network sandbox. In a
 directory whose mise configuration is untrusted, the query fails, dotfiles
 removes its resources there, prints one diagnostic per shell, and tries again
 in the next directory. If a query fails in an unchanged environment, the last
-verified resources stay.
+verified resources and their completions stay, and `refresh-mise --force` can
+register those completions again. The state is still `failed` until a query
+succeeds.
 
 ### Limitations and recovery
 
@@ -814,8 +857,10 @@ verified resources stay.
 | mise 2025.3 or later | Activation selects the initial tools, so Python, `uv` and the optional CLI tools see them during startup |
 | mise 2024.12 or earlier | The first prompt selects the tools, and dotfiles adds the resources then |
 | Unknown hook names | Only startup and `refresh-mise` update the resources, and `mise-status` reports it |
-| mise activated before `.zshrc` | Dotfiles cannot tell which executable it used and queries with the selected one |
-| No `jq` or `python3` in a standard directory, or a mise without the JSON listing | No discovery. Activation and the completion for mise still work |
+| mise activated before `.zshrc` | Dotfiles keeps the activation and adds resources only when the selected executable reports the same version through the activation's `mise` function. Two different builds of one version are not told apart |
+| Order of native completions unknown | No package completions; the completion for mise still works |
+| No trusted `jq` or `python3` in a standard directory, or a mise without the JSON listing | No discovery. Activation and the completion for mise still work |
+| A mise executable that untrusted users can change | Not used, and mise is not activated by dotfiles |
 | Shims | A command that runs through a shim gets no package completion |
 | Zsh before 5.4 | No package completions, because ownership needs `functions_source` |
 
