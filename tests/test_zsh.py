@@ -2897,8 +2897,11 @@ print -r -- "${${MANPATH%:}##*:} ${_comps[zig]-none}"
             project.mkdir()
             (project / 'mise.toml').write_text(f'[tools]\nzig = "{version}"\n')
             projects.append(str(project))
+        # macOS man is a script that needs the system utilities, so the lookups
+        # get the system directories after the shell's own PATH.
         script = PROMPT + '''
 show() {
+    local -x PATH=$PATH:/usr/bin:/bin:/usr/sbin:/sbin
     print -r -- "$1 man $(man -w zig 2>&1)"
     (( ! $+commands[info] )) || print -r -- "$1 info $(info --file=zig --output=- 2>&1 | grep 'fixture manual')"
     print -r -- "$1 completion ${_comps[zig]-none} ${functions_source[_zig]-none}"
