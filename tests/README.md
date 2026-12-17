@@ -75,24 +75,29 @@ systems. The
 temporary home contains a space, which checks Dotfiles' quoting. The mise
 fixture prints the current and earlier activation layouts, with the `mise`
 function that calls the fixture executable, activation failures and a layout
-without known hooks. Copies of it report another version. Its hook selects the
-tools listed in the current directory, composes `MANPATH` there, restoring its
-recorded value first as mise does, and registers a completion itself where a
-project asks for it, as mise does for packslip tools. It lists installations
-from a custom data directory whose path has a space, fails on request and
-generates its own completion, or fails, prints another header, invalid syntax,
-or a valid script with a failing status. It rejects supplemental queries that
-are not offline, installation-free and confirmation-free, and logs each call,
-so the tests count the processes of each prompt. The host Python serves as the
-trusted JSON parser from the temporary `~/.local/bin`, and the trust checks use
-files and directories with group and world write in the temporary tree. A
-separate acceptance test runs the real mise with tools linked into isolated
-mise directories, real `man` and GNU `info` lookups, an earlier activation
-that is identified through the real `mise` function, and Tab completion in a
-private tmux server. It is skipped when mise, `man` or tmux is missing, and its
-`info` check is skipped without GNU `info`. The fixture's own completion
-registration stands in for mise's, so native completions are verified only
-with the fixture.
+without known hooks. Copies of it are other files that report the same or
+another version or log elsewhere, and links to it, through several files and
+directories, form Homebrew-, alternatives- and user-style layouts as well as
+broken, circular and untrusted ones. It records which file runs. Its hook
+selects the tools listed in the
+current directory, composes `MANPATH` there, restoring its recorded value first
+as mise does, and registers a completion itself where a project asks for it,
+as mise does for packslip tools. It lists installations from a custom data
+directory whose path has a space, fails on request and generates its own
+completion, or fails, prints another header, invalid syntax, or a valid
+script with a failing status. It rejects supplemental queries that are not
+offline, installation-free and confirmation-free, and logs each call, so the
+tests count the processes of each prompt. A script in the temporary
+`~/.local/bin` runs the host Python as the trusted JSON parser, and links to
+a project file, a mise shim, a root-owned file and malformed JSON check the
+parser rules. The trust checks use files and directories with group and
+world write in the temporary tree. A separate acceptance test runs the real
+mise with tools linked into isolated mise directories, real `man` and GNU
+`info` lookups, the `MANPATH` entries that dotfiles adds, the executable named by a
+real earlier activation, and Tab completion in a private tmux server. It is
+skipped when mise, `man` or tmux is missing, and its `info` check is skipped
+without GNU `info`. The fixture's own completion registration stands in for
+mise's, so native completions are verified only with the fixture.
 These tests
 are hosted regressions. They do not cover the real Kervlo CLI, its HOME
 validation, native Homebrew, `man` lookup, Intel or Rosetta macOS, or DSM.

@@ -10,10 +10,10 @@
 (( ! ${+_dotfiles_mise} )) || return 0
 
 # Facts of this shell. Only the path ownership records are exported.
-#   exe, source, note: the executable for supplemental queries, where it came
-#     from, and why there is none.
+#   exe, source, note: the mise executable that dotfiles runs, where it came
+#     from (activation, DOTFILES_MISE_BIN or PATH), and why there is none.
 #   activation: none, dotfiles, existing, failed or inactive.
-#   wrapper: the activation's mise function when the executable was checked.
+#   wrapper: the activation's mise function when the executable was selected.
 #   self: the text of the _mise function that this shell owns.
 #   self_failed: 1 after mise completion zsh failed, until refresh-mise --force.
 typeset -gA _dotfiles_mise=(
@@ -87,33 +87,25 @@ function __dotfiles_mise_warn()
 # function: __dotfiles_mise_trusted
 # $1: path
 # Succeed when $1 is an absolute path to an executable regular file that only
-# trusted users can change. Trusted are root and the current user, and for
-# group write also the root group and the groups of the current user, as in a
-# Homebrew prefix. A link at $1 needs a trusted owner. The file and every
-# directory that holds it, the link or one of their directories need a trusted
-# owner, no group write by another group and no write by others, except a
-# root-owned sticky directory such as /tmp. Links inside link targets are not
-# followed further. This checks one moment and cannot rule out later changes.
+# trusted users can change or redirect, and set REPLY to the file with links
+# resolved. The path is followed one name at a time, as the system follows
+# it. Every directory on the way and the file need a trusted owner, no group
+# write by another group and no write by others, except a root-owned sticky
+# directory such as /tmp, and every link needs a trusted owner. Trusted are
+# root and the current user, and for group write also the root group and the
+# groups of the current user, as in a Homebrew prefix. A broken link or more
+# than 40 links fail. This checks one moment and cannot rule out later changes.
 function __dotfiles_mise_trusted()
 {
 	emulate -L zsh
-	local entry gid
-	local -a entries match
-	[[ $1 == /* && -f $1 && -x $1 ]] || return 1
-	# A link needs only a trusted owner; its directory decides who can replace it.
-	match=($1(N^u0U))
-	(( ! $#match )) || return 1
-	# The file, and with links resolved, each directory that holds it, the
-	# link or a directory of either path.
-	entries=(${1:A})
-	for entry in ${1:A:h} ${1:h}; do
-		while :; do
-			entries+=(${entry:A})
-			[[ $entry != / ]] || break
-			entry=${entry:h}
-		done
-	done
-	for entry in ${(u)entries}; do
+	setopt extended_glob
+	local rest=$1 entry=/ name gid
+	local -i links=0
+	local -a match target
+	REPLY=''
+	[[ $rest == /* ]] || return 1
+	while :; do
+		# entry exists and is no link.
 		match=($entry(N^u0U))
 		(( ! $#match )) || return 1
 		match=($entry(Nf:o+w:))
@@ -122,103 +114,153 @@ function __dotfiles_mise_trusted()
 			(( $#match )) || return 1
 		fi
 		match=($entry(Nf:g+w:))
-		(( $#match )) || continue
-		for gid in 0 $GID ${(v)usergroups}; do
-			match=($entry(Ng$gid))
-			(( ! $#match )) || break
+		if (( $#match )); then
+			for gid in 0 $GID ${(v)usergroups}; do
+				match=($entry(Ng$gid))
+				(( ! $#match )) || break
+			done
+			(( $#match )) || return 1
+		fi
+		# Go on to the next name that is no link. Directories above entry
+		# and / are checked already.
+		while :; do
+			rest=${rest##/#}
+			[[ -n $rest ]] || break 2
+			name=${rest%%/*} rest=${rest:$#name}
+			if [[ $name == . ]]; then
+				continue
+			elif [[ $name == .. ]]; then
+				entry=${entry:h}
+			elif [[ -L ${entry%/}/$name ]]; then
+				(( ++links <= 40 )) || return 1
+				match=(${entry%/}/$name(N^u0U))
+				(( ! $#match )) || return 1
+				zmodload -F zsh/stat b:zstat 2>/dev/null &&
+					zstat -L -A target +link -- "${entry%/}/$name" 2>/dev/null || return 1
+				[[ $target[1] != /* ]] || entry=/
+				rest=$target[1]$rest
+			else
+				entry=${entry%/}/$name
+				[[ -e $entry ]] || return 1
+				break
+			fi
 		done
-		(( $#match )) || return 1
 	done
+	[[ -f $entry && -x $entry ]] || return 1
+	REPLY=$entry
 }
 
 # function: __dotfiles_mise_select
-# Select the executable for activation and supplemental queries: the one in
-# DOTFILES_MISE_BIN, otherwise the one on PATH. An invalid explicit setting is
-# an error, and no other executable is used instead.
+# $1: activation, when mise was activated elsewhere
+# Select the mise executable. After an earlier activation it is the one that
+# the activation runs: mise names it only in the activation code, whose mise
+# function runs "command EXECUTABLE", which Zsh's own word splitting reads.
+# DOTFILES_MISE_BIN, when set, must then name the same file. Otherwise it is
+# the one in DOTFILES_MISE_BIN, or else the one on PATH. An invalid or
+# different explicit setting is an error, and no other executable is used.
 function __dotfiles_mise_select()
 {
 	emulate -L zsh
-	_dotfiles_mise[exe]='' _dotfiles_mise[source]=none
-	if [[ -n ${DOTFILES_MISE_BIN-} ]]; then
-		if __dotfiles_mise_trusted "$DOTFILES_MISE_BIN"; then
-			_dotfiles_mise[exe]=$DOTFILES_MISE_BIN _dotfiles_mise[source]=DOTFILES_MISE_BIN _dotfiles_mise[note]=''
-			return 0
+	local REPLY exe source=PATH
+	local -i index
+	local -a words found
+	_dotfiles_mise[exe]='' _dotfiles_mise[source]=none _dotfiles_mise[note]=''
+	if [[ ${1-} == activation ]]; then
+		words=(${(z)functions[mise]-})
+		for (( index = 1; index < $#words; ++index )); do
+			[[ $words[index] == command && ${(Q)words[index+1]} == /* ]] && found+=("${(Q)words[index+1]}")
+		done
+		found=("${(@u)found}")
+		if (( $#found != 1 )); then
+			_dotfiles_mise[note]='the mise function of the earlier activation names no single executable'
+			__dotfiles_mise_warn executable "$_dotfiles_mise[note], so dotfiles adds no mise resources. Run refresh-mise after activating mise with mise activate zsh."
+			return 1
 		fi
-		_dotfiles_mise[note]="DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN is not a trusted absolute executable"
-		__dotfiles_mise_warn executable "DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN is not an absolute path to an executable that only trusted users can change, so mise is not used. Fix or unset it and start a new Zsh session."
-		return 1
+		exe=$found[1] source=activation
 	fi
-	if __dotfiles_mise_trusted "${commands[mise]-}"; then
-		_dotfiles_mise[exe]=$commands[mise] _dotfiles_mise[source]=PATH _dotfiles_mise[note]=''
+	if [[ -n ${DOTFILES_MISE_BIN-} ]]; then
+		if ! __dotfiles_mise_trusted "$DOTFILES_MISE_BIN"; then
+			_dotfiles_mise[note]="DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN is not a trusted absolute executable"
+			__dotfiles_mise_warn executable "DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN is not an absolute path to an executable that only trusted users can change, so dotfiles does not use it. Fix or unset it and start a new Zsh session."
+			return 1
+		elif [[ -z $exe ]]; then
+			_dotfiles_mise[exe]=$DOTFILES_MISE_BIN _dotfiles_mise[source]=DOTFILES_MISE_BIN
+			return 0
+		elif [[ ! $exe -ef $DOTFILES_MISE_BIN ]]; then
+			_dotfiles_mise[note]="the earlier activation runs $exe, which is not the file in DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN"
+			__dotfiles_mise_warn executable "$_dotfiles_mise[note], so dotfiles adds no mise resources. Make them the same executable and run refresh-mise."
+			return 1
+		fi
+	elif [[ -z $exe ]]; then
+		exe=${commands[mise]-}
+	fi
+	if __dotfiles_mise_trusted "$exe"; then
+		_dotfiles_mise[exe]=$exe _dotfiles_mise[source]=$source
 		return 0
 	fi
-	_dotfiles_mise[note]='no trusted mise executable was found'
-	if [[ -n ${commands[mise]-} ]]; then
-		_dotfiles_mise[note]="the mise on PATH is not a trusted absolute executable: $commands[mise]"
-		__dotfiles_mise_warn executable "$commands[mise] is not an absolute path to an executable that only trusted users can change, so mise is not used. Set DOTFILES_MISE_BIN or fix PATH."
+	if [[ $source == activation ]]; then
+		_dotfiles_mise[note]="the earlier activation runs $exe, which is not a trusted absolute executable"
+		__dotfiles_mise_warn executable "$_dotfiles_mise[note], so dotfiles adds no mise resources."
+	elif [[ -n $exe ]]; then
+		_dotfiles_mise[note]="the mise on PATH is not a trusted absolute executable: $exe"
+		__dotfiles_mise_warn executable "$exe is not an absolute path to an executable that only trusted users can change, so mise is not used. Set DOTFILES_MISE_BIN or fix PATH."
+	else
+		_dotfiles_mise[note]='no trusted mise executable was found'
 	fi
-	return 1
-}
-
-# function: __dotfiles_mise_identify
-# Select the executable for an activation made elsewhere. Its mise function
-# runs that activation's executable, so the selected one is used only when it
-# reports the same version. Otherwise there is none, and the supplemental
-# features stop while mise itself keeps working.
-function __dotfiles_mise_identify()
-{
-	local active
-	_dotfiles_mise[wrapper]=${functions[mise]-}
-	__dotfiles_mise_select || return 1
-	if (( ! $+functions[mise] )); then
-		_dotfiles_mise[exe]='' _dotfiles_mise[note]='the earlier activation defines no mise function, so its executable is unknown'
-		return 1
-	fi
-	active=$(
-		local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true MISE_YES=false
-		\mise --version </dev/null 2>/dev/null
-	)
-	__dotfiles_mise_run "$_dotfiles_mise[exe]" --version
-	[[ -n $active && $active == "$REPLY" ]] && return 0
-	_dotfiles_mise[note]="the active mise reports '${active:-nothing}', but $_dotfiles_mise[exe] reports '${REPLY:-nothing}'"
-	__dotfiles_mise_warn identify "$_dotfiles_mise[note], so dotfiles adds no mise resources. Make them the same executable and run refresh-mise."
-	_dotfiles_mise[exe]=''
 	return 1
 }
 
 # function: __dotfiles_mise_run
-# $@: executable and arguments
-# Run a supplemental command of a trusted executable offline, without
-# automatic installation and with confirmations off. stdin is not a terminal
-# and stdout is captured, so mise neither prompts nor trusts a project. Set
+# $@: mise executable and arguments
+# Run a supplemental mise command offline, without automatic installation and
+# with confirmations off. stdin is not a terminal and stdout is captured, so
+# mise neither prompts nor trusts a project. The checked file runs under the
+# selected name, because mise acts as a shim under a name other than mise or
+# mise-*. Set
 # REPLY to the output and return the command's status.
 function __dotfiles_mise_run()
 {
 	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true MISE_YES=false
-	REPLY=''
-	__dotfiles_mise_trusted "$1" || return 1
-	REPLY=$(command "$@" </dev/null 2>/dev/null)
+	local exe=$1
+	shift
+	__dotfiles_mise_trusted "$exe" || return 1
+	REPLY=$(ARGV0=$exe command "$REPLY" "$@" </dev/null 2>/dev/null)
 }
 
-# function: __dotfiles_mise_parser
-# Select a trusted JSON parser once: jq, then python3, from the standard user,
-# Homebrew and system directories on PATH, never a mise shim or a directory
-# that a project adds.
-function __dotfiles_mise_parser()
+# function: __dotfiles_mise_parser_file
+# $1: parser path
+# Succeed when $1 is a JSON parser that dotfiles may run, and set REPLY to the
+# file to run. It must be a trusted executable in a standard user, Homebrew or
+# system directory, and not mise, as a mise shim is. A file that is not owned
+# by root must lie in the prefix of that directory, such as Homebrew's Cellar
+# or ~/.local/share, never in a project or another tree.
+function __dotfiles_mise_parser_file()
 {
-	[[ $_dotfiles_mise[parser] == unknown ]] || return 0
-	local name directory
-	local -a reply standard
-	_dotfiles_mise[parser]=unavailable
+	emulate -L zsh
+	local -a reply standard match
 	# .zshenv provides the standard directories.
-	(( $+functions[__dotfiles_path_order] )) || return 0
+	(( $+functions[__dotfiles_path_order] )) || return 1
 	__dotfiles_path_order
 	standard=("${reply[@]}")
 	[[ ${HOMEBREW_PREFIX-} != /* ]] || standard+=("$HOMEBREW_PREFIX/bin")
+	(( ${standard[(Ie)${1:h}]} )) && __dotfiles_mise_trusted "$1" || return 1
+	# mise runs as itself under these names.
+	[[ ${REPLY:t} != mise(|-*) && ! $REPLY -ef $_dotfiles_mise[exe] ]] || return 1
+	match=($REPLY(Nu0))
+	(( $#match )) || [[ $REPLY == ${${1:h:h:A}%/}/* ]]
+}
+
+# function: __dotfiles_mise_parser
+# Select a JSON parser once: the first jq, then the first python3, on PATH
+# that __dotfiles_mise_parser_file accepts.
+function __dotfiles_mise_parser()
+{
+	[[ $_dotfiles_mise[parser] == unknown ]] || return 0
+	local REPLY name directory
+	_dotfiles_mise[parser]=unavailable
 	for name in jq python3; do
 		for directory in "${path[@]}"; do
-			if (( ${standard[(Ie)$directory]} )) && [[ ! $directory/$name -ef $_dotfiles_mise[exe] ]] &&
-					__dotfiles_mise_trusted "$directory/$name"; then
+			if __dotfiles_mise_parser_file "$directory/$name"; then
 				_dotfiles_mise[parser]=$directory/$name
 				return 0
 			fi
@@ -242,25 +284,28 @@ function __dotfiles_mise_inside()
 # first PATH entry inside it, which also covers nested bin directories.
 function __dotfiles_mise_discover()
 {
-	local REPLY output record entry root real parser
+	local REPLY json output record entry root real
 	local -i index rank invalid=0
 	local -a fields resolved ranked
 	_dotfiles_mise_installs=()
 	__dotfiles_mise_parser
-	parser=$_dotfiles_mise[parser]
-	if [[ -z $_dotfiles_mise[exe] || $parser != /* ]]; then
+	if [[ -z $_dotfiles_mise[exe] || $_dotfiles_mise[parser] != /* ]]; then
 		_dotfiles_mise[discovery]=unavailable
 		return 1
 	fi
-	if ! __dotfiles_mise_run "$_dotfiles_mise[exe]" ls --current --installed --json ||
-			! __dotfiles_mise_trusted "$parser"; then
+	if ! __dotfiles_mise_run "$_dotfiles_mise[exe]" ls --current --installed --json; then
 		_dotfiles_mise[discovery]=failed
 		return 1
 	fi
-	if [[ ${parser:t} == jq ]]; then
-		output=$(command "$parser" -r "$_dotfiles_mise_jq" <<< "$REPLY" 2>/dev/null)
+	json=$REPLY
+	if ! __dotfiles_mise_parser_file "$_dotfiles_mise[parser]"; then
+		_dotfiles_mise[discovery]=failed
+		return 1
+	fi
+	if [[ ${_dotfiles_mise[parser]:t} == jq ]]; then
+		output=$(command "$REPLY" -r "$_dotfiles_mise_jq" <<< "$json" 2>/dev/null)
 	else
-		output=$(command "$parser" -I -S -c "$_dotfiles_mise_python" <<< "$REPLY" 2>/dev/null)
+		output=$(command "$REPLY" -I -S -c "$_dotfiles_mise_python" <<< "$json" 2>/dev/null)
 	fi || {
 		_dotfiles_mise[discovery]=failed
 		return 1
@@ -795,7 +840,7 @@ function __dotfiles_mise_before()
 }
 
 # function: __dotfiles_mise_after
-# Runs immediately after each mise hook. Check the executable again after
+# Runs immediately after each mise hook. Select the executable again after
 # mise was activated anew, and discover again only when PATH, MISE_ENV, a
 # setting or a discovered installation changed. An unchanged prompt starts no
 # process.
@@ -831,12 +876,12 @@ function __dotfiles_mise_after()
 
 # function: __dotfiles_mise_reactivated
 # Treat a changed or new activation as one made elsewhere: place the hooks
-# again and check its executable.
+# again and select its executable.
 function __dotfiles_mise_reactivated()
 {
-	_dotfiles_mise[activation]=existing _dotfiles_mise[initial]=unknown
+	_dotfiles_mise[activation]=existing _dotfiles_mise[initial]=unknown _dotfiles_mise[wrapper]=${functions[mise]-}
 	__dotfiles_mise_hooks install
-	__dotfiles_mise_identify
+	__dotfiles_mise_select activation
 }
 
 # function: __dotfiles_mise_deactivated
@@ -873,16 +918,20 @@ function __dotfiles_mise_initial()
 # runs with the shell's own options, as before.
 function __dotfiles_mise_activate()
 {
-	local code shims=${MISE_ACTIVATE_SHIMS-false}
+	local REPLY code shims=${MISE_ACTIVATE_SHIMS-false}
 	if (( $+functions[_mise_hook] )); then
-		_dotfiles_mise[activation]=existing
-		__dotfiles_mise_identify
+		_dotfiles_mise[activation]=existing _dotfiles_mise[wrapper]=${functions[mise]-}
+		__dotfiles_mise_select activation
 		return 0
 	fi
 	__dotfiles_mise_select || return 1
 	# mise adds the active tool directories directly unless
-	# MISE_ACTIVATE_SHIMS is set, which keeps the existing PATH order.
-	if ! code=$(MISE_ACTIVATE_SHIMS=$shims command "${_dotfiles_mise[exe]}" activate zsh 2>/dev/null); then
+	# MISE_ACTIVATE_SHIMS is set, which keeps the existing PATH order. The
+	# checked file runs under the selected name, which mise writes into the
+	# activation, so the activation follows a link that a package manager
+	# moves to a new version.
+	if ! __dotfiles_mise_trusted "$_dotfiles_mise[exe]" ||
+			! code=$(MISE_ACTIVATE_SHIMS=$shims ARGV0=$_dotfiles_mise[exe] command "$REPLY" activate zsh 2>/dev/null); then
 		_dotfiles_mise[activation]=failed _dotfiles_mise[result]='mise activate zsh failed'
 		__dotfiles_mise_warn activation 'mise activate zsh failed, so mise is not active in this shell. Run mise activate zsh for details.'
 		return 1
@@ -951,7 +1000,7 @@ if (( ! $+functions[refresh-mise] && ! $+aliases[refresh-mise] &&
 			# mise was activated again.
 			__dotfiles_mise_reactivated
 		else
-			[[ -n $_dotfiles_mise[exe] ]] || __dotfiles_mise_identify
+			[[ -n $_dotfiles_mise[exe] ]] || __dotfiles_mise_select activation
 			__dotfiles_mise_hooks install
 		fi
 		_dotfiles_mise[parser]=unknown

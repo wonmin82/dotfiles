@@ -29,8 +29,10 @@ USER_UPDATE_CALLS = (
 )
 # A mise stand-in. Supplemental queries must run offline, without automatic
 # installation and with confirmations off. Activation must not see those settings.
+# $0 is the file that runs, which TEST_MISE_EXE_LOG records.
 MISE_MOCK = r'''
 { printf 'mise'; printf ' <%s>' "$@"; printf '\n'; } >> "$TEST_MISE_LOG"
+[[ -z ${TEST_MISE_EXE_LOG-} ]] || printf '%s\n' "$0" >> "$TEST_MISE_EXE_LOG"
 supplemental() {
     [[ ${MISE_OFFLINE-} == true && ${MISE_AUTO_INSTALL-} == false && ${MISE_YES-} == false ]] || exit 97
 }
@@ -43,7 +45,7 @@ case "$*" in
         cat "$TEST_MISE_SCRIPTS/$TEST_MISE_LAYOUT"
         ;;
     --version)
-        supplemental
+        [[ ${TEST_MISE_VERSION-} != fail ]] || exit 1
         printf '%s\n' "${TEST_MISE_VERSION:-2026.12.7 fixture}"
         ;;
     'ls --current --installed --json')
@@ -2238,10 +2240,18 @@ print -r -- "${VIRTUALENV_PYTHON-unset}|${VIRTUALENVWRAPPER_PYTHON-unset}"
                         TEST_MISE_LAYOUT=layout, TEST_MISE_SCRIPTS=str(scripts))
         self.mise = self.mock_command('mise', MISE_MOCK)
         if parser:
-            # Discovery uses a parser from a standard directory such as ~/.local/bin.
-            local_bin = self.home / '.local/bin'
-            local_bin.mkdir(parents=True, exist_ok=True)
-            (local_bin / 'python3').symlink_to(sys.executable)
+            self.mise_parser()
+
+    def mise_parser(self, log=False):
+        # Discovery uses a parser from a standard directory such as ~/.local/bin.
+        # A link to the host Python would lead out of ~/.local, so a script runs it.
+        parser = self.home / '.local/bin/python3'
+        parser.parent.mkdir(parents=True, exist_ok=True)
+        parser.unlink(missing_ok=True)
+        trace = 'echo parser >> "$TEST_MISE_LOG"\n' if log else ''
+        parser.write_text(f'#!/bin/sh\n{trace}exec {shlex.quote(sys.executable)} "$@"\n')
+        parser.chmod(0o755)
+        return parser
 
     def mise_install(self, tool, version, *commands, man=True, info=True, completion=True):
         root = self.mise_root / 'installs' / tool / version
@@ -2307,10 +2317,13 @@ print -r -- "${+_dotfiles_mise} ${+functions[_mise_hook]}"
         self.assertEqual((result.stdout, result.stderr), ('0 0\n', ''))
         self.assertEqual(self.mise_calls(), [])
 
-    def mise_copy(self, path, *, version=None):
-        # Another mise executable, optionally reporting another version.
+    def mise_copy(self, path, *, version=None, log=None):
+        # Another mise executable, optionally reporting another version or
+        # logging its calls elsewhere.
         path.parent.mkdir(parents=True, exist_ok=True)
         prefix = f'TEST_MISE_VERSION={shlex.quote(version)}\n' if version else ''
+        if log:
+            prefix += f'TEST_MISE_LOG={shlex.quote(str(log))}\n'
         path.write_text('#!/bin/bash\nset -euo pipefail\n' + prefix + MISE_MOCK)
         path.chmod(0o755)
         return path
@@ -2384,24 +2397,53 @@ print -r -- "${(j: :)${(@M)precmd_functions:#__dotfiles_mise*}} ${+__DOTFILES_MI
 
     def test_mise_executable_selection_requires_trusted_paths(self):
         self.mise_fixture()
-        script = 'print -r -- "${+functions[_mise_hook]}"; mise-status | sed -n "1,2p"'
-        # DOTFILES_MISE_BIN selects an executable outside PATH, also through a
-        # link, and a group of the current user may write it.
-        installed = self.mise_copy(self.work / 'tools dir/mise')
-        installed.chmod(0o775)
-        installed.parent.chmod(0o775)
-        link = self.work / 'links/mise'
-        link.parent.mkdir()
-        link.symlink_to(installed)
+        executed = self.home / 'mise-executed'
+        self.env['TEST_MISE_EXE_LOG'] = str(executed)
+        script = PROMPT + 'prompt; print -r -- "${+functions[_mise_hook]}"; mise-status | sed -n "1,2p"'
+        # DOTFILES_MISE_BIN selects an executable outside PATH, also through
+        # several relative or absolute links to files and directories. Every
+        # directory may be group-writable by a group of the user, as in a
+        # Homebrew prefix.
+        brew = self.work / 'brew prefix'
+        cellar = self.mise_copy(brew / 'Cellar/mise/2026.12.7/bin/mise')
+        (brew / 'bin').mkdir()
+        (brew / 'bin/mise').symlink_to('../Cellar/mise/2026.12.7/bin/mise')
+        (brew / 'opt').mkdir()
+        (brew / 'opt/mise').symlink_to('../Cellar/mise/2026.12.7')
+        for directory in (brew, brew / 'bin', brew / 'opt', *cellar.parents):
+            if directory == self.work:
+                break
+            directory.chmod(0o775)
+        cellar.chmod(0o775)
+        # Linux alternatives: absolute links through another directory.
+        system = self.work / 'system'
+        alternative = self.mise_copy(system / 'usr/lib/mise/mise')
+        (system / 'etc/alternatives').mkdir(parents=True)
+        (system / 'etc/alternatives/mise').symlink_to(alternative)
+        (system / 'usr/bin').mkdir()
+        (system / 'usr/bin/mise').symlink_to(system / 'etc/alternatives/mise')
+        # A user installation selected through a link to the current version.
+        user = self.work / 'user'
+        version = self.mise_copy(user / 'versions/2026.12.7/mise')
+        (user / 'current').symlink_to('versions/2026.12.7')
+        (user / 'bin').mkdir()
+        (user / 'bin/mise').symlink_to('../current/mise')
         self.mise.unlink()
-        self.env['DOTFILES_MISE_BIN'] = str(link)
-        result = self.run_command([self.zsh, '-dic', script])
-        self.assertEqual(result.stdout.splitlines(), [
-            '1', 'mise integration: active', f'executable: {link} (from DOTFILES_MISE_BIN)'])
+        for value, real in ((brew / 'bin/mise', cellar), (brew / 'opt/mise/bin/mise', cellar),
+                            (system / 'usr/bin/mise', alternative), (user / 'bin/mise', version)):
+            with self.subTest(value=value):
+                self.env['DOTFILES_MISE_BIN'] = str(value)
+                executed.unlink(missing_ok=True)
+                result = self.run_command([self.zsh, '-dic', script])
+                self.assertEqual(result.stdout.splitlines(), [
+                    '1', 'mise integration: active', f'executable: {value} (from DOTFILES_MISE_BIN)'], result.stderr)
+                # Activation and discovery run the file that was checked.
+                self.assertEqual(set(executed.read_text().splitlines()), {str(real)})
 
         # Invalid or untrusted explicit settings are errors, and the mise on
         # PATH is not used instead.
         self.mise = self.mock_command('mise', MISE_MOCK)
+        installed = self.mise_copy(self.work / 'tools dir/mise')
         writable = self.mise_copy(self.work / 'writable/mise')
         writable.chmod(0o777)
         open_dir = self.mise_copy(self.work / 'open dir/mise')
@@ -2414,16 +2456,29 @@ print -r -- "${(j: :)${(@M)precmd_functions:#__dotfiles_mise*}} ${+__DOTFILES_MI
         open_parent.mkdir()
         (open_parent / 'link').symlink_to(installed.parent)
         open_parent.chmod(0o777)
-        self.mise_log.unlink(missing_ok=True)
-        for value in ('links/mise', str(self.work / 'missing/mise'), str(self.work / 'links'), str(writable),
-                      str(open_dir), str(unsafe_link), str(open_parent / 'link/mise')):
+        # Intermediate links that others can replace, to the file and to a directory.
+        middle = self.work / 'middle'
+        middle.mkdir()
+        (middle / 'mise').symlink_to(installed)
+        (middle / 'tools').symlink_to(installed.parent)
+        middle.chmod(0o777)
+        for name, target in (('via file', middle / 'mise'), ('via directory', '../middle/tools/mise'),
+                             ('broken', '../missing/mise'), ('cycle', 'loop')):
+            (self.work / name).mkdir()
+            (self.work / name / 'mise').symlink_to(target)
+        (self.work / 'cycle/loop').symlink_to('mise')
+        for value in ('links/mise', str(self.work / 'missing/mise'), str(self.work / 'tools dir'), str(writable),
+                      str(open_dir), str(unsafe_link), str(open_parent / 'link/mise'),
+                      *(str(self.work / name / 'mise') for name in ('via file', 'via directory', 'broken', 'cycle'))):
             with self.subTest(value=value):
                 self.env['DOTFILES_MISE_BIN'] = value
-                result = self.run_command([self.zsh, '-dic', PROMPT + 'prompt; prompt; ' + script])
+                self.mise_log.unlink(missing_ok=True)
+                executed.unlink(missing_ok=True)
+                result = self.run_command([self.zsh, '-dic', PROMPT + 'prompt; ' + script])
                 self.assertEqual(result.stdout.splitlines(), [
                     '0', 'mise integration: failed', 'executable: unknown (from none)'])
                 self.assertEqual(result.stderr.count(f'DOTFILES_MISE_BIN={value} is not'), 1, result.stderr)
-                self.assertEqual(self.mise_calls(), [])
+                self.assertEqual((self.mise_calls(), executed.exists()), ([], False))
         del self.env['DOTFILES_MISE_BIN']
 
         # An untrusted mise on PATH is not activated either.
@@ -2436,33 +2491,61 @@ print -r -- "${(j: :)${(@M)precmd_functions:#__dotfiles_mise*}} ${+__DOTFILES_MI
         self.assertIn(f'{self.mise} is not an absolute path to an executable that only trusted users can change',
                       result.stderr)
 
-    def test_mise_earlier_activation_uses_the_same_executable(self):
+    def test_mise_earlier_activation_uses_its_own_executable(self):
         self.mise_fixture()
-        other = self.mise_copy(self.work / 'other mise/mise', version='2025.1.0 other')
-        activate = '[[ ! -o interactive ]] || eval "$(MISE_ACTIVATE_SHIMS=false mise activate zsh)"\n'
+        activate = '[[ ! -o interactive ]] || eval "$(MISE_ACTIVATE_SHIMS=false {} activate zsh)"\n'
         status = PROMPT + '''
 show() { mise-status | sed -n "1,3p;6p"; }
 show; prompt; show
 '''
-        # The same executable on PATH: mise is not activated again, and the
-        # first prompt, after mise's own update, reconciles the resources.
-        (self.home / '.zshenv.path').write_text(activate)
+        # The activation's executable is used, identified as a file and not by
+        # its version, which is never asked, so a failing --version does not
+        # matter. mise is not activated again, and the first prompt, after
+        # mise's own update, reconciles the resources.
+        (self.home / '.zshenv.path').write_text(activate.format('mise'))
+        self.env['TEST_MISE_VERSION'] = 'fail'
         result = self.run_command([self.zsh, '-dic', status])
-        before = ['mise integration: active', f'executable: {self.mise} (from PATH)',
+        before = ['mise integration: active', f'executable: {self.mise} (from activation)',
                   'activation: existing, initial environment: unknown, MISE_ACTIVATE_SHIMS=unset']
         self.assertEqual(result.stdout.splitlines(), [*before, 'last discovery: not run', *before, 'last discovery: empty'])
         self.assertEqual((len(self.mise_calls('activate')), result.stderr), (1, ''))
+        del self.env['TEST_MISE_VERSION']
 
-        # Another version in DOTFILES_MISE_BIN, or an activation without its
-        # mise function: mise stays active, and dotfiles adds nothing.
+        # Different links to the same file are the same executable.
+        links = []
+        for name in ('first link', 'second link'):
+            links.append(self.work / name / 'mise')
+            links[-1].parent.mkdir()
+            links[-1].symlink_to(self.mise)
+        (self.home / '.zshenv.path').write_text(activate.format(shlex.quote(str(links[0]))))
+        self.env['DOTFILES_MISE_BIN'] = str(links[1])
+        self.mise_log.unlink()
+        result = self.run_command([self.zsh, '-dic', PROMPT + 'prompt; mise-status | sed -n "1,2p"'])
+        self.assertEqual(result.stdout.splitlines(), [
+            'mise integration: active', f'executable: {links[0]} (from activation)'])
+        self.assertEqual(len(self.mise_calls('ls')), 1)
+
+        # Another file in DOTFILES_MISE_BIN, whether it reports the same
+        # version or another, an activation without a mise function, or one
+        # whose executable others can change: mise stays active, and dotfiles
+        # runs nothing and adds nothing.
+        same = self.mise_copy(self.work / 'same version/mise')
+        newer = self.mise_copy(self.work / 'newer/mise', version='2027.1.0 other')
+        unsafe = self.mise_copy(self.work / 'unsafe/mise')
+        unsafe.parent.chmod(0o777)
         for setup, environment, message in (
-            (activate, {'DOTFILES_MISE_BIN': str(other)},
-             f"the active mise reports '2026.12.7 fixture', but {other} reports '2025.1.0 other'"),
-            (activate + '[[ ! -o interactive ]] || unfunction mise\n', {},
-             'the earlier activation defines no mise function, so its executable is unknown'),
+            (activate.format('mise'), {'DOTFILES_MISE_BIN': str(same)},
+             f'the earlier activation runs {self.mise}, which is not the file in DOTFILES_MISE_BIN={same}'),
+            (activate.format('mise'), {'DOTFILES_MISE_BIN': str(newer)},
+             f'the earlier activation runs {self.mise}, which is not the file in DOTFILES_MISE_BIN={newer}'),
+            (activate.format('mise') + '[[ ! -o interactive ]] || unfunction mise\n', {},
+             'the mise function of the earlier activation names no single executable'),
+            (activate.format(shlex.quote(str(unsafe))), {},
+             f'the earlier activation runs {unsafe}, which is not a trusted absolute executable'),
         ):
             with self.subTest(message=message):
                 (self.home / '.zshenv.path').write_text(setup)
+                self.env.pop('DOTFILES_MISE_BIN', None)
                 self.env.update(environment)
                 self.mise_log.unlink()
                 result = self.run_command([self.zsh, '-dic', PROMPT + '''
@@ -2471,12 +2554,27 @@ mise-status | sed -n '1p;/^limitations/,+1p'
 '''])
                 self.assertEqual(result.stdout.splitlines(), [
                     '1 0 none', 'mise integration: degraded', 'limitations and events:', f'  {message}'])
-                self.assertEqual(self.mise_calls('ls'), [])
-                self.env.pop('DOTFILES_MISE_BIN', None)
+                self.assertEqual(result.stderr.count(message), 1, result.stderr)
+                self.assertEqual([call for call in self.mise_calls() if 'hook-env' not in call],
+                                 ['mise <activate> <zsh>'])
+        self.env.pop('DOTFILES_MISE_BIN', None)
+
+        # An activation of another executable than the mise on PATH takes
+        # precedence: dotfiles queries that executable and never the other.
+        other_log = self.home / 'other-calls'
+        other = self.mise_copy(self.work / 'other mise/mise', log=other_log)
+        (self.home / '.zshenv.path').write_text(activate.format(shlex.quote(str(other))))
+        self.mise_log.unlink(missing_ok=True)
+        result = self.run_command([self.zsh, '-dic', PROMPT + 'prompt; mise-status | sed -n "1,2p"'])
+        self.assertEqual(result.stdout.splitlines(), ['mise integration: active', f'executable: {other} (from activation)'])
+        self.assertEqual([call for call in self.mise_calls() if 'hook-env' not in call], [])
+        self.assertIn('mise <ls> <--current> <--installed> <--json>', other_log.read_text().splitlines())
         (self.home / '.zshenv.path').unlink()
 
-        # Activating another mise by hand is noticed at the next prompt, and
-        # refresh-mise accepts the activation again once it matches.
+        # With DOTFILES_MISE_BIN, activating another mise by hand is noticed at
+        # the next prompt, and refresh-mise accepts the activation again once it
+        # runs that file.
+        self.env['DOTFILES_MISE_BIN'] = str(self.mise)
         result = self.run_command([self.zsh, '-dic', PROMPT + '''
 eval "$(MISE_ACTIVATE_SHIMS=false "$1" activate zsh)"; prompt
 mise-status | sed -n '1p;3p'
@@ -2493,10 +2591,12 @@ refresh-mise >/dev/null 2>&1; print -r -- "refresh $? ${(j: :)${(@M)precmd_funct
 ''', 'startup', str(other)])
         self.assertEqual(result.stdout.splitlines(), [
             'mise integration: degraded', 'activation: existing, initial environment: unknown, MISE_ACTIVATE_SHIMS=false',
-            'refresh 1', 'refresh 0', 'mise integration: active', f'executable: {self.mise} (from PATH)',
+            'refresh 1', 'refresh 0', 'mise integration: active', f'executable: {self.mise} (from activation)',
             'activation: existing, initial environment: unknown, MISE_ACTIVATE_SHIMS=false',
             'mise integration: inactive',
             'refresh 0 __dotfiles_mise_before _mise_hook_precmd __dotfiles_mise_after'])
+        # No version was ever asked.
+        self.assertEqual(self.mise_calls('--version'), [])
 
     def test_mise_discovers_active_installations_and_standard_directories(self):
         self.mise_fixture()
@@ -2596,6 +2696,57 @@ chmod o+w "$HOME/.local/bin/python3"; cd "$1"; prompt; print -r -- "$_dotfiles_m
         self.assertEqual(result.stdout.splitlines(), [
             'mise integration: degraded', 'JSON parser: unavailable', 'last discovery: unavailable'])
         self.assertEqual(self.mise_calls('ls'), [])
+
+    def test_mise_json_parser_must_be_independent(self):
+        self.mise_fixture(parser=False)
+        local_bin = self.home / '.local/bin'
+        local_bin.mkdir(parents=True)
+        project = self.mise_project(self.work / 'project', self.mise_install('zig', '1.0'))
+        # A jq that a project provides, and one that is a mise shim, are not
+        # parsers even from ~/.local/bin, so python3 is used. Its link stays in
+        # ~/.local, and the file that it leads to runs.
+        (project / 'bin').mkdir()
+        (project / 'bin/jq').write_text('#!/bin/sh\ntouch "$HOME/project-jq-ran"\n')
+        (project / 'bin/jq').chmod(0o755)
+        (self.mise_root / 'shims').mkdir()
+        (self.mise_root / 'shims/jq').symlink_to(self.mise)
+        interpreter = self.home / '.local/opt/python/bin/python3.12'
+        interpreter.parent.mkdir(parents=True)
+        interpreter.write_text(f'#!/bin/sh\necho "$0" >> "$HOME/parser-ran"\nexec {shlex.quote(sys.executable)} "$@"\n')
+        interpreter.chmod(0o755)
+        (local_bin / 'python3').symlink_to('../opt/python/bin/python3.12')
+        status = PROMPT + 'cd "$1"; prompt; mise-status | sed -n "1p;5,6p"'
+        for target in (project / 'bin/jq', self.mise_root / 'shims/jq'):
+            with self.subTest(jq=target):
+                (local_bin / 'jq').unlink(missing_ok=True)
+                (local_bin / 'jq').symlink_to(target)
+                self.mise_log.unlink(missing_ok=True)
+                result = self.run_command([self.zsh, '-dic', status, 'startup', str(project)])
+                self.assertEqual(result.stdout.splitlines(), [
+                    'mise integration: active', f'JSON parser: {local_bin}/python3', 'last discovery: valid'])
+                # mise never ran as jq.
+                self.assertFalse([call for call in self.mise_calls() if '<-r>' in call])
+                self.assertFalse((self.home / 'project-jq-ran').exists())
+        self.assertEqual(set((self.home / 'parser-ran').read_text().splitlines()), {str(interpreter)})
+
+        # A link to a file owned by root may leave the prefix. When the parser
+        # fails, the query fails without adding anything.
+        (local_bin / 'jq').unlink()
+        (local_bin / 'jq').symlink_to('/bin/sh')
+        result = self.run_command([self.zsh, '-dic', status + '; print -r -- "${MANPATH##*zig*}"',
+                                   'startup', str(project)])
+        self.assertEqual(result.stdout.splitlines(), [
+            'mise integration: failed', f'JSON parser: {local_bin}/jq', 'last discovery: failed',
+            f'{self.home}/.local/share/man:'])
+        (local_bin / 'jq').unlink()
+
+        # Malformed or unexpected JSON fails the same way.
+        for text in ('not json', '{"zig": "1.0"}', '[]', '{"zig": [1]}'):
+            with self.subTest(json=text):
+                (project / '.fixture-json').write_text(text)
+                result = self.run_command([self.zsh, '-dic', status, 'startup', str(project)])
+                self.assertEqual(result.stdout.splitlines(), [
+                    'mise integration: failed', f'JSON parser: {local_bin}/python3', 'last discovery: failed'])
 
     def test_mise_search_paths_keep_existing_semantics(self):
         self.mise_fixture()
@@ -2923,10 +3074,7 @@ DOTFILES_MISE_COMPLETIONS=0; refresh-mise >/dev/null 2>&1; print -r -- "${_comps
     def test_mise_prompts_start_no_processes_and_deactivation_cleans_up(self):
         self.mise_fixture()
         # Record every parser run as well.
-        parser = self.home / '.local/bin/python3'
-        parser.unlink()
-        parser.write_text(f'#!/bin/sh\necho parser >> "$TEST_MISE_LOG"\nexec {shlex.quote(sys.executable)} "$@"\n')
-        parser.chmod(0o755)
+        self.mise_parser(log=True)
         one = self.mise_project(self.work / 'one', self.mise_install('zig', '1.0'))
         two = self.mise_project(self.work / 'two', self.mise_install('zig', '2.0'))
         script = PROMPT + '''
@@ -3107,9 +3255,7 @@ print -r -- "${${MANPATH%:}##*:} ${_comps[zig]-none}"
         state = self.root / 'mise state'
         self.env.update(MISE_DATA_DIR=str(state / 'data'), MISE_CONFIG_DIR=str(state / 'config'),
                         MISE_CACHE_DIR=str(state / 'cache'), MISE_STATE_DIR=str(state / 'state'))
-        local_bin = self.home / '.local/bin'
-        local_bin.mkdir(parents=True)
-        (local_bin / 'python3').symlink_to(sys.executable)
+        self.mise_parser()
         mise = self.add_command('mise')
         projects = []
         for version in ('0.1.0', '0.2.0'):
@@ -3135,6 +3281,7 @@ print -r -- "${${MANPATH%:}##*:} ${_comps[zig]-none}"
 show() {
     local -x PATH=$PATH:/usr/bin:/bin:/usr/sbin:/sbin
     print -r -- "$1 man $(man -w zig 2>&1)"
+    print -r -- "$1 manpath $MANPATH"
     (( ! $+commands[info] )) || print -r -- "$1 info $(info --file=zig --output=- 2>&1 | grep 'fixture manual')"
     print -r -- "$1 completion ${_comps[zig]-none} ${functions_source[_zig]-none}"
 }
@@ -3157,6 +3304,10 @@ mise-status | sed -n 2p
                 for label, version in (('one', '0.1.0'), ('two', '0.2.0')):
                     man = next(line for line in lines if line.startswith(f'{label} man '))
                     self.assertRegex(man, rf'{re.escape(version)}.*/man1/zig\.1$')
+                    # man-db also derives directories from PATH, so check what dotfiles added.
+                    manpath = next(line for line in lines if line.startswith(f'{label} manpath '))
+                    self.assertIn(f'/installs/zig/{version}/share/man:', manpath)
+                    self.assertNotIn(f'/installs/zig/{"0.2.0" if version == "0.1.0" else "0.1.0"}/', manpath)
                     completion = next(line for line in lines if line.startswith(f'{label} completion '))
                     self.assertRegex(completion, rf'^{label} completion _zig .*{re.escape(version)}.*/_zig$')
                     if has_info:
@@ -3167,12 +3318,13 @@ mise-status | sed -n 2p
         mise.symlink_to(real)
         del self.env['DOTFILES_MISE_BIN']
 
-        # An earlier activation stays. The mise function it defines identifies
-        # the same executable, and an executable of another version is not used.
+        # An earlier activation stays, and its mise function names the real
+        # executable, which dotfiles then uses. Another file is not used.
         (self.home / '.zshenv.path').write_text('[[ ! -o interactive ]] || eval "$(mise activate zsh)"\n')
         result = self.run_command([self.zsh, '-dic', script, 'startup', *projects])
         lines = result.stdout.splitlines()
-        self.assertEqual(lines[-1], f'executable: {mise} (from PATH)', result.stderr)
+        selected = re.fullmatch(r'executable: (.*) \(from activation\)', lines[-1])
+        self.assertTrue(selected and os.path.samefile(selected[1], real), (lines[-1], result.stderr))
         self.assertRegex(next(line for line in lines if line.startswith('two man ')), r'0\.2\.0.*/man1/zig\.1$')
         other = self.work / 'other bin/mise'
         other.parent.mkdir()
@@ -3183,7 +3335,7 @@ mise-status | sed -n 2p
 cd "$1"; prompt; print -r -- "${+__DOTFILES_MISE_MANPATH} $(mise-status | sed -n 1p)"
 ''', 'startup', projects[0]])
         self.assertEqual(result.stdout, '0 mise integration: degraded\n')
-        self.assertIn(f"but {other} reports '1999.1.1", result.stderr)
+        self.assertIn(f', which is not the file in DOTFILES_MISE_BIN={other}', result.stderr)
         del self.env['DOTFILES_MISE_BIN']
         (self.home / '.zshenv.path').unlink()
 

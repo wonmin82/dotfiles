@@ -660,25 +660,39 @@ runs `mise activate zsh` with it, as before. An invalid or untrusted
 back to another executable.
 
 An activation that ran before `.zshrc`, or that you run by hand later, takes
-precedence and is never repeated. mise offers no interface that names the
-executable of an activation, so dotfiles runs `mise --version` through the
-`mise` function that the activation defines, which calls that executable, and
-compares the result with the selected executable. Only the same version
-counts as the same executable. Otherwise, or when the activation defines no
-`mise` function, mise keeps working, dotfiles adds no manual pages, Info files
-or completions, prints one diagnostic and reports the shell as degraded. When
-the `mise` function changes, the next prompt or `refresh-mise` checks again.
+precedence over `DOTFILES_MISE_BIN` and `PATH` and is never repeated. mise
+names the executable of an activation only in the activation code: the
+`mise` function that it defines runs `command EXECUTABLE`. Dotfiles reads that
+absolute path with Zsh's own word splitting, without interpreting the rest of
+the activation, and runs its queries and the completion for mise with that
+executable, so they match the activation even when another mise comes first
+on `PATH`. When `DOTFILES_MISE_BIN` is set, it must name the same file.
+Executables are compared as files, so two links to one executable match, and
+a copy that reports the same version does not; dotfiles never asks for a
+version. When the function names no single absolute executable, the
+executable is not trusted, or `DOTFILES_MISE_BIN` names another file, mise
+keeps working, dotfiles adds no manual pages, Info files or completions,
+prints one diagnostic and reports the shell as degraded. When the `mise`
+function changes, the next prompt or `refresh-mise` selects again.
 
-Dotfiles runs only executables that untrusted users cannot change: mise and
-the JSON parser below. Trusted are root and you, and for group write also the
-root group and your groups, as in a Homebrew prefix. The path must be absolute
-and name an executable regular file. A link there must belong to a trusted
-user. The file and every directory that holds it, the link or one of their
-directories, with links resolved, must belong to a trusted user and must not
-be writable by another group or by everyone, except a root-owned sticky
-directory such as `/tmp`. Relative `PATH` entries, project directories and
-shims are never used for the parser. Each run checks again, but a check cannot
-rule out a later change.
+Dotfiles runs only executables that untrusted users cannot change or redirect:
+mise and the JSON parser below. Trusted are root and you, and for group write
+also the root group and your groups, as in a Homebrew prefix. The path must be
+absolute. Dotfiles follows it one name at a time, as the system does, through
+every link, relative or absolute, to a file or a directory, such as
+Homebrew's `bin/mise` to `../Cellar/mise/VERSION/bin/mise` or a Linux
+alternatives link. Every directory on the way and the file must belong to a
+trusted user and must not be writable by another group or by everyone, except
+a root-owned sticky directory such as `/tmp`. Every link must belong to a
+trusted user. The file must be an executable regular file. A broken link, a
+link cycle and more than 40 links fail. Reading a link needs Zsh's
+`zsh/stat` module, which standard Zsh builds include and `compinit` already
+loads. Dotfiles then runs the file that it checked, with links resolved,
+under the selected name, because mise decides by that name whether it acts as
+a shim. `mise activate zsh` therefore still writes the selected path, such as
+`/opt/homebrew/bin/mise`, into the activation, which keeps working when a
+package manager moves that link to a new version. Each run checks again, but
+a check describes one moment and does not rule out a later change or a race.
 
 mise keeps tool installation, version selection, `PATH`, trust, project
 environments, shims and its own resources, such as the man pages and
@@ -696,19 +710,26 @@ installations and uses the result for all three resources. It parses the JSON
 with a trusted `jq` or, failing that, a trusted `python3` from the standard
 user, Homebrew or system directories on `PATH` (`~/.local/bin`,
 `$HOMEBREW_PREFIX/bin`, `/usr/bin` and the others listed in `.zshenv`), never
-with a shim or another directory. It uses the exact installation paths that
-mise reports, also for custom data directories and linked installations, and
-orders them by actual `PATH` precedence. An installation counts only when an
-entry on `PATH` lies inside it, which confirms that the native environment
-uses it. Otherwise, for example after a configuration change before mise
-updates `PATH`, its resources are not used and `mise-status` reports it.
-System versions, missing installations and inactive or uninstalled versions
-are skipped. Besides each installation path, the
-nested prefixes are its `usr` directory and the parent of every active `bin`
-directory on `PATH` inside it, such as `.deno` for `.deno/bin`. Directories
-are deduplicated, must stay inside the installation, and are never searched
-recursively. Other layouts are not supported. Without a trusted parser, the
-active tools are not discovered and the shell works as before.
+from another directory. The file that a parser's links lead to must not be
+mise, as it is for a mise shim, and unless root owns it, it must stay inside
+the prefix of that standard directory, such as Homebrew's Cellar for
+`/opt/homebrew/bin/jq` or `~/.local/share/uv` for `~/.local/bin/python3`. A
+link into a project or another tree is skipped, and the next candidate is
+tried.
+
+It uses the exact installation paths that mise reports, also for custom data
+directories and linked installations, and orders them by actual `PATH`
+precedence. An installation counts only when an entry on `PATH` lies inside
+it, which confirms that the native environment uses it. Otherwise, for example
+after a configuration change before mise updates `PATH`, its resources are not
+used and `mise-status` reports it. System versions, missing installations and
+inactive or uninstalled versions are skipped. Besides each installation path,
+the nested prefixes are its `usr` directory and the parent of every active
+`bin` directory on `PATH` inside it, such as `.deno` for `.deno/bin`.
+Directories are deduplicated, must stay inside the installation, and are
+never searched recursively. Other layouts are not supported. Without a
+trusted parser, the active tools are not discovered and the shell works as
+before.
 
 ### Manual and Info paths
 
@@ -829,7 +850,7 @@ Both commands derive the state from the same facts of the shell:
 Settings that you turn off and tools without resources are no limitation.
 `refresh-mise` prints the state and returns 0 when it is `active`, 1 otherwise
 with the reasons, and 2 for invalid arguments. When mise was activated anew, it
-checks the executable again. It never installs or updates anything, runs no
+selects the executable again. It never installs or updates anything, runs no
 extra native environment update, and leaves mise settings, caches, trust and
 the checks above unchanged. `mise-status` prints the state, the executable and
 where it came from, the activation, the active installations with their
@@ -857,10 +878,11 @@ succeeds.
 | mise 2025.3 or later | Activation selects the initial tools, so Python, `uv` and the optional CLI tools see them during startup |
 | mise 2024.12 or earlier | The first prompt selects the tools, and dotfiles adds the resources then |
 | Unknown hook names | Only startup and `refresh-mise` update the resources, and `mise-status` reports it |
-| mise activated before `.zshrc` | Dotfiles keeps the activation and adds resources only when the selected executable reports the same version through the activation's `mise` function. Two different builds of one version are not told apart |
+| mise activated before `.zshrc` | Dotfiles keeps the activation and uses the executable that its `mise` function runs. `DOTFILES_MISE_BIN`, when set, must name the same file. A `mise` function that names no single absolute executable leaves the supplemental features off |
 | Order of native completions unknown | No package completions; the completion for mise still works |
 | No trusted `jq` or `python3` in a standard directory, or a mise without the JSON listing | No discovery. Activation and the completion for mise still work |
-| A mise executable that untrusted users can change | Not used, and mise is not activated by dotfiles |
+| A mise executable that untrusted users can change or redirect | Not used, and mise is not activated by dotfiles |
+| Links without `zsh/stat` | A path through a link cannot be checked, so it is not used |
 | Shims | A command that runs through a shim gets no package completion |
 | Zsh before 5.4 | No package completions, because ownership needs `functions_source` |
 
