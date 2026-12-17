@@ -649,17 +649,16 @@ if (( $+commands[brew] )); then
 	export HOMEBREW_NO_ASK=TRUE
 fi
 
-# mise configurations
-if [[ -o interactive ]] && (( $+commands[mise] && ! $+functions[_mise_hook] )); then
-	() {
-		local mise_init
-		local activate_shims=${MISE_ACTIVATE_SHIMS-false}
-		if mise_init=$(MISE_ACTIVATE_SHIMS=$activate_shims command mise activate zsh 2>/dev/null); then
-			# Keep existing PATH precedence while mise adds the active tool directories.
-			typeset -gx MISE_ACTIVATE_SHIMS=$activate_shims
-			eval "$mise_init" || :
-		fi
-	}
+# mise activation and the manual, Info and completion directories of its
+# active tools. mise.zsh sets _dotfiles_mise_initial_env when activation has
+# already selected the initial tools.
+if (( $+commands[mise] || $+functions[_mise_hook] )) || [[ -n ${DOTFILES_MISE_BIN-} ]]; then
+	if [[ -f "${ZDOTDIR-$HOME}/mise.zsh" && -r "${ZDOTDIR-$HOME}/mise.zsh" ]]; then
+		builtin source "${ZDOTDIR-$HOME}/mise.zsh" || :
+	else
+		print -ru2 -- "dotfiles: ${ZDOTDIR-$HOME}/mise.zsh is missing, so mise is not activated. Restore it with the dotfiles installer and start a new Zsh session."
+		_dotfiles_startup_error=1
+	fi
 fi
 #}}}
 
@@ -685,7 +684,7 @@ if [[ -o interactive ]]; then
 	}
 
 	autoload -Uz add-zsh-hook
-	if (( $+functions[_mise_hook] )); then
+	if (( $+functions[_mise_hook] && ! ${_dotfiles_mise_initial_env:-0} )); then
 		# mise can add tool directories in its first precmd hook.
 		add-zsh-hook precmd __dotfiles_uv_completions
 	else
@@ -717,7 +716,8 @@ function __dotfiles_python_environment()
 	fi
 }
 
-if (( $+functions[_mise_hook] && ( ! ${+VIRTUALENV_PYTHON} || ! ${+VIRTUALENVWRAPPER_PYTHON} ) )); then
+if (( $+functions[_mise_hook] && ! ${_dotfiles_mise_initial_env:-0} &&
+		( ! ${+VIRTUALENV_PYTHON} || ! ${+VIRTUALENVWRAPPER_PYTHON} ) )); then
 	# Select python3 once, after mise selects the initial tools in its first precmd hook.
 	add-zsh-hook precmd __dotfiles_python_environment
 else

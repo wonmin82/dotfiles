@@ -1,7 +1,9 @@
+import json
 import os
 import re
 import shlex
 import shutil
+import sys
 from pathlib import Path
 
 from support import IsolatedTest, ROOT, snapshot_tree
@@ -23,6 +25,83 @@ USER_UPDATE_CALLS = (
     'update-plugins',
     'vim <+try | call DeinUpdate() | catch | echomsg v:exception | cquit | endtry +qall>',
 )
+# A mise stand-in. Supplemental queries must run offline, without automatic
+# installation and with confirmations off. Activation must not see those settings.
+MISE_MOCK = r'''
+{ printf 'mise'; printf ' <%s>' "$@"; printf '\n'; } >> "$TEST_MISE_LOG"
+supplemental() {
+    [[ ${MISE_OFFLINE-} == true && ${MISE_AUTO_INSTALL-} == false && ${MISE_YES-} == false ]] || exit 97
+}
+case "$*" in
+    'activate zsh')
+        [[ ${MISE_OFFLINE-unset} == unset && ${MISE_ACTIVATE_SHIMS-} == "${TEST_MISE_SHIMS:-false}" ]] || exit 96
+        [[ $TEST_MISE_LAYOUT != fail ]] || exit 1
+        cat "$TEST_MISE_SCRIPTS/$TEST_MISE_LAYOUT"
+        ;;
+    'ls --current --installed --json')
+        supplemental
+        [[ ! -e .fixture-fail ]] || exit 1
+        if [[ -r .fixture-json ]]; then cat .fixture-json; else printf '{}\n'; fi
+        ;;
+    'completion zsh')
+        supplemental
+        case ${TEST_MISE_COMPLETION:-ok} in
+            fail) exit 1 ;;
+            other) printf '%s\n' '#compdef other' '_mise() { REPLY=other; }' ;;
+            syntax) printf '%s\n' '#compdef mise' 'if then' ;;
+            *)
+                # Like the real script, it defines _mise and runs it when autoloaded.
+                printf '%s\n' '#compdef mise' "_mise() { REPLY=mise-${TEST_MISE_COMPLETION:-ok}; }" \
+                    'if [[ $funcstack[1] == _mise ]]; then _mise "$@"; else compdef _mise mise; fi'
+                ;;
+        esac
+        ;;
+    *) exit 98 ;;
+esac
+'''
+# Like hook-env, the hook selects the tools listed in the current directory
+# and composes MANPATH there. As mise does with its own record, it first
+# restores the value it changed, whatever was added to it since.
+MISE_HOOK = r'''
+_mise_hook() {
+    print -r -- 'mise <hook-env>' >> "$TEST_MISE_LOG"
+    if (( ${+__FIXTURE_MANPATH_OLD} )); then
+        if [[ $__FIXTURE_MANPATH_OLD == 0: ]]; then unset MANPATH; else export MANPATH=${__FIXTURE_MANPATH_OLD#1:}; fi
+        unset __FIXTURE_MANPATH_OLD
+    fi
+    local -a tools
+    [[ ! -r .fixture-tools ]] || tools=("${(@f)$(<.fixture-tools)}")
+    path=("${tools[@]}" "${(@)path:#${(b)TEST_MISE_ROOT}/*}")
+    if [[ -r .fixture-native-man ]]; then
+        export __FIXTURE_MANPATH_OLD=${+MANPATH}:${MANPATH-}
+        export MANPATH=$(<.fixture-native-man):${MANPATH-}
+    fi
+}
+'''
+MISE_LAYOUTS = {
+    # mise 2026.6 and later.
+    'modern': MISE_HOOK + '''
+_mise_hook_precmd() { _mise_hook --reason precmd; }
+_mise_hook_chpwd() { _mise_hook --reason chpwd; }
+autoload -Uz add-zsh-hook
+add-zsh-hook precmd _mise_hook_precmd
+add-zsh-hook chpwd _mise_hook_chpwd
+_mise_hook --force
+''',
+    # mise 2024.12 and earlier select the tools at the first prompt.
+    'legacy': MISE_HOOK + '''
+typeset -ag precmd_functions chpwd_functions
+precmd_functions=(_mise_hook $precmd_functions)
+chpwd_functions=(_mise_hook $chpwd_functions)
+''',
+    'nohooks': MISE_HOOK + '_mise_hook\n',
+    'evalfail': MISE_HOOK + 'false\n',
+}
+# Run the prompt hooks as Zsh does before a prompt, and count logged calls.
+PROMPT = '''
+prompt() { local hook; for hook in $precmd_functions; do $hook; done; }
+calls() { local -a lines=("${(@f)$(<$TEST_MISE_LOG)}"); print -r -- ${#${(M)lines:#*<$1>*}}; }
+'''
 
 
 class ZshRegression(IsolatedTest):
@@ -2127,6 +2206,658 @@ print -r -- "${VIRTUALENV_PYTHON-unset}|${VIRTUALENVWRAPPER_PYTHON-unset}"
                 self.assertEqual(result.stdout.splitlines(), [startup, prompt])
                 calls = trace.read_text().splitlines()
                 self.assertEqual(calls, [call if call != 'unset' else '' for call in wrapper_calls])
+
+    def mise_fixture(self, layout='modern', *, parser=True, startup=True):
+        # The fixture tools live in a custom data directory whose path has a space.
+        if startup:
+            self.isolate_startup()
+        self.mise_root = self.work / 'mise data'
+        self.mise_log = self.home / 'mise-calls'
+        scripts = self.fixtures / 'mise'
+        scripts.mkdir()
+        for name, code in MISE_LAYOUTS.items():
+            (scripts / name).write_text(code)
+        self.env.update(TEST_MISE_ROOT=str(self.mise_root), TEST_MISE_LOG=str(self.mise_log),
+                        TEST_MISE_LAYOUT=layout, TEST_MISE_SCRIPTS=str(scripts))
+        self.mise = self.mock_command('mise', MISE_MOCK)
+        if parser:
+            # Discovery uses a parser from a standard directory such as ~/.local/bin.
+            local_bin = self.home / '.local/bin'
+            local_bin.mkdir(parents=True, exist_ok=True)
+            (local_bin / 'python3').symlink_to(sys.executable)
+
+    def mise_install(self, tool, version, *commands, man=True, info=True, completion=True):
+        root = self.mise_root / 'installs' / tool / version
+        (root / 'bin').mkdir(parents=True)
+        for command in commands or (tool,):
+            executable = root / 'bin' / command
+            executable.write_text('#!/bin/sh\n')
+            executable.chmod(0o755)
+            if completion:
+                site = root / 'share/zsh/site-functions'
+                site.mkdir(parents=True, exist_ok=True)
+                (site / f'_{command}').write_text(f'#compdef {command}\nREPLY={command}-{version}\n')
+        if man:
+            (root / 'share/man/man1').mkdir(parents=True)
+        if info:
+            (root / 'share/info').mkdir(parents=True)
+        return root
+
+    @staticmethod
+    def mise_entry(root, version=None, **fields):
+        return {'version': version or root.name, 'requested_version': version or root.name,
+                'install_path': str(root), 'installed': True, 'active': True, **fields}
+
+    def mise_project(self, directory, *roots, data=None, extra_path=(), native_man=None):
+        # roots are in PATH order. mise lists them by version, which differs here.
+        directory.mkdir(parents=True, exist_ok=True)
+        entries = [*extra_path, *(f'{root}/bin' for root in roots)]
+        (directory / '.fixture-tools').write_text(''.join(f'{entry}\n' for entry in entries))
+        if data is None:
+            data = {}
+            for root in sorted(roots, key=lambda root: root.name):
+                data.setdefault(root.parent.name, []).append(self.mise_entry(root))
+        (directory / '.fixture-json').write_text(json.dumps(data))
+        if native_man is not None:
+            (directory / '.fixture-native-man').write_text(native_man)
+        return directory
+
+    def mise_calls(self, kind=None):
+        calls = self.mise_log.read_text().splitlines() if self.mise_log.exists() else []
+        return [call for call in calls if kind is None or call.startswith(f'mise <{kind}>')]
+
+    def test_mise_absent_or_noninteractive_adds_nothing(self):
+        self.isolate_startup()
+        for cmd in ('uv', 'uvx'):
+            self.mock_command(cmd, f"printf '%s\\n' 'compdef _files {cmd}'")
+        # Without mise, nothing of the integration exists and uv completion is immediate.
+        result = self.run_command([self.zsh, '-dic', '''
+print -r -- "${+_dotfiles_mise} ${+functions[refresh-mise]} ${+functions[mise-status]}"
+print -r -- "${(k)functions[(I)__dotfiles_mise_*]}|${(@M)precmd_functions:#*mise*}|${(@M)chpwd_functions:#*mise*}"
+print -r -- "${+__DOTFILES_MISE_MANPATH} ${+__DOTFILES_MISE_INFOPATH} ${_comps[uv]} ${_comps[uvx]}"
+print -r -- "$MANPATH|$INFOPATH"
+'''])
+        self.assertEqual(result.stdout.splitlines(), [
+            '0 0 0', '||', '0 0 _files _files',
+            f'{self.home}/.local/share/man:|{self.home}/.local/share/info:'])
+        self.assertEqual(result.stderr, '')
+        # A non-interactive shell neither activates mise nor loads the module.
+        self.mise_fixture(startup=False)
+        result = self.run_command([self.zsh, '-dc', '''
+source "$ZDOTDIR/.zshrc"; source "$ZDOTDIR/mise.zsh"
+print -r -- "${+_dotfiles_mise} ${+functions[_mise_hook]}"
+'''])
+        self.assertEqual((result.stdout, result.stderr), ('0 0\n', ''))
+        self.assertEqual(self.mise_calls(), [])
+
+    def test_mise_executable_discovery_and_activation(self):
+        self.mise_fixture()
+        status = PROMPT + '''
+print -r -- "${(j: :)${(@M)precmd_functions:#*mise*}} | ${(j: :)${(@M)chpwd_functions:#*mise*}} | $_dotfiles_mise_initial_env"
+mise-status | sed -n '1,4p;6p'
+'''
+        hooks = '__dotfiles_mise_before _mise_hook_precmd __dotfiles_mise_after | ' \
+                '__dotfiles_mise_before _mise_hook_chpwd __dotfiles_mise_after | 1'
+        # mise from PATH. mise 2026.6 and later select the initial tools during
+        # activation, and sourcing the module again changes nothing.
+        result = self.run_command([self.zsh, '-dic', status + 'source "$ZDOTDIR/mise.zsh"; prompt; ' + status])
+        expected = [hooks, 'mise integration: active', f'executable: {self.mise} (from PATH)',
+                    'activation: dotfiles, initial environment: verified, MISE_ACTIVATE_SHIMS=false',
+                    'update boundary: verified', 'last discovery: empty']
+        self.assertEqual(result.stdout.splitlines(), expected * 2)
+        self.assertEqual((result.stderr, len(self.mise_calls('activate'))), ('', 1))
+        # An explicit shims setting stays as set.
+        self.env['TEST_MISE_SHIMS'] = self.env['MISE_ACTIVATE_SHIMS'] = 'true'
+        self.run_command([self.zsh, '-dic', '[[ $MISE_ACTIVATE_SHIMS == true && -n $functions[_mise_hook] ]]'])
+        del self.env['TEST_MISE_SHIMS'], self.env['MISE_ACTIVATE_SHIMS']
+
+        # DOTFILES_MISE_BIN selects an executable outside PATH, also through a link.
+        installed = self.work / 'tools dir/mise'
+        installed.parent.mkdir()
+        shutil.copy2(self.mise, installed)
+        link = self.work / 'links/mise'
+        link.parent.mkdir()
+        link.symlink_to(installed)
+        self.mise.unlink()
+        self.env['DOTFILES_MISE_BIN'] = str(link)
+        result = self.run_command([self.zsh, '-dic', status])
+        self.assertEqual(result.stdout.splitlines()[:3],
+                         [hooks, 'mise integration: active', f'executable: {link} (from DOTFILES_MISE_BIN)'])
+
+        # An invalid explicit setting is an error, and the mise on PATH is not used.
+        self.mise = self.mock_command('mise', MISE_MOCK)
+        writable = self.work / 'writable/mise'
+        writable.parent.mkdir()
+        shutil.copy2(self.mise, writable)
+        writable.chmod(0o777)
+        self.mise_log.unlink()
+        for value in ('links/mise', str(self.work / 'missing/mise'), str(self.work / 'links'), str(writable)):
+            with self.subTest(value=value):
+                self.env['DOTFILES_MISE_BIN'] = value
+                result = self.run_command([self.zsh, '-dic', PROMPT + '''
+prompt; prompt
+print -r -- "${+functions[_mise_hook]} ${(j: :)${(@M)precmd_functions:#*mise*}}"
+mise-status | sed -n '1,2p'
+'''])
+                self.assertEqual(result.stdout.splitlines(), [
+                    '0 ', 'mise integration: failed', 'executable: unknown (from none)'])
+                self.assertEqual(result.stderr.count(f'DOTFILES_MISE_BIN={value} is not'), 1, result.stderr)
+                self.assertEqual(self.mise_calls(), [])
+        del self.env['DOTFILES_MISE_BIN']
+
+        # mise that was activated earlier is not activated again.
+        (self.home / '.zshenv.path').write_text(
+            '[[ ! -o interactive ]] || eval "$(MISE_ACTIVATE_SHIMS=false mise activate zsh)"\n')
+        result = self.run_command([self.zsh, '-dic', status])
+        self.assertEqual(result.stdout.splitlines()[1:4], [
+            'mise integration: active', f'executable: {self.mise} (from PATH)',
+            'activation: existing, initial environment: unknown, MISE_ACTIVATE_SHIMS=unset'])
+        self.assertEqual(len(self.mise_calls('activate')), 1)
+        (self.home / '.zshenv.path').unlink()
+
+        # mise 2024.12 and earlier select the tools at the first prompt, so
+        # discovery and the Python selection wait for it.
+        self.mise_log.unlink()
+        self.env['TEST_MISE_LAYOUT'] = 'legacy'
+        result = self.run_command([self.zsh, '-dic', status + '''
+print -r -- "before: $(calls ls) ${+functions[__dotfiles_python_environment]}"
+prompt; prompt
+print -r -- "after: $(calls ls) $_dotfiles_mise[discovery]"
+'''])
+        self.assertEqual(result.stdout.splitlines(), [
+            '__dotfiles_mise_before _mise_hook __dotfiles_mise_after | '
+            '__dotfiles_mise_before _mise_hook __dotfiles_mise_after | 0',
+            'mise integration: active', f'executable: {self.mise} (from PATH)',
+            'activation: dotfiles, initial environment: deferred, MISE_ACTIVATE_SHIMS=false',
+            'update boundary: verified', 'last discovery: not run', 'before: 0 1', 'after: 1 empty'])
+
+        # Without a recognized hook, only startup and refresh-mise update the resources.
+        self.env['TEST_MISE_LAYOUT'] = 'nohooks'
+        result = self.run_command([self.zsh, '-dic', status + 'refresh-mise; print -r -- "refresh $?"'])
+        self.assertIn('mise integration: degraded', result.stdout)
+        self.assertIn('update boundary: unavailable', result.stdout)
+        self.assertIn('refresh 1', result.stdout)
+        self.assertIn('only startup and refresh-mise update the resources', result.stderr)
+
+        # Activation failures stop the integration without stopping the shell.
+        for layout, message in (('fail', 'mise activate zsh failed'),
+                                ('evalfail', 'evaluating mise activate zsh failed')):
+            with self.subTest(layout=layout):
+                self.mise_log.unlink(missing_ok=True)
+                self.env['TEST_MISE_LAYOUT'] = layout
+                result = self.run_command([self.zsh, '-dic', PROMPT + '''
+prompt; prompt
+mise-status | sed -n 1p
+print -r -- "${(j: :)${(@M)precmd_functions:#__dotfiles_mise*}} ${+__DOTFILES_MISE_MANPATH} done"
+'''])
+                self.assertEqual(result.stdout.splitlines(), ['mise integration: failed', ' 0 done'])
+                self.assertEqual(result.stderr.count(message), 1, result.stderr)
+                self.assertEqual(self.mise_calls('ls'), [])
+
+        # A missing module is reported, and the rest of the startup continues.
+        self.env['TEST_MISE_LAYOUT'] = 'modern'
+        (self.shell_dir / 'mise.zsh').unlink()
+        result = self.run_command([self.zsh, '-dic', 'print -r -- "${+functions[_mise_hook]} $_dotfiles_zsh_status"'])
+        self.assertEqual(result.stdout, '0 1\n')
+        self.assertIn('mise.zsh is missing, so mise is not activated', result.stderr)
+
+    def test_mise_discovers_active_installations_and_standard_directories(self):
+        self.mise_fixture()
+        installs = self.mise_root / 'installs'
+        old = self.mise_install('zig', '0.1.0')
+        new = self.mise_install('zig', '0.2.0', info=False)
+        # A link that leaves the installation is not used.
+        outside = self.work / 'outside info'
+        outside.mkdir()
+        (new / 'share/info').symlink_to(outside)
+        # Another installation of the same version, as identity layouts allow.
+        variant = self.mise_install('zig', '0.2.0 variant', completion=False)
+        # usr resolves to the installation itself, so its directories are not repeated.
+        other = self.mise_install('fd', '1.0.0', man=False, completion=False)
+        (other / 'usr').symlink_to('.')
+        # Nested prefixes: an active bin directory below the root, and usr.
+        nested = self.mise_install('deno', '1.0', man=False, info=False, completion=False)
+        (nested / '.deno/bin').mkdir(parents=True)
+        (nested / '.deno/share/man').mkdir(parents=True)
+        (nested / 'usr/share/info').mkdir(parents=True)
+        one = self.mise_project(self.work / 'project one', new, variant, old, other, nested,
+                                extra_path=(nested / '.deno/bin',), data={
+            # mise lists versions in its own order, and also system versions,
+            # missing installations and inactive or uninstalled entries.
+            'zig': [self.mise_entry(old), self.mise_entry(new), self.mise_entry(variant, '0.2.0')],
+            'fd': [self.mise_entry(other)],
+            'deno': [self.mise_entry(nested)],
+            'node': [self.mise_entry(installs / 'node/system', 'system')],
+            'gone': [self.mise_entry(installs / 'gone/1.0')],
+            'lazy': [self.mise_entry(installs / 'lazy/2.0', installed=False)],
+            'idle': [self.mise_entry(old, '0.1.0', active=False)],
+        })
+        two = self.mise_project(self.work / 'project two', old)
+        empty = self.mise_project(self.work / 'project empty')
+        failed = self.mise_project(self.work / 'project failed', old)
+        (failed / '.fixture-fail').touch()
+        script = PROMPT + '''
+show() { print -r -- "$1 ${MANPATH-unset} ${INFOPATH-unset} $_dotfiles_mise[discovery]"; }
+cd "$1"; prompt; show one
+mise-status | sed -n '/^active installations/,/^MANPATH/p' | sed '$d'
+cd "$2"; prompt; show two
+cd "$3"; prompt; show empty
+cd "$4"; prompt; show failed
+cd "$2"; prompt; show two
+# An unchanged environment keeps the last verified resources after a failure.
+touch .fixture-fail; refresh-mise >/dev/null 2>&1; show unchanged
+'''
+        result = self.run_command([self.zsh, '-dic', script, 'startup', str(one), str(two), str(empty), str(failed)])
+        man, info = f'{self.home}/.local/share/man', f'{self.home}/.local/share/info'
+        output = result.stdout
+        for path, label in ((variant, 'VARIANT'), (old, 'OLD'), (new, 'NEW'), (other, 'OTHER'), (nested, 'NESTED')):
+            output = output.replace(str(path), label)
+        self.assertEqual(output.splitlines(), [
+            f'one {man}:NESTED/.deno/share/man:NEW/share/man:VARIANT/share/man:OLD/share/man: '
+            f'{info}:NESTED/usr/share/info:VARIANT/share/info:OLD/share/info:OTHER/share/info: partial',
+            'active installations: 5',
+            '  deno 1.0: NESTED (PATH rank 1)', '  zig 0.2.0: NEW (PATH rank 2)',
+            '  zig 0.2.0: VARIANT (PATH rank 3)', '  zig 0.1.0: OLD (PATH rank 4)',
+            '  fd 1.0.0: OTHER (PATH rank 5)',
+            f'two {man}:OLD/share/man: {info}:OLD/share/info: valid',
+            f'empty {man}: {info}: empty',
+            f'failed {man}: {info}: failed',
+            f'two {man}:OLD/share/man: {info}:OLD/share/info: valid',
+            f'unchanged {man}:OLD/share/man: {info}:OLD/share/info: failed',
+        ])
+        self.assertEqual(result.stderr.count('mise could not list the active tools'), 1, result.stderr)
+        (two / '.fixture-fail').unlink()
+
+        # Without a trusted parser, python3 in another PATH directory is not used.
+        (self.home / '.local/bin/python3').unlink()
+        (self.bin / 'python3').symlink_to(sys.executable)
+        self.mise_log.unlink()
+        result = self.run_command([self.zsh, '-dic', 'mise-status | sed -n "1p;5,6p"'])
+        self.assertEqual(result.stdout.splitlines(), [
+            'mise integration: degraded', 'JSON parser: unavailable', 'last discovery: unavailable'])
+        self.assertEqual(self.mise_calls('ls'), [])
+
+    def test_mise_search_paths_keep_existing_semantics(self):
+        self.mise_fixture()
+        root = self.mise_install('zig', '1.0')
+        project = self.mise_project(self.work / 'project', root)
+        man, info = f'{root}/share/man', f'{root}/share/info'
+        kervlo = shlex.quote(f'{self.home}/.local/kervlo/active/share/man')
+        script = PROMPT + '''
+cd "$1"; prompt
+print -r -- "${MANPATH-unset}|${INFOPATH-unset}"
+cd ..; prompt
+print -r -- "${+MANPATH}:${MANPATH-}|${+INFOPATH}:${INFOPATH-}"
+'''
+        # Additions go before a trailing default-search element, or at the end
+        # without one. Unset and empty values, other empty elements, explicit
+        # entries and their order stay as they were.
+        for name, setup, applied, restored in (
+            ('unset', 'unset MANPATH INFOPATH', 'M:|I:', '0:|0:'),
+            ('empty', 'MANPATH= INFOPATH=', 'M:|I:', '1:|1:'),
+            ('trailing', 'MANPATH=/a: INFOPATH=/i:', '/a:M:|/i:I:', '1:/a:|1:/i:'),
+            ('leading', 'MANPATH=:/a INFOPATH=:/i', ':/a:M|:/i:I', '1::/a|1::/i'),
+            ('interior', 'MANPATH=/a::/b INFOPATH=/i::/j', '/a::/b:M|/i::/j:I', '1:/a::/b|1:/i::/j'),
+            ('no default', f'MANPATH={kervlo}:/user/man:/opt/homebrew/share/man INFOPATH=/opt/homebrew/share/info',
+             'K:/user/man:/opt/homebrew/share/man:M|/opt/homebrew/share/info:I',
+             '1:K:/user/man:/opt/homebrew/share/man|1:/opt/homebrew/share/info'),
+            # A directory that is already present is neither added nor removed.
+            ('present', f'MANPATH={shlex.quote(man)}: INFOPATH=/i:{shlex.quote(info)}',
+             'M:|/i:I', '1:M:|1:/i:I'),
+        ):
+            with self.subTest(name=name):
+                (self.home / '.zshenv.path').write_text(setup + '\n')
+                result = self.run_command([self.zsh, '-dic', script, 'startup', str(project)])
+                output = result.stdout.replace(man, 'M').replace(info, 'I')
+                output = output.replace(f'{self.home}/.local/kervlo/active/share/man', 'K')
+                self.assertEqual(output.splitlines(), [applied, restored])
+        (self.home / '.zshenv.path').unlink()
+
+        # Each search path has its own opt-out, also when it changes at runtime.
+        script = PROMPT + '''
+cd "$1"; prompt
+print -r -- "${MANPATH##*:$2*}|${INFOPATH##*:$2*}"
+DOTFILES_MISE_INFOPATH=no; prompt
+print -r -- "${MANPATH##*:$2*}|${INFOPATH##*:$2*}"
+'''
+        self.env['DOTFILES_MISE_MANPATH'] = 'false'
+        result = self.run_command([self.zsh, '-dic', script, 'startup', str(project), str(root)])
+        self.assertEqual(result.stdout.splitlines(), [
+            f'{self.home}/.local/share/man:|', f'{self.home}/.local/share/man:|{self.home}/.local/share/info:'])
+
+    def test_mise_native_restoration_and_inherited_ownership(self):
+        self.mise_fixture()
+        root = self.mise_install('zig', '0.2.0')
+        # Like a packslip root, the native manual directory is inside the installation.
+        native = f'{root}/.packslip/man'
+        project = self.mise_project(self.work / 'native project', root, native_man=native)
+        plain = self.mise_project(self.work / 'plain project', root)
+        child = self.work / 'child.zsh'
+        child.write_text(PROMPT + '''
+print -r -- "child $MANPATH"
+cd ..; prompt
+print -r -- "child left $MANPATH"
+mise-status | sed -n '/^limitations/,/^skipped/p'
+''')
+        script = PROMPT + '''
+cd "$1"; prompt; prompt
+print -r -- "parent $MANPATH"
+"$ZSH_FIXTURE" -di "$3"
+cd ..; prompt
+print -r -- "parent left $MANPATH"
+cd "$2"; prompt
+print -r -- "parent $MANPATH"
+"$ZSH_FIXTURE" -di "$3"
+MANPATH=/user/added:$MANPATH "$ZSH_FIXTURE" -di "$3"
+# An invalid inherited record is ignored and removes nothing.
+__DOTFILES_MISE_MANPATH=$'x\\n'$MANPATH$'\\n'$1/share/man "$ZSH_FIXTURE" -di "$3"
+'''
+        self.env['ZSH_FIXTURE'] = self.zsh
+        result = self.run_command([self.zsh, '-dic', script, 'startup', str(project), str(plain), str(child)])
+        default, ours = f'{self.home}/.local/share/man', f'{root}/share/man'
+        self.assertEqual(result.stdout.splitlines(), [
+            # The native entry stays first, and the native restoration keeps no stale entry.
+            f'parent {native}:{default}:{ours}:',
+            f'child {native}:{default}:{ours}:',
+            f'child left {default}:',
+            'limitations and events: none',
+            f'parent left {default}:',
+            # Where mise does not manage MANPATH, the inherited record lets the
+            # child remove the parent's entry.
+            f'parent {default}:{ours}:',
+            f'child {default}:{ours}:',
+            f'child left {default}:',
+            'limitations and events: none',
+            # A value changed before the child started keeps its entries.
+            f'child /user/added:{default}:{ours}:',
+            f'child left /user/added:{default}:{ours}:',
+            'limitations and events:',
+            '  MANPATH changed after dotfiles added entries, so they were kept',
+            f'child {default}:{ours}:',
+            f'child left {default}:{ours}:',
+            'limitations and events:',
+            '  ignored an invalid __DOTFILES_MISE_MANPATH record',
+        ])
+
+    def test_mise_static_completions_are_validated_and_owned(self):
+        self.mise_fixture()
+        zig1, zig2 = self.mise_install('zig', '0.1.0'), self.mise_install('zig', '0.2.0')
+        multi = self.mise_install('multi', '1.0', 'alpha', 'beta', completion=False)
+        (multi / 'completions').mkdir()
+        (multi / 'completions/_multi').write_text('#compdef alpha beta\nREPLY=multi\n')
+        solo, eps = self.mise_install('solo', '1.0'), self.mise_install('eps', '1.0')
+        # Existing registrations and functions belong to others.
+        gamma, kappa = self.mise_install('gamma', '1.0'), self.mise_install('kappa', '1.0')
+        user = self.work / 'user completions'
+        user.mkdir()
+        (user / '_kappa').write_text('#compdef kappa\nREPLY=user-kappa\n')
+        (self.home / '.zshenv.path').write_text(
+            f'fpath+=({shlex.quote(str(user))})\n_gamma() {{ REPLY=user-gamma; }}\n')
+        # Unexpected declarations, insecure or foreign files and helpers are skipped.
+        bad = self.mise_install('bad', '1.0', completion=False)
+        site = bad / 'share/zsh/site-functions'
+        site.mkdir(parents=True)
+        for name, header in (('_bad1', "#compdef -p 'bad*'"), ('_bad2', '#compdef bad;touch "$HOME/pwned"'),
+                             ('_bad3', '#compdef $(touch "$HOME/pwned")'), ('_bad4', '#compdef -k complete-word ^X^C'),
+                             ('_bad5', '#compdef bad=other')):
+            (site / name).write_text(f'{header}\ntouch "$HOME/pwned"\n')
+        open_dir = self.mise_install('worldw', '1.0')
+        (open_dir / 'share/zsh/site-functions').chmod(0o777)
+        writable = self.mise_install('writable', '1.0')
+        (writable / 'share/zsh/site-functions/_writable').chmod(0o666)
+        outside = self.mise_install('outside', '1.0', completion=False)
+        (outside / 'share/zsh/site-functions').mkdir(parents=True)
+        (self.work / '_outside').write_text('#compdef outside\nREPLY=outside\n')
+        (outside / 'share/zsh/site-functions/_outside').symlink_to(self.work / '_outside')
+        helper = self.mise_install('helper', '1.0')
+        (helper / 'share/zsh/site-functions/_helper_util').write_text('#autoload\n')
+        # The command must run this installation's executable.
+        ghost = self.mise_install('ghost', '1.0', 'ghostbin')
+        (ghost / 'share/zsh/site-functions/_ghost').write_text('#compdef ghost\nREPLY=ghost\n')
+        self.mock_command('ghost', ':')
+        first = self.mise_project(self.work / 'first', zig1, multi, gamma, kappa, bad, open_dir, writable,
+                                  outside, helper, ghost)
+        second = self.mise_project(self.work / 'second', zig2, multi, solo, eps)
+        third = self.mise_project(self.work / 'third')
+        script = PROMPT + '''
+owned() { print -r -- "$1: ${(j: :)${(@ok)_dotfiles_mise_comps}}"; }
+cd "$1"; prompt; owned first
+print -r -- "fpath: ${#${(M)fpath:#$TEST_MISE_ROOT*}} gamma: ${_comps[gamma]-none} kappa: ${_comps[kappa]}"
+_gamma; print -r -- "$REPLY ${+_comps[bad]} ${+_comps[worldw]} ${+_comps[writable]} ${+_comps[outside]} ${+_comps[helper]} ${+_comps[ghost]}"
+mise-status | sed -n '/^skipped:/,$p' | sed "s#$TEST_MISE_ROOT/installs/##"
+_zig; print -r -- "loaded $REPLY"
+cd "$2"; prompt; owned second
+_zig; print -r -- "switched $REPLY"
+# Others change registrations after dotfiles made them.
+compdef _multi omega; compdef _files zig; functions[_eps]='REPLY=native'
+cd "$3"; prompt; owned third
+print -r -- "zig: $_comps[zig] omega: $_comps[omega] ${+functions[_multi]} alpha: ${+_comps[alpha]} beta: ${+_comps[beta]}"
+print -r -- "eps: $_comps[eps] ${functions[_eps]//[[:space:]]} solo: ${+_comps[solo]} ${+functions[_solo]}"
+'''
+        result = self.run_command([self.zsh, '-dic', script, 'startup', str(first), str(second), str(third)])
+        self.maxDiff = None
+        self.assertEqual(result.stdout.splitlines(), [
+            'first: alpha beta ghostbin zig',
+            'fpath: 0 gamma: none kappa: _kappa',
+            'user-gamma 0 0 0 0 0 0',
+            'skipped:',
+            '  unsupported completion declaration in bad/1.0/share/zsh/site-functions/_bad1',
+            '  unsupported completion declaration in bad/1.0/share/zsh/site-functions/_bad2',
+            '  unsupported completion declaration in bad/1.0/share/zsh/site-functions/_bad3',
+            '  unsupported completion declaration in bad/1.0/share/zsh/site-functions/_bad4',
+            '  unsupported completion declaration in bad/1.0/share/zsh/site-functions/_bad5',
+            '  insecure completion directory worldw/1.0/share/zsh/site-functions',
+            '  helper/1.0/share/zsh/site-functions, which needs completion helpers',
+            '  the gamma completion, because _gamma already exists',
+            'loaded zig-0.1.0',
+            'second: alpha beta eps solo zig',
+            'switched zig-0.2.0',
+            'third: ',
+            'zig: _files omega: _multi 1 alpha: 0 beta: 0',
+            'eps: _eps REPLY=native solo: 0 0',
+        ])
+        self.assertFalse((self.home / 'pwned').exists())
+
+    def test_mise_own_completion_is_generated_on_first_use(self):
+        self.mise_fixture()
+        script = '''
+complete() { _mise 2>/dev/null; print -r -- "$1: $? ${REPLY:-none} ${_comps[mise]-none} $(mise-status | sed -n 's/^mise completion: //p')"; }
+print -r -- "registered: ${_comps[mise]-none} $(calls completion)"
+complete first; complete second
+print -r -- "generated: $(calls completion)"
+'''
+        result = self.run_command([self.zsh, '-dic', PROMPT + script])
+        self.assertEqual(result.stdout.splitlines(), [
+            'registered: _mise 0', 'first: 0 mise-ok _mise dotfiles', 'second: 0 mise-ok _mise dotfiles',
+            'generated: 1'])
+
+        # Failed or unusable output removes the completion until refresh-mise --force.
+        for mode in ('fail', 'other', 'syntax'):
+            with self.subTest(mode=mode):
+                self.env['TEST_MISE_COMPLETION'] = mode
+                result = self.run_command([self.zsh, '-dic', PROMPT + '''
+complete() { REPLY=; _mise 2>/dev/null; print -r -- "$1: $? ${REPLY:-none} ${_comps[mise]-none} $(mise-status | sed -n 's/^mise completion: //p')"; }
+complete first; prompt; complete later
+TEST_MISE_COMPLETION=ok; refresh-mise --force >/dev/null 2>&1; complete forced
+'''])
+                self.assertEqual(result.stdout.splitlines(), [
+                    'first: 1 none none failed', 'later: 127 none none failed', 'forced: 0 mise-ok _mise dotfiles'])
+        del self.env['TEST_MISE_COMPLETION']
+
+        # Existing completions and _mise functions are kept, also on --force.
+        user = self.work / 'user completions'
+        user.mkdir()
+        (user / '_mise').write_text('#compdef mise\nREPLY=user-mise\n')
+        calls = len(self.mise_calls('completion'))
+        for setup, expected in (
+            (f'fpath+=({shlex.quote(str(user))})\n', 'user-mise _mise existing (_mise)'),
+            ('_mise() { REPLY=user-function; }\n', 'user-function none none'),
+        ):
+            with self.subTest(setup=setup):
+                (self.home / '.zshenv.path').write_text(setup)
+                result = self.run_command([self.zsh, '-dic', '''
+refresh-mise --force >/dev/null 2>&1; _mise
+print -r -- "$REPLY ${_comps[mise]-none} $(mise-status | sed -n 's/^mise completion: //p')"
+'''])
+                self.assertEqual(result.stdout, expected + '\n')
+        (self.home / '.zshenv.path').unlink()
+        result = self.run_command([self.zsh, '-dic', '''
+functions[_mise]='REPLY=replaced'; refresh-mise --force >/dev/null 2>&1; _mise
+print -r -- "$REPLY $_comps[mise] $(mise-status | sed -n 's/^mise completion: //p')"
+DOTFILES_MISE_COMPLETIONS=off; refresh-mise >/dev/null 2>&1
+print -r -- "${_comps[mise]-none} ${+functions[_mise]}"
+'''])
+        self.assertEqual(result.stdout.splitlines(), ['replaced _mise existing (_mise)', '_mise 1'])
+        self.assertEqual(len(self.mise_calls('completion')), calls)
+
+        # The completion opt-out removes an owned completion and makes no other.
+        self.env['DOTFILES_MISE_COMPLETIONS'] = 'false'
+        result = self.run_command([self.zsh, '-dic', '''
+print -r -- "${_comps[mise]-none}"
+DOTFILES_MISE_COMPLETIONS=true; refresh-mise >/dev/null; print -r -- "$_comps[mise]"
+DOTFILES_MISE_COMPLETIONS=0; refresh-mise >/dev/null 2>&1; print -r -- "${_comps[mise]-none} ${+functions[_mise]}"
+'''])
+        self.assertEqual(result.stdout.splitlines(), ['none', '_mise', 'none 0'])
+
+    def test_mise_prompts_start_no_processes_and_deactivation_cleans_up(self):
+        self.mise_fixture()
+        # Record every parser run as well.
+        parser = self.home / '.local/bin/python3'
+        parser.unlink()
+        parser.write_text(f'#!/bin/sh\necho parser >> "$TEST_MISE_LOG"\nexec {shlex.quote(sys.executable)} "$@"\n')
+        parser.chmod(0o755)
+        one = self.mise_project(self.work / 'one', self.mise_install('zig', '1.0'))
+        two = self.mise_project(self.work / 'two', self.mise_install('zig', '2.0'))
+        script = PROMPT + '''
+mark() { print -r -- "-- $1" >> "$TEST_MISE_LOG"; }
+mark startup
+prompt; prompt; prompt
+mark unchanged
+cd "$1"
+mark chpwd
+prompt
+mark prompt
+prompt
+mark repeated
+cd "$2"; prompt
+mark switched
+# What mise deactivate removes.
+add-zsh-hook -d precmd _mise_hook_precmd; add-zsh-hook -d chpwd _mise_hook_chpwd
+unfunction _mise_hook _mise_hook_precmd _mise_hook_chpwd
+prompt; prompt
+mark deactivated
+print -r -- "$MANPATH ${+_comps[zig]} ${+_comps[mise]} ${(j: :)${(@M)precmd_functions:#*mise*}} $_dotfiles_mise[state]"
+refresh-mise; print -r -- "refresh $?"
+'''
+        result = self.run_command([self.zsh, '-dic', script, 'startup', str(one), str(two)])
+        self.assertEqual(result.stdout.splitlines(), [f'{self.home}/.local/share/man: 0 1  inactive', 'refresh 1'])
+        self.assertIn('mise is not active in this shell', result.stderr)
+        # Each marker names the calls made since the previous one.
+        sections = {name: body for body, name in re.findall(r'(.*?)-- (\w+)\n', self.mise_log.read_text(), re.S)}
+        hook, discovery = 'mise <hook-env>\n', 'mise <ls> <--current> <--installed> <--json>\nparser\n'
+        self.assertEqual(sections['startup'], f'mise <activate> <zsh>\n{hook}{discovery}')
+        self.assertEqual(sections['unchanged'], hook * 3)
+        self.assertEqual(sections['chpwd'], hook + discovery)
+        self.assertEqual(sections['prompt'], hook)
+        self.assertEqual(sections['repeated'], hook)
+        self.assertEqual(sections['switched'], hook + discovery + hook)
+        self.assertEqual(sections['deactivated'], '')
+
+    def test_mise_management_commands(self):
+        self.mise_fixture()
+        root = self.mise_install('zig', '1.0')
+        project = self.mise_project(self.work / 'project', root)
+        script = PROMPT + '''
+cd "$1"; prompt
+refresh-mise extra; print -r -- "usage $?"
+refresh-mise --bad; print -r -- "usage $?"
+mise-status extra; print -r -- "usage $?"
+state() { typeset -x; print -r -- $fpath $precmd_functions $chpwd_functions; typeset -p _comps _dotfiles_mise _dotfiles_mise_comps; }
+before=$(state) calls=$(wc -l < "$TEST_MISE_LOG")
+mise-status > "$HOME/status"
+[[ $before == "$(state)" && $calls == "$(wc -l < "$TEST_MISE_LOG")" ]] && print -r -- read-only
+_zig; print -r -- "$REPLY ${functions[_zig]//[[:space:]]}"
+refresh-mise; print -r -- "refresh $? ${functions[_zig]//[[:space:]]}"
+refresh-mise --force; print -r -- "force $? ${functions[_zig]//[[:space:]]}"
+'''
+        result = self.run_command([self.zsh, '-dic', script, 'startup', str(project)])
+        summary = ('refresh-mise: active (active installations: 1, manual directories added: 1, '
+                   'Info directories added: 1, package completions added: 1)')
+        # --force registers the owned completion again, so its file loads anew.
+        self.assertEqual(result.stdout.splitlines(), [
+            'usage 2', 'usage 2', 'usage 2', 'read-only', 'zig-1.0 REPLY=zig-1.0',
+            summary, 'refresh 0 REPLY=zig-1.0', summary, 'force 0 builtinautoload-XU'])
+        self.assertEqual(result.stderr.count('Usage:'), 3)
+        status = (self.home / 'status').read_text().replace(str(root), 'ROOT').replace(str(self.home), 'HOME')
+        self.assertEqual(status.splitlines(), [
+            'mise integration: active', f'executable: {self.mise} (from PATH)',
+            'activation: dotfiles, initial environment: verified, MISE_ACTIVATE_SHIMS=false',
+            'update boundary: verified', 'JSON parser: HOME/.local/bin/python3', 'last discovery: valid',
+            'active installations: 1', '  zig 1.0: ROOT (PATH rank 1)',
+            'MANPATH entries added: 1', '  ROOT/share/man', 'INFOPATH entries added: 1', '  ROOT/share/info',
+            'mise completion: dotfiles', 'package completions added: 1',
+            '  zig: _zig from ROOT/share/zsh/site-functions/_zig',
+            'settings:', '  DOTFILES_MISE_BIN unset', '  DOTFILES_MISE_MANPATH unset (on)',
+            '  DOTFILES_MISE_INFOPATH unset (on)', '  DOTFILES_MISE_COMPLETIONS unset (on)',
+            'last refresh: prompt: valid', 'limitations and events: none'])
+
+        # Existing commands, aliases and functions with these names stay unchanged.
+        (self.home / '.zshenv.path').write_text(
+            "refresh-mise() { print -r -- user-refresh; }\nalias mise-status='print -r -- user-status'\n")
+        result = self.run_command([self.zsh, '-dic', 'refresh-mise; mise-status; print -rl -- $_dotfiles_mise_events'])
+        self.assertEqual(result.stdout.splitlines(), [
+            'user-refresh', 'user-status', 'refresh-mise already exists and was left unchanged',
+            'mise-status already exists and was left unchanged'])
+
+    def test_mise_cli_and_python_follow_the_initial_tools(self):
+        self.mise_fixture()
+        for command in ('ls', 'cat'):
+            self.add_command(command)
+        tools = self.mise_install('cli', '1.0', 'eza', 'bat', 'fzf', 'python3', completion=False, man=False, info=False)
+        (tools / 'bin/fzf').write_text('''#!/bin/sh
+[ "$*" = --zsh ] || exit 1
+printf '%s\\n' 'fzf_fixture() { :; }'
+for key in completion file-widget cd-widget history-widget; do printf 'zle -N fzf-%s fzf_fixture\\n' "$key"; done
+''')
+        late = self.mise_install('late', '1.0', 'atuin', completion=False, man=False, info=False)
+        (late / 'bin/atuin').write_text("#!/bin/sh\nprintf '%s\\n' 'fixture_search() { :; }' 'zle -N atuin-search fixture_search'\n")
+        self.mise_project(self.work, tools)
+        later = self.mise_project(self.work / 'later', late)
+        (later / 'note').write_text('plain text\n')
+        wrapper = self.home / '.local/bin/virtualenvwrapper.sh'
+        wrapper.write_text('print -r -- "$VIRTUALENVWRAPPER_PYTHON" >>| "$HOME/wrapper-trace"\n')
+        script = PROMPT + '''
+# Before any prompt, the integrations see the tools that mise selected.
+print -r -- "$VIRTUALENV_PYTHON ${aliases[ell]} ${aliases[bcat]} ${widgets[fzf-history-widget]}"
+keys=$(bindkey -L; bindkey -M viins -L) zle=$(zle -l)
+# Another project drops eza, bat, fzf and python3 and adds atuin.
+cd "$1"; prompt; prompt
+print -r -- "${+commands[eza]} ${+commands[bat]} ${+widgets[atuin-search]} $VIRTUALENV_PYTHON"
+ls -d . && cat note
+[[ $keys == "$(bindkey -L; bindkey -M viins -L)" && $zle == "$(zle -l)" ]] && print -r -- 'keys and widgets unchanged'
+'''
+        result = self.run_command([self.zsh, '-dic', script, 'startup', str(later)])
+        python = f'{tools}/bin/python3'
+        self.assertEqual(result.stdout.splitlines(), [
+            f'{python} eza -lh --group-directories-first bat --paging=never user:fzf_fixture',
+            f'0 0 0 {python}', './', 'plain text', 'keys and widgets unchanged'])
+        self.assertEqual((self.home / 'wrapper-trace').read_text(), f'{python}\n')
+        trace = (self.home / 'startup-trace').read_text().split()
+        self.assertEqual(trace[-2:], ['autosuggestions', 'highlighting'])
+
+    def test_mise_shims_restrict_completion_association(self):
+        self.mise_fixture()
+        root = self.mise_install('zig', '1.0')
+        shims = self.mise_root / 'shims'
+        shims.mkdir()
+        (shims / 'zig').write_text('#!/bin/sh\n')
+        (shims / 'zig').chmod(0o755)
+        project = self.mise_project(self.work / 'project', root, extra_path=(shims,))
+        result = self.run_command([self.zsh, '-dic', PROMPT + '''
+cd "$1"; prompt
+print -r -- "${${MANPATH%:}##*:} ${_comps[zig]-none}"
+''', 'startup', str(project)])
+        self.assertEqual(result.stdout, f'{root}/share/man none\n')
 
     def test_mc_sources_only_the_wrapper_of_the_selected_executable(self):
         self.isolate_startup()

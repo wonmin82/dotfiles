@@ -230,7 +230,7 @@ fi
         self.assert_catalog_failure('Invalid HOME-relative destination: ../unsafe-vim-target')
 
     def test_zsh_modules_precede_startup_files_and_follow_file_policy(self):
-        module = self.home / '.zsh/kervlo.zsh'
+        modules = {'kervlo.zsh': self.home / '.zsh/kervlo.zsh', 'mise.zsh': self.home / '.zsh/mise.zsh'}
         # The generic Linux classification avoids host account lookups on macOS runners.
         for kernel, distro in (('Darwin', 'linux'), ('Linux', 'linux'), ('Linux', 'synology')):
             with self.subTest(kernel=kernel, distro=distro):
@@ -242,19 +242,24 @@ fi
                 if kernel == 'Darwin':
                     startup.append(self.home / '.zsh/.zprofile')
                 for path in startup:
-                    self.assertLess(targets.index(str(module)), targets.index(str(path)))
+                    self.assertLess(targets.index(str(modules['kervlo.zsh'])), targets.index(str(path)))
+                # Only .zshrc loads the mise module.
+                self.assertLess(targets.index(str(modules['mise.zsh'])), targets.index(str(startup[0])))
                 self.assertEqual(targets[-1], str(self.home / '.zshenv'))
 
         self.simulate_platform('Linux')
         self.run_installer('zsh')
-        self.assert_file_matches(module, 'zsh/kervlo.zsh')
-        module.write_text('# local change\n')
+        for name, module in modules.items():
+            self.assert_file_matches(module, f'zsh/{name}')
+            module.write_text('# local change\n')
         self.run_installer('zsh')
-        self.assertEqual(module.read_text(), '# local change\n')
+        for module in modules.values():
+            self.assertEqual(module.read_text(), '# local change\n')
         self.run_installer('zsh', '--force')
-        self.assert_file_matches(module, 'zsh/kervlo.zsh')
-        backup = self.backup_runs()[0] / 'home/.zsh/kervlo.zsh'
-        self.assertEqual(backup.read_text(), '# local change\n')
+        for name, module in modules.items():
+            self.assert_file_matches(module, f'zsh/{name}')
+            backup = self.backup_runs()[0] / f'home/.zsh/{name}'
+            self.assertEqual(backup.read_text(), '# local change\n')
 
     def test_zsh_reserves_missing_vim_and_other_static_sources(self):
         checkout = self.copy_checkout()

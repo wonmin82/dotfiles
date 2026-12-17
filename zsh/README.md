@@ -595,12 +595,15 @@ are in use. In each interactive shell, run `/usr/bin/uname -m`,
 
 ## Developer tools and autosuggestions
 
-Interactive Zsh activates `mise` when it finds the executable on `PATH`,
-including Homebrew and `~/.local/bin` installations. mise updates the tool
-versions and environment for the current project as you change directories.
-To keep the existing `PATH` order, the shell defaults `MISE_ACTIVATE_SHIMS` to
-`false` and lets mise add the active tool directories directly. Set
-`MISE_ACTIVATE_SHIMS=true` in your startup environment if you use mise shims.
+Interactive Zsh activates `mise` when it finds the executable on `PATH`, for
+example from Homebrew, MacPorts, an OS package, Cargo or the official
+installer in `~/.local/bin`, or when `DOTFILES_MISE_BIN` names it. mise updates
+the tool versions and environment for the current project as you change
+directories. To keep the existing `PATH` order, the shell defaults
+`MISE_ACTIVATE_SHIMS` to `false` and lets mise add the active tool directories
+directly. Set `MISE_ACTIVATE_SHIMS=true` in your startup environment if you use
+mise shims. [mise integration](#mise-integration) describes the selection and
+the manual, Info and completion directories that dotfiles adds.
 
 mise activates after the base paths, Kervlo and Homebrew, so its tool
 directories come first for the current project. Dotfiles does not add Kervlo
@@ -610,11 +613,14 @@ Zsh sets `VIRTUALENV_PYTHON` and `VIRTUALENVWRAPPER_PYTHON` to the `python3`
 on `PATH` only when they are unset, using a single lookup, and leaves them
 unset when Python is missing. A value that is set, including an empty one,
 stays unchanged, so virtualenvwrapper applies its own handling of an empty
-`VIRTUALENVWRAPPER_PYTHON`, such as its own Python lookup. When mise
-is active and either variable is unset, this runs once at the first prompt,
-after mise selects the initial tools. Otherwise it runs during startup.
-virtualenvwrapper loads in the same step, so with mise it is not available in
-`zsh -ic` commands unless both variables are set beforehand. virtualenvwrapper is sourced inside a
+`VIRTUALENVWRAPPER_PYTHON`, such as its own Python lookup. This runs during
+startup, after mise has selected the initial tools, when mise is absent or its
+activation selects them itself, as mise 2025.3 and later do. With an older
+mise, or one that was activated before `.zshrc`, and either variable unset, it
+runs once at the first prompt instead. virtualenvwrapper loads in the same
+step, so in that case it is not available in `zsh -ic` commands unless both
+variables are set beforehand. Changing projects does not select Python or load
+virtualenvwrapper again. virtualenvwrapper is sourced inside a
 function, so its hooks must use `typeset -g` for variables they want to keep
 global. Values inherited from a parent shell count as set. Unset them before
 starting a shell to select again. `PIP_CONFIG_FILE` and `WORKON_HOME` keep
@@ -623,10 +629,10 @@ their settings.
 Explicit or empty `GOPATH` and any `GOBIN` stay unchanged. Dotfiles does not
 create Go directories. Rust continues to use your `~/.cargo/env`.
 
-At the first prompt, Zsh enables completions for `uv` and `uvx` independently
-when each executable is on `PATH`, including tools made available by mise at
-startup. It reuses completions already registered by Zsh or a package manager.
-On macOS, you can optionally install both tools with Homebrew.
+Zsh enables completions for `uv` and `uvx` independently when each executable
+is on `PATH`, with or without mise, at the same point as the Python selection.
+It reuses completions already registered by Zsh or a package manager. On
+macOS, you can optionally install both tools with Homebrew.
 
 ```zsh
 brew install mise uv
@@ -635,6 +641,191 @@ brew install mise uv
 The managed zsh-autosuggestions plugin tries history first and falls back
 to shell completion. Suggestions are enabled for input up to 80 characters
 and retain the existing `fg=8` style.
+
+## mise integration
+
+Interactive Zsh loads `~/.zsh/mise.zsh` when mise is already active,
+`DOTFILES_MISE_BIN` is set, or mise is on `PATH`. It runs after the
+completion system, Oh My Zsh, the key settings and the options, and before the
+optional CLI tools, autosuggestions and syntax highlighting. Without mise,
+nothing of it is loaded and no hook, variable, cache, command or process is
+added. A missing module leaves mise inactive and prints a diagnostic.
+Non-interactive shells never activate mise, and Synology DSM behaves as before
+unless you install mise there.
+
+The executable comes from, in this order:
+
+1. An activation that ran before `.zshrc`. Dotfiles keeps it, does not
+   activate mise again, and uses the executable selected below for its own
+   queries.
+2. `DOTFILES_MISE_BIN`, an absolute path to the executable or to a link to it.
+3. The `mise` found on `PATH`.
+
+The selected file must be an absolute path to an executable that not everyone
+can write. An invalid `DOTFILES_MISE_BIN` prints an error and leaves mise
+inactive instead of falling back to another executable. Dotfiles runs `mise
+activate zsh` with that executable, as before.
+
+mise keeps tool installation, version selection, `PATH`, trust, project
+environments, shims and its own resources, such as the man pages and
+completions of packslip tools. Dotfiles adds the standard resource
+directories of the tools that are currently active and installed:
+
+| Resource | Directories in each installation and nested prefix |
+| --- | --- |
+| Manual pages | `share/man`, `man` |
+| GNU Info | `share/info`, `info` |
+| Zsh completion | `share/zsh/site-functions`, `share/zsh/vendor-completions`, `completions` |
+
+It asks `mise ls --current --installed --json` once for the active
+installations and uses the result for all three resources. It parses the JSON
+with `jq` or, failing that, `python3` from the standard user, Homebrew or
+system directories on `PATH` (`~/.local/bin`, `$HOMEBREW_PREFIX/bin`,
+`/usr/bin` and the others listed in `.zshenv`), never with a shim or another
+directory. It uses the exact installation paths that mise reports, also for
+custom data directories and linked installations, and orders them by actual
+`PATH` precedence. System versions, missing installations and inactive or
+uninstalled versions are skipped. Besides each installation path, the
+nested prefixes are its `usr` directory and the parent of every active `bin`
+directory on `PATH` inside it, such as `.deno` for `.deno/bin`. Directories
+are deduplicated, must stay inside the installation, and are never searched
+recursively. Other layouts are not supported. Without a trusted parser, the
+active tools are not discovered and the shell works as before.
+
+### Manual and Info paths
+
+The directories are added after the existing explicit entries of `MANPATH` and
+`INFOPATH`, before a trailing empty element. A trailing empty element stands
+for the default search, so system manuals and Info files still follow. Without
+one, the directories go at the end and no default search is added. Leading and
+interior empty elements, the order of user, Kervlo, Homebrew and native mise
+entries, and an unset or empty value keep their meaning; an unset value becomes
+the directories followed by an empty element while they are present. A
+directory that is already present is neither added nor removed. Dotfiles does
+not interpret the search algorithm of `man` or `info`, does not run
+`install-info`, and changes nothing in an installation, so a package without
+an Info `dir` index is found only by file name, for example
+`info --file=NAME`. Existing entries keep their precedence, so a manual of the
+same name elsewhere can still come first.
+
+The exported `__DOTFILES_MISE_MANPATH` and `__DOTFILES_MISE_INFOPATH` record
+the entries that dotfiles added and the exact value afterwards. Before mise
+updates the environment at a prompt or directory change, and when a child
+shell starts, dotfiles removes exactly those entries, but only while the
+variable still has the recorded value. mise then restores and composes its own
+values without seeing them, and dotfiles adds the current entries afterwards.
+If you or another program change the variable in between, the entries stay and
+dotfiles no longer manages them in that shell. An invalid record is ignored.
+
+### Completions
+
+Dotfiles never replaces an existing completion mapping or function, whether
+it comes from Zsh, a package manager, mise or you.
+
+- **mise:** without an existing completion, dotfiles registers `_mise`, which
+  runs `mise completion zsh` on first use, checks that the output declares
+  `#compdef mise` and parses, and then behaves like an autoloaded completion
+  file. Nothing is written to disk and `--install` is not used. A failure
+  removes the completion until `refresh-mise --force` or a new shell.
+- **Packages:** a file is registered on its own, with `autoload` by absolute
+  path and `compdef`, when its directory passes the same `compaudit` checks as
+  `compinit`, the file is a readable regular file inside the installation that
+  not everyone can write, its first line is `#compdef` followed only by plain
+  command names, and each command runs an executable of that installation.
+  Pattern, key binding and service declarations are skipped, and so is a
+  directory with `#autoload` helper files. Earlier installations on `PATH`
+  come first.
+
+`fpath`, `compinit` and the completion dump stay unchanged. When the active
+version changes, dotfiles removes the mappings it made and unloads their
+functions, so the new version's file loads next time, but only while the
+mapping and the function's source are unchanged. A function that another
+mapping still uses stays loaded. mise registers the completions of packslip
+tools before dotfiles looks, so those take precedence. mise 2026.12.7 has no
+setting that disables completions; it reports a `[completions]` table as an
+unknown field. `DOTFILES_MISE_COMPLETIONS` turns off what dotfiles adds.
+Completions generated by other tools are not supported, and the `uv` and `uvx`
+support stays independent of mise.
+
+### Settings
+
+Set these before startup, for example in `~/.zshenv.path`. For the three
+feature settings, `false`, `0`, `no` and `off` turn the feature off and any
+other value, or no value, leaves it on. A change takes effect at the next
+prompt. They control only what dotfiles adds, not mise, Kervlo or Homebrew.
+
+| Variable | Default | Controls |
+| --- | --- | --- |
+| `DOTFILES_MISE_BIN` | unset | The mise executable to use |
+| `DOTFILES_MISE_MANPATH` | on | Manual directories |
+| `DOTFILES_MISE_INFOPATH` | on | Info directories |
+| `DOTFILES_MISE_COMPLETIONS` | on | The completions for mise and its packages |
+
+With all three features off, dotfiles does not query the active tools.
+
+### Updates and commands
+
+Dotfiles places one hook immediately before and one immediately after each
+mise prompt and directory hook, `_mise_hook_precmd` and `_mise_hook_chpwd` in
+mise 2026.1 and later and `_mise_hook` in earlier releases. It never runs a
+mise hook itself, so mise updates the environment once. Dotfiles queries the
+active tools again only when `PATH`, `MISE_ENV` or a setting changes, a
+discovered installation disappears, or, after a failed query, the directory
+changes. A directory change followed by a prompt queries once, and an
+unchanged prompt starts no process. Not detected are a tool reinstalled in the
+same directory, a configuration change that leaves `PATH` unchanged, and
+versions selected only through shims; run `refresh-mise` or start a new shell.
+Changes that mise makes outside its hooks, such as after installing a missing
+tool, are reconciled at the next prompt. After `mise deactivate`, the next
+prompt removes the package resources, while the completion for mise stays.
+
+| Command | Effect |
+| --- | --- |
+| `refresh-mise` | Query the active tools again and update the paths and completions |
+| `refresh-mise --force` | Also register the completions that dotfiles owns again, including the one for mise |
+| `mise-status` | Print the last known state without running anything or changing anything |
+
+`refresh-mise` returns 0 when the integration is fully active, 1 when it is
+degraded, failed or mise is inactive, and 2 for invalid arguments. It never
+installs or updates anything, runs no extra native environment update, and
+leaves mise settings, caches, trust and the checks above unchanged.
+`mise-status` reports `active`, `degraded`, `failed` or `inactive`, the
+executable and where it came from, the activation, the active installations
+with their `PATH` rank, the entries and completions that dotfiles added, the
+settings, the last refresh, limitations, ownership events and skipped files.
+It reports an active installation that is not on `PATH`, which means mise and
+its listing disagree. The two commands are defined only when no command,
+alias or function already uses the name.
+
+Supplemental mise commands run with `MISE_OFFLINE=true`,
+`MISE_AUTO_INSTALL=false` and `MISE_YES=false`, stdin from `/dev/null` and
+their output captured, so mise neither installs, downloads, prompts nor
+trusts a project for them. These settings do not apply to your own mise
+commands or to the activation, and they are not a network sandbox. In a
+directory whose mise configuration is untrusted, the query fails, dotfiles
+removes its resources there, prints one diagnostic per shell, and tries again
+in the next directory. If a query fails in an unchanged environment, the last
+verified resources stay.
+
+### Limitations and recovery
+
+| Situation | Behavior |
+| --- | --- |
+| mise 2025.3 or later | Activation selects the initial tools, so Python, `uv` and the optional CLI tools see them during startup |
+| mise 2024.12 or earlier | The first prompt selects the tools, and dotfiles adds the resources then |
+| Unknown hook names | Only startup and `refresh-mise` update the resources, and `mise-status` reports it |
+| mise activated before `.zshrc` | Dotfiles cannot tell which executable it used and queries with the selected one |
+| No `jq` or `python3` in a standard directory, or a mise without the JSON listing | No discovery. Activation and the completion for mise still work |
+| Shims | A command that runs through a shim gets no package completion |
+| Zsh before 5.4 | No package completions, because ownership needs `functions_source` |
+
+To check the state, run `mise-status`. To remove the additions from one shell,
+set the three feature settings to `false` and press Enter. To roll back,
+restore the previous dotfiles revision, run the installer and start a new
+shell. As with other managed files, removing the manifest entry does not
+delete `~/.zsh/mise.zsh`. The previous `.zshrc` does not read it, so remove
+it after checking that nothing else uses it. No mise setting, installed tool,
+Kervlo or Homebrew state needs to change.
 
 ## Midnight Commander
 
@@ -704,6 +895,14 @@ commands and aliases take precedence over these shortcuts. The aliases and
 preview use the listing, paging and line-range options of current eza and
 bat versions. A zoxide initialization failure leaves regular directory
 navigation available. [zoxide documentation](https://github.com/ajeetdsouza/zoxide#installation)
+
+These integrations work the same way for tools from mise, Homebrew, OS
+packages, Kervlo or anywhere else on `PATH`. They start once during startup,
+after mise has selected the initial tools when its activation does so.
+Changing projects creates or removes no alias, widget, key binding or hook. If
+a project no longer provides eza or bat, its shortcuts report that the command
+is missing, while `ls`, `cat` and the fzf commands keep working. Start a new
+shell after a tool appears, changes or disappears.
 
 ### Atuin and bat settings
 

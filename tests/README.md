@@ -64,7 +64,16 @@ and the tests check the final PATH, metadata, `fpath` entries, the `FPATH`
 export state seen by a child process and the diagnostics. The MC fixtures
 record the argument count and each argument separately. Kervlo cases set `OSTYPE` to simulate supported and unsupported
 systems. The
-temporary home contains a space, which checks Dotfiles' quoting. These tests
+temporary home contains a space, which checks Dotfiles' quoting. The mise
+fixture prints the current and earlier activation layouts, activation
+failures and a layout without known hooks. Its hook selects the tools listed
+in the current directory and composes `MANPATH` there, restoring its recorded
+value first as mise does. It lists installations from a custom data directory
+whose path has a space, fails on request and generates its own completion. It
+rejects supplemental queries that are not offline, installation-free and
+confirmation-free, and logs each call, so the tests count the processes of
+each prompt. The host Python serves as the trusted JSON parser from the
+temporary `~/.local/bin`. These tests
 are hosted regressions. They do not cover the real Kervlo CLI, its HOME
 validation, native Homebrew, `man` lookup, Intel or Rosetta macOS, or DSM.
 Under Phase 4, the required hosted checks govern integration and DT01–DT36
