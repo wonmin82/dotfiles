@@ -21,8 +21,11 @@ typeset -gA _dotfiles_mise=(
 	wrapper '' parser unknown discovery 'not run' signature '' good ''
 	result 'not run' self '' self_failed 0
 )
-# Active installations in PATH precedence: "rank<TAB>tool<TAB>version<TAB>path<TAB>real path".
-# The rank is 999999 for an installation that has no entry on PATH.
+# Active installations in PATH precedence:
+# "rank<TAB>tool<TAB>version<TAB>path<TAB>real path<TAB>how". how is PATH for an
+# installation with an entry on PATH, shim for one whose commands run through
+# mise shims, ranked by the shim directory, and none, with rank 999999, for
+# one that the shell does not run.
 typeset -ga _dotfiles_mise_installs=()
 # Standard resource directories found in them. A completion directory record
 # is "directory<TAB>real installation path".
@@ -277,14 +280,35 @@ function __dotfiles_mise_inside()
 	[[ $real == "$2" || $real == "$2"/* ]]
 }
 
+# function: __dotfiles_mise_shimmed
+# $1: installation path
+# Succeed when the commands of the installation's bin directory run through
+# mise shims, which are links to mise that run the active version: at least
+# one of them is found on PATH, and each one found is the selected mise. Set
+# REPLY to the PATH rank of the first shim.
+function __dotfiles_mise_shimmed()
+{
+	local file command
+	local -i rank=0 index
+	for file in "$1"/bin/*(N-*); do
+		command=${commands[${file:t}]-}
+		[[ -n $command ]] || continue
+		[[ $command -ef $_dotfiles_mise[exe] ]] || return 1
+		index=${path[(ie)${command:h}]}
+		(( rank && rank <= index )) || rank=index
+	done
+	(( rank )) && REPLY=$rank
+}
+
 # function: __dotfiles_mise_discover
 # Set _dotfiles_mise_installs from mise ls --current --installed --json, and
 # the discovery state to valid, empty, partial, failed or unavailable. The
 # JSON order is not the PATH order, so each installation is ranked by the
-# first PATH entry inside it, which also covers nested bin directories.
+# first PATH entry inside it, which also covers nested bin directories, or
+# else by the mise shims that run its commands.
 function __dotfiles_mise_discover()
 {
-	local REPLY json output record entry root real
+	local REPLY json output record entry root real how
 	local -i index rank invalid=0
 	local -a fields resolved ranked
 	_dotfiles_mise_installs=()
@@ -328,14 +352,17 @@ function __dotfiles_mise_discover()
 			continue
 		fi
 		(( ! ${ranked[(I)*$'\t'${(b)root}$'\t'*]} )) || continue
-		real=${root:A} rank=999999
+		real=${root:A} rank=999999 how=none
 		for (( index = 1; index <= $#resolved; ++index )); do
 			if [[ -n $resolved[index] && ( $resolved[index] == "$real" || $resolved[index] == "$real"/* ) ]]; then
-				rank=index
+				rank=index how=PATH
 				break
 			fi
 		done
-		ranked+=("${(l:6::0:)rank}"$'\t'"$fields[1]"$'\t'"$fields[2]"$'\t'"$root"$'\t'"$real")
+		if [[ $how == none ]] && __dotfiles_mise_shimmed "$root"; then
+			rank=$REPLY how=shim
+		fi
+		ranked+=("${(l:6::0:)rank}"$'\t'"$fields[1]"$'\t'"$fields[2]"$'\t'"$root"$'\t'"$real"$'\t'"$how")
 	done
 	_dotfiles_mise_installs=("${(@o)ranked}")
 	if (( invalid )); then
@@ -348,9 +375,9 @@ function __dotfiles_mise_discover()
 }
 
 # function: __dotfiles_mise_scan
-# Collect the standard resource directories once for all features, from the
-# installations on PATH, which the native environment confirms: each
-# installation path, its usr prefix, and the parent of each active bin
+# Collect the existing standard resource directories once for all features,
+# from the installations that the shell runs, on PATH or through mise shims:
+# each installation path, its usr prefix, and the parent of each active bin
 # directory on PATH inside it. Nothing is searched recursively.
 function __dotfiles_mise_scan()
 {
@@ -360,7 +387,7 @@ function __dotfiles_mise_scan()
 	_dotfiles_mise_man=() _dotfiles_mise_info=() _dotfiles_mise_sites=()
 	for record in "${_dotfiles_mise_installs[@]}"; do
 		fields=("${(@ps:\t:)record}")
-		[[ $fields[1] != 999999 ]] || continue
+		[[ $fields[6] != none ]] || continue
 		prefixes=("$fields[4]" "$fields[4]/usr")
 		for entry in "${path[@]}"; do
 			[[ $entry == /*/bin && ${entry:A} != "$fields[5]" ]] &&
@@ -696,10 +723,11 @@ function __dotfiles_mise_completions()
 }
 
 # function: __dotfiles_mise_signature
-# $1: base to leave out the directory
+# $1: base to leave out the directory of a failed discovery
 # Set REPLY to the state that selects the resources: PATH, MISE_ENV and the
-# settings, and after a failed discovery the directory, so that the next
-# directory change tries again. Comparing it starts no process.
+# settings. The directory counts too while an installation runs through mise
+# shims, which select versions by directory, and after a failed discovery, so
+# that the next directory change tries again. Comparing it starts no process.
 function __dotfiles_mise_signature()
 {
 	local name
@@ -707,7 +735,10 @@ function __dotfiles_mise_signature()
 	for name in DOTFILES_MISE_MANPATH DOTFILES_MISE_INFOPATH DOTFILES_MISE_COMPLETIONS; do
 		REPLY+=$'\0'${+parameters[$name]}:${(P)name}
 	done
-	[[ ${1-} == base || $_dotfiles_mise[discovery] != failed ]] || REPLY+=$'\0'$PWD
+	if (( ${#${(@M)_dotfiles_mise_installs:#*$'\t'shim}} )) ||
+			[[ ${1-} != base && $_dotfiles_mise[discovery] == failed ]]; then
+		REPLY+=$'\0'$PWD
+	fi
 }
 
 # function: __dotfiles_mise_reasons
@@ -729,8 +760,8 @@ function __dotfiles_mise_reasons()
 	esac
 	for record in "${_dotfiles_mise_installs[@]}"; do
 		fields=("${(@ps:\t:)record}")
-		[[ $fields[1] != 999999 ]] ||
-			reply+=("mise lists $fields[2] $fields[3] as active, but it is not on PATH, so its resources are not used")
+		[[ $fields[6] != none ]] ||
+			reply+=("mise lists $fields[2] $fields[3] as active, but the shell does not run it from PATH or through mise shims, so its resources are not used")
 	done
 	if ! __dotfiles_mise_off DOTFILES_MISE_COMPLETIONS; then
 		(( ! _dotfiles_mise[self_failed] )) ||
@@ -774,6 +805,7 @@ function __dotfiles_mise_refresh()
 	local -a installs=("${_dotfiles_mise_installs[@]}") man=("${_dotfiles_mise_man[@]}")
 	local -a info=("${_dotfiles_mise_info[@]}") sites=("${_dotfiles_mise_sites[@]}")
 	_dotfiles_mise_notes=()
+	# The environment that the previous installations depend on.
 	__dotfiles_mise_signature base
 	signature=$REPLY
 	if __dotfiles_mise_off DOTFILES_MISE_MANPATH && __dotfiles_mise_off DOTFILES_MISE_INFOPATH &&
@@ -781,7 +813,8 @@ function __dotfiles_mise_refresh()
 		_dotfiles_mise[discovery]=disabled
 		_dotfiles_mise_installs=() _dotfiles_mise_man=() _dotfiles_mise_info=() _dotfiles_mise_sites=()
 	elif __dotfiles_mise_discover; then
-		_dotfiles_mise[good]=$signature
+		__dotfiles_mise_signature base
+		_dotfiles_mise[good]=$REPLY
 		__dotfiles_mise_scan
 	elif [[ $_dotfiles_mise[discovery] == failed && $signature == "$_dotfiles_mise[good]" ]]; then
 		# The environment is unchanged, so the last verified resources apply.
@@ -842,8 +875,8 @@ function __dotfiles_mise_before()
 # function: __dotfiles_mise_after
 # Runs immediately after each mise hook. Select the executable again after
 # mise was activated anew, and discover again only when PATH, MISE_ENV, a
-# setting or a discovered installation changed. An unchanged prompt starts no
-# process.
+# setting, the relevant directory or a discovered installation changed. An
+# unchanged prompt starts no process.
 function __dotfiles_mise_after()
 {
 	emulate -L zsh
@@ -1046,8 +1079,11 @@ if (( ! $+functions[mise-status] && ! $+aliases[mise-status] &&
 		print -r -- "active installations: $#_dotfiles_mise_installs"
 		for record in "${_dotfiles_mise_installs[@]}"; do
 			fields=("${(@ps:\t:)record}")
-			value="PATH rank $(( 10#$fields[1] ))"
-			[[ $fields[1] != 999999 ]] || value='not on PATH'
+			case $fields[6] in
+				(PATH) value="PATH rank $(( 10#$fields[1] ))" ;;
+				(shim) value="mise shims, PATH rank $(( 10#$fields[1] ))" ;;
+				(*) value='not run by the shell' ;;
+			esac
 			print -r -- "  $fields[2] $fields[3]: $fields[4] ($value)"
 		done
 		for name in MANPATH INFOPATH; do

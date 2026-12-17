@@ -2871,8 +2871,9 @@ prompt; show updated
         self.assertEqual(result.stdout.replace(f'{self.mise_root}/installs/', '').splitlines(), [
             f'listed: {man}:zig/1.0/share/man: zig mise integration: degraded',
             'active installations: 2',
-            '  zig 1.0: zig/1.0 (PATH rank 1)', '  zig 2.0: zig/2.0 (not on PATH)',
-            '  mise lists zig 2.0 as active, but it is not on PATH, so its resources are not used',
+            '  zig 1.0: zig/1.0 (PATH rank 1)', '  zig 2.0: zig/2.0 (not run by the shell)',
+            '  mise lists zig 2.0 as active, but the shell does not run it from PATH or through mise shims, '
+            'so its resources are not used',
             f'early: {man}:  mise integration: degraded',
             f'updated: {man}:zig/2.0/share/man: zig mise integration: active',
         ])
@@ -3227,19 +3228,62 @@ for key in completion file-widget cd-widget history-widget; do printf 'zle -N fz
                     result = self.run_command([self.zsh, '-dic', script])
                     self.assertEqual(result.stdout.splitlines(), expected)
 
-    def test_mise_shims_restrict_completion_association(self):
+    def test_mise_shims_provide_documentation_paths(self):
         self.mise_fixture()
-        root = self.mise_install('zig', '1.0')
+        # Like mise's, each shim is a link to the mise executable, which runs
+        # the version that is active in the current directory.
         shims = self.mise_root / 'shims'
-        shims.mkdir()
-        (shims / 'zig').write_text('#!/bin/sh\n')
-        (shims / 'zig').chmod(0o755)
-        project = self.mise_project(self.work / 'project', root, extra_path=(shims,))
-        result = self.run_command([self.zsh, '-dic', PROMPT + '''
+        shims.mkdir(parents=True)
+        for command in ('zig', 'fd'):
+            (shims / command).symlink_to(self.mise)
+        old, new, fd = self.mise_install('zig', '1.0'), self.mise_install('zig', '2.0'), self.mise_install('fd', '1.0')
+        entry = self.mise_entry
+        # Only the shims are on PATH, and mise lists an inactive version too.
+        one = self.mise_project(self.work / 'one', extra_path=(shims,), data={
+            'zig': [entry(old), entry(new, active=False)]})
+        two = self.mise_project(self.work / 'two', extra_path=(shims,), data={'zig': [entry(new)]})
+        # zig 1.0 is on PATH and fd runs through its shim, as when mise adds the
+        # shims during activation.
+        both = self.mise_project(self.work / 'both', extra_path=(old / 'bin', shims), data={
+            'zig': [entry(old)], 'fd': [entry(fd)]})
+        # mise lists zig 2.0, but the shell still runs zig 1.0, before the shims.
+        stale = self.mise_project(self.work / 'stale', extra_path=(old / 'bin', shims), data={'zig': [entry(new)]})
+        script = PROMPT + '''
+show() { print -r -- "$1: $MANPATH $INFOPATH ${_comps[zig]-none} ${_comps[fd]-none} $(calls ls)"; }
+installs() { mise-status | sed -n '/^  [a-z]* [0-9.]*: /p'; }
+cd "$1"; prompt; show one; installs
+prompt; prompt; show unchanged
+cd "$2"; prompt; show two; installs
+cd "$3"; prompt; show both; installs
+cd "$4"; prompt; show stale; installs
+mise-status | sed -n '1p;/^  mise lists/p'
+# A refresh after a configuration change in the same directory.
 cd "$1"; prompt
-print -r -- "${${MANPATH%:}##*:} ${_comps[zig]-none}"
-''', 'startup', str(project)])
-        self.assertEqual(result.stdout, f'{root}/share/man none\n')
+print -r -- '{"zig": [{"version": "2.0", "install_path": "'$TEST_MISE_ROOT/installs/zig/2.0'", "installed": true, "active": true}]}' >| .fixture-json
+prompt; show same; refresh-mise >/dev/null; show refreshed
+'''
+        result = self.run_command([self.zsh, '-dic', script, 'startup', *map(str, (one, two, both, stale))])
+        output = result.stdout.replace(f'{self.mise_root}/installs/', '')
+        man, info = f'{self.home}/.local/share/man', f'{self.home}/.local/share/info'
+        self.maxDiff = None
+        self.assertEqual(output.splitlines(), [
+            f'one: {man}:zig/1.0/share/man: {info}:zig/1.0/share/info: none none 2',
+            '  zig 1.0: zig/1.0 (mise shims, PATH rank 1)',
+            f'unchanged: {man}:zig/1.0/share/man: {info}:zig/1.0/share/info: none none 2',
+            f'two: {man}:zig/2.0/share/man: {info}:zig/2.0/share/info: none none 3',
+            '  zig 2.0: zig/2.0 (mise shims, PATH rank 1)',
+            # Only the installation on PATH gets its package completion.
+            f'both: {man}:zig/1.0/share/man:fd/1.0/share/man: {info}:zig/1.0/share/info:fd/1.0/share/info: '
+            '_zig none 4',
+            '  zig 1.0: zig/1.0 (PATH rank 1)', '  fd 1.0: fd/1.0 (mise shims, PATH rank 2)',
+            f'stale: {man}: {info}: none none 5',
+            '  zig 2.0: zig/2.0 (not run by the shell)',
+            'mise integration: degraded',
+            '  mise lists zig 2.0 as active, but the shell does not run it from PATH or through mise shims, '
+            'so its resources are not used',
+            f'same: {man}:zig/1.0/share/man: {info}:zig/1.0/share/info: none none 6',
+            f'refreshed: {man}:zig/2.0/share/man: {info}:zig/2.0/share/info: none none 7',
+        ])
 
     def test_mise_real_binary_acceptance(self):
         # The real mise, man and tmux, and GNU info where available. Hosted CI
@@ -3338,6 +3382,21 @@ cd "$1"; prompt; print -r -- "${+__DOTFILES_MISE_MANPATH} $(mise-status | sed -n
         self.assertIn(f', which is not the file in DOTFILES_MISE_BIN={other}', result.stderr)
         del self.env['DOTFILES_MISE_BIN']
         (self.home / '.zshenv.path').unlink()
+
+        # Real mise shims: with the installations off PATH, as when the shims
+        # come first, the shims still select the documentation of the project.
+        self.run_command([str(mise), 'reshim'])
+        result = self.run_command([self.zsh, '-dic', script.replace('cd "$1"; prompt; show one', '''
+cd "$1"; prompt
+path=("$MISE_DATA_DIR/shims" ${path:#$MISE_DATA_DIR/installs/*}); refresh-mise >/dev/null
+mise-status | sed -n '/^  zig /p'; show one''').replace('cd "$2"; prompt; show two\n', ''),
+                                   'startup', *projects])
+        lines = result.stdout.splitlines()
+        self.assertRegex(lines[0], r'^  zig 0\.1\.0: .* \(mise shims, PATH rank 1\)$', result.stderr)
+        self.assertIn('/installs/zig/0.1.0/share/man:', next(line for line in lines if line.startswith('one manpath ')))
+        self.assertRegex(next(line for line in lines if line.startswith('one man ')), r'0\.1\.0.*/man1/zig\.1$')
+        if has_info:
+            self.assertIn('one info This is the zig 0.1.0 fixture manual.', lines)
 
         # Tab completion in a real terminal follows the project, and mise completes itself.
         socket_dir = Path(tempfile.mkdtemp(dir='/tmp', prefix='df-mise-'))

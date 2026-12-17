@@ -79,7 +79,7 @@ without known hooks. Copies of it are other files that report the same or
 another version or log elsewhere, and links to it, through several files and
 directories, form Homebrew-, alternatives- and user-style layouts as well as
 broken, circular and untrusted ones. It records which file runs. Its hook
-selects the tools listed in the
+selects the tools or the mise shims, links to the fixture, listed in the
 current directory, composes `MANPATH` there, restoring its recorded value first
 as mise does, and registers a completion itself where a project asks for it,
 as mise does for packslip tools. It lists installations from a custom data
@@ -93,7 +93,8 @@ a project file, a mise shim, a root-owned file and malformed JSON check the
 parser rules. The trust checks use files and directories with group and
 world write in the temporary tree. A separate acceptance test runs the real
 mise with tools linked into isolated mise directories, real `man` and GNU
-`info` lookups, the `MANPATH` entries that dotfiles adds, the executable named by a
+`info` lookups, the `MANPATH` entries that dotfiles adds, real mise shims made
+by `mise reshim` with the installations off `PATH`, the executable named by a
 real earlier activation, and Tab completion in a private tmux server. It is
 skipped when mise, `man` or tmux is missing, and its `info` check is skipped
 without GNU `info`. The fixture's own completion registration stands in for

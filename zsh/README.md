@@ -719,17 +719,20 @@ tried.
 
 It uses the exact installation paths that mise reports, also for custom data
 directories and linked installations, and orders them by actual `PATH`
-precedence. An installation counts only when an entry on `PATH` lies inside
-it, which confirms that the native environment uses it. Otherwise, for example
-after a configuration change before mise updates `PATH`, its resources are not
-used and `mise-status` reports it. System versions, missing installations and
-inactive or uninstalled versions are skipped. Besides each installation path,
-the nested prefixes are its `usr` directory and the parent of every active
-`bin` directory on `PATH` inside it, such as `.deno` for `.deno/bin`.
-Directories are deduplicated, must stay inside the installation, and are
-never searched recursively. Other layouts are not supported. Without a
-trusted parser, the active tools are not discovered and the shell works as
-before.
+precedence. An installation counts when an entry on `PATH` lies inside it,
+which confirms that the native environment uses it, or when every command of
+its `bin` directory that the shell finds is a mise shim, a link to the
+selected mise, which runs the active version, as when only the shims are on
+`PATH` or they come first. Otherwise, for example after a configuration
+change before mise updates `PATH`, or when another installation's command
+comes first, its resources are not used and `mise-status` reports it.
+System versions, missing installations and inactive or uninstalled versions
+are skipped. Besides each installation path, the nested prefixes are its
+`usr` directory and the parent of every active `bin` directory on `PATH`
+inside it, such as `.deno` for `.deno/bin`. Directories are deduplicated,
+must stay inside the installation, and are never searched recursively. Other
+layouts are not supported. Without a trusted parser, the active tools are not
+discovered and the shell works as before.
 
 ### Manual and Info paths
 
@@ -775,7 +778,9 @@ it comes from Zsh, a package manager, mise or you.
   command names, and each command runs an executable of that installation.
   Pattern, key binding and service declarations are skipped, and so is a
   directory with `#autoload` helper files. Earlier installations on `PATH`
-  come first.
+  come first. A command that runs through a mise shim gets no package
+  completion, while the manual and Info directories of its installation are
+  still added.
 
 `fpath`, `compinit` and the completion dump stay unchanged. When the active
 version changes, a feature is turned off or mise registers the command
@@ -822,12 +827,14 @@ Dotfiles places one hook immediately before and one immediately after each
 mise prompt and directory hook, `_mise_hook_precmd` and `_mise_hook_chpwd` in
 mise 2026.1 and later and `_mise_hook` in earlier releases. It never runs a
 mise hook itself, so mise updates the environment once. Dotfiles queries the
-active tools again only when `PATH`, `MISE_ENV` or a setting changes, a
-discovered installation disappears, or, after a failed query, the directory
-changes. A directory change followed by a prompt queries once, and an
-unchanged prompt starts no process. Not detected are a tool reinstalled in the
-same directory, a configuration change that leaves `PATH` unchanged, and
-versions selected only through shims; run `refresh-mise` or start a new shell.
+active tools again only when `PATH`, `MISE_ENV` or a setting changes, when
+the directory changes while an installation runs through mise shims or after
+a failed query, or when a discovered installation disappears. A directory
+change followed by a prompt queries once, and an unchanged prompt starts no
+process. Not detected are a tool
+reinstalled in the same directory and a configuration change that leaves
+`PATH` and, for installations that run through shims, the directory
+unchanged; run `refresh-mise` or start a new shell.
 Changes that mise makes outside its hooks, such as after installing a missing
 tool, are reconciled at the next prompt. After `mise deactivate`, the next
 prompt removes the package resources, while the completion for mise stays.
@@ -843,7 +850,7 @@ Both commands derive the state from the same facts of the shell:
 | State | Meaning |
 | --- | --- |
 | `active` | mise is active and every enabled feature works |
-| `degraded` | mise is active, but a limitation applies, such as an unverified executable, no hook boundary, no parser, an installation that is not on `PATH`, a failed completion for mise or skipped package completions |
+| `degraded` | mise is active, but a limitation applies, such as an unverified executable, no hook boundary, no parser, an installation that the shell does not run, a failed completion for mise or skipped package completions |
 | `failed` | Activation failed, no trusted executable exists, or the last query of the active tools failed |
 | `inactive` | mise was deactivated |
 
@@ -854,10 +861,10 @@ selects the executable again. It never installs or updates anything, runs no
 extra native environment update, and leaves mise settings, caches, trust and
 the checks above unchanged. `mise-status` prints the state, the executable and
 where it came from, the activation, the active installations with their
-`PATH` rank, the entries and completions that dotfiles added, the settings,
-the last refresh, limitations, ownership events and skipped files. It runs
-nothing and changes nothing. The two commands are defined only when no
-command, alias or function already uses the name.
+`PATH` rank and whether mise shims run them, the entries and completions that
+dotfiles added, the settings, the last refresh, limitations, ownership events
+and skipped files. It runs nothing and changes nothing. The two commands are
+defined only when no command, alias or function already uses the name.
 
 Supplemental mise commands run with `MISE_OFFLINE=true`,
 `MISE_AUTO_INSTALL=false` and `MISE_YES=false`, stdin from `/dev/null` and
@@ -883,7 +890,7 @@ succeeds.
 | No trusted `jq` or `python3` in a standard directory, or a mise without the JSON listing | No discovery. Activation and the completion for mise still work |
 | A mise executable that untrusted users can change or redirect | Not used, and mise is not activated by dotfiles |
 | Links without `zsh/stat` | A path through a link cannot be checked, so it is not used |
-| Shims | A command that runs through a shim gets no package completion |
+| Shims | Manual and Info directories are added when every command of a tool that the shell finds is a mise shim, and a directory change queries mise again. Such commands get no package completion |
 | Zsh before 5.4 | No package completions, because ownership needs `functions_source` |
 
 To check the state, run `mise-status`. To remove the additions from one shell,
