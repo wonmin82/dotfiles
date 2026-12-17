@@ -1004,5 +1004,8 @@ Run `./tests/run.sh --native --verbose` from the root checkout. The Zsh
 regressions use an isolated home with controlled Antidote, CLI, and Homebrew
 fixtures. Kervlo, MC, mise, Homebrew and `path_helper` fixtures are mocks, so
 they do not replace native acceptance on each platform, including Intel and
-Rosetta Homebrew layouts and real manual lookup. Native tmux tests use a
+Rosetta Homebrew layouts and real manual lookup. When mise, `man` and tmux are
+available, a separate acceptance test also runs the real mise with linked
+fixture tools, real `man` and GNU `info` lookups and real Tab completion in a
+private tmux server. Hosted CI installs them. Native tmux tests use a
 separate socket and server.

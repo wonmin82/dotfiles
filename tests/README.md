@@ -26,8 +26,14 @@ The CI check names stay the same across OS version upgrades on each platform.
 
 | CI check | GitHub-hosted runner | Native validation |
 | --- | --- | --- |
-| `Tests (Ubuntu)` | `ubuntu-26.04` (x64) | Ubuntu user-mode installer and host-side tests |
-| `Tests (macOS ARM64)` | `macos-26` (ARM64) | Apple Silicon installer, system Bash 3.2, runtime, and production-lock checks |
+| `Tests (Ubuntu)` | `ubuntu-26.04` (x64) | Ubuntu user-mode installer, host-side tests, and the real mise acceptance test |
+| `Tests (macOS ARM64)` | `macos-26` (ARM64) | Apple Silicon installer, system Bash 3.2, runtime, the real mise acceptance test, and production-lock checks |
+
+The Ubuntu job installs `man-db` and GNU `info` with apt and the official
+mise 2026.12.7 standalone binary, verified against its published SHA-256. The
+macOS job installs mise and `texinfo` with Homebrew. Because CI mode fails on
+unexpected skips, a local `--ci` run needs mise, `man`, GNU `info` and tmux
+too.
 
 From the repository root, validate installer, manifest, and test shell scripts
 with the same commands as CI.
@@ -73,7 +79,11 @@ whose path has a space, fails on request and generates its own completion. It
 rejects supplemental queries that are not offline, installation-free and
 confirmation-free, and logs each call, so the tests count the processes of
 each prompt. The host Python serves as the trusted JSON parser from the
-temporary `~/.local/bin`. These tests
+temporary `~/.local/bin`. A separate acceptance test runs the real mise with
+tools linked into isolated mise directories, real `man` and GNU `info`
+lookups, and Tab completion in a private tmux server. It is skipped when mise,
+`man` or tmux is missing, and its `info` check is skipped without GNU `info`.
+These tests
 are hosted regressions. They do not cover the real Kervlo CLI, its HOME
 validation, native Homebrew, `man` lookup, Intel or Rosetta macOS, or DSM.
 Under Phase 4, the required hosted checks govern integration and DT01–DT36

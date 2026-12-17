@@ -4,6 +4,8 @@ import re
 import shlex
 import shutil
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 from support import IsolatedTest, ROOT, snapshot_tree
@@ -2858,6 +2860,124 @@ cd "$1"; prompt
 print -r -- "${${MANPATH%:}##*:} ${_comps[zig]-none}"
 ''', 'startup', str(project)])
         self.assertEqual(result.stdout, f'{root}/share/man none\n')
+
+    def test_mise_real_binary_acceptance(self):
+        # The real mise, man and tmux, and GNU info where available. Hosted CI
+        # installs them. Tools are linked into isolated mise directories, so
+        # mise neither installs nor downloads anything.
+        real = self.require_command('mise')
+        for command in ('man', 'tmux'):
+            self.add_command(command)
+        has_info = shutil.which('info') is not None
+        if has_info:
+            self.add_command('info')
+        self.isolate_startup()
+        state = self.root / 'mise state'
+        self.env.update(MISE_DATA_DIR=str(state / 'data'), MISE_CONFIG_DIR=str(state / 'config'),
+                        MISE_CACHE_DIR=str(state / 'cache'), MISE_STATE_DIR=str(state / 'state'))
+        local_bin = self.home / '.local/bin'
+        local_bin.mkdir(parents=True)
+        (local_bin / 'python3').symlink_to(sys.executable)
+        mise = self.add_command('mise')
+        projects = []
+        for version in ('0.1.0', '0.2.0'):
+            tool = self.work / f'zig {version}'
+            for directory in ('bin', 'share/man/man1', 'share/info', 'share/zsh/site-functions'):
+                (tool / directory).mkdir(parents=True)
+            (tool / 'bin/zig').write_text('#!/bin/sh\n')
+            (tool / 'bin/zig').chmod(0o755)
+            (tool / 'share/man/man1/zig.1').write_text(f'.TH ZIG 1\n.SH NAME\nzig \\- fixture {version}\n')
+            (tool / 'share/info/zig.info').write_text(
+                f'This is zig.info.\n\n\x1f\nFile: zig.info,  Node: Top,  Up: (dir)\n\nzig\n***\n\n'
+                f'This is the zig {version} fixture manual.\n\n')
+            (tool / 'share/zsh/site-functions/_zig').write_text(
+                f"#compdef zig\n_arguments '--v{version}[fixture version]'\n")
+            self.run_command([str(mise), 'link', f'zig@{version}', str(tool)])
+            project = self.work / f'project {version}'
+            project.mkdir()
+            (project / 'mise.toml').write_text(f'[tools]\nzig = "{version}"\n')
+            projects.append(str(project))
+        script = PROMPT + '''
+show() {
+    print -r -- "$1 man $(man -w zig 2>&1)"
+    (( ! $+commands[info] )) || print -r -- "$1 info $(info --file=zig --output=- 2>&1 | grep 'fixture manual')"
+    print -r -- "$1 completion ${_comps[zig]-none} ${functions_source[_zig]-none}"
+}
+cd "$1"; prompt; show one
+cd "$2"; prompt; show two
+mise-status | sed -n 2p
+'''
+        explicit = self.work / 'explicit bin/mise'
+        explicit.parent.mkdir()
+        explicit.symlink_to(real)
+        for name in ('PATH', 'DOTFILES_MISE_BIN'):
+            with self.subTest(executable=name):
+                if name == 'DOTFILES_MISE_BIN':
+                    mise.unlink()
+                    self.env['DOTFILES_MISE_BIN'] = str(explicit)
+                result = self.run_command([self.zsh, '-dic', script, 'startup', *projects])
+                lines = result.stdout.splitlines()
+                self.assertEqual(lines[-1], f'executable: {explicit if name != "PATH" else mise} (from {name})')
+                for label, version in (('one', '0.1.0'), ('two', '0.2.0')):
+                    man = next(line for line in lines if line.startswith(f'{label} man '))
+                    self.assertRegex(man, rf'{re.escape(version)}.*/man1/zig\.1$')
+                    completion = next(line for line in lines if line.startswith(f'{label} completion '))
+                    self.assertRegex(completion, rf'^{label} completion _zig .*{re.escape(version)}.*/_zig$')
+                    if has_info:
+                        self.assertIn(f'{label} info This is the zig {version} fixture manual.', lines)
+        if not has_info:
+            with self.subTest(check='GNU info'):
+                self.skipTest('GNU info is unavailable on this host')
+        mise.symlink_to(real)
+        del self.env['DOTFILES_MISE_BIN']
+
+        # Tab completion in a real terminal follows the project, and mise completes itself.
+        socket_dir = Path(tempfile.mkdtemp(dir='/tmp', prefix='df-mise-'))
+        socket, owner = socket_dir / 'socket', socket_dir.name
+        tmux = [str(self.bin / 'tmux'), '-S', str(socket)]
+
+        def stop_server():
+            try:
+                if socket.exists():
+                    query = self.run_command(tmux + ['display-message', '-p', '#{@dotfiles-test-owner} #{pid}'],
+                                             timeout=4, cleanup=True)
+                    token, pid = query.stdout.split()
+                    self.assertEqual(token, owner)
+                    self.run_command(tmux + ['kill-server'], timeout=4, cleanup=True)
+                    deadline = time.monotonic() + 4
+                    while True:
+                        try:
+                            os.kill(int(pid), 0)
+                        except ProcessLookupError:
+                            break
+                        self.assertLess(time.monotonic(), deadline, f'tmux PID {pid} did not exit')
+                        time.sleep(0.05)
+                    socket.unlink(missing_ok=True)
+                socket_dir.rmdir()
+            except Exception as error:
+                self.cleanup_error(f'tmux cleanup unconfirmed at {socket}: {error}')
+
+        self.addCleanup(stop_server)
+        config = self.fixtures / 'mise-tmux.conf'
+        config.write_text(f'set -s exit-empty off\nset -g @dotfiles-test-owner {owner}\n')
+        self.run_command(tmux + ['-f', str(config), 'new-session', '-d', '-s', 'mise', '-x', '160', '-y', '40',
+                                 '-c', projects[0], self.zsh, '-di'], timeout=5)
+
+        def complete(keys, expected):
+            self.run_command(tmux + ['send-keys', '-t', 'mise', 'C-u', keys])
+            self.run_command(tmux + ['send-keys', '-t', 'mise', 'Tab'])
+            deadline = time.monotonic() + 20
+            while True:
+                pane = self.run_command(tmux + ['capture-pane', '-p', '-t', 'mise']).stdout
+                if expected in pane:
+                    return
+                self.assertLess(time.monotonic(), deadline, f'{expected!r} not completed:\n{pane}')
+                time.sleep(0.2)
+
+        complete('zig --', 'zig --v0.1.0')
+        self.run_command(tmux + ['send-keys', '-t', 'mise', 'C-u', f'cd {shlex.quote(projects[1])}', 'Enter'])
+        complete('zig --', 'zig --v0.2.0')
+        complete('mise completion z', 'mise completion zsh')
 
     def test_mc_sources_only_the_wrapper_of_the_selected_executable(self):
         self.isolate_startup()
