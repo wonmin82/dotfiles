@@ -39,7 +39,12 @@ jobs:
           curl -fsSLo "$RUNNER_TEMP/mise" \
             "https://github.com/jdx/mise/releases/download/$MISE_RELEASE/mise-$MISE_RELEASE-linux-x64"
           echo "$MISE_SHA256  $RUNNER_TEMP/mise" | sha256sum -c -
-          sudo install -m 0755 "$RUNNER_TEMP/mise" /usr/local/bin/mise
+          # The image makes /usr/local/bin, /opt and /usr/share writable by
+          # everyone, so Dotfiles would rightly refuse a mise there.
+          sudo install -d -m 0755 /usr/local/mise/bin
+          sudo install -m 0755 "$RUNNER_TEMP/mise" /usr/local/mise/bin/mise
+          stat -c '%A %U:%G %n' / /usr /usr/local /usr/local/mise/bin /usr/local/mise/bin/mise
+          echo /usr/local/mise/bin >> "$GITHUB_PATH"
           docker pull ubuntu:26.04
           docker image inspect ubuntu:26.04 >/dev/null
           docker version

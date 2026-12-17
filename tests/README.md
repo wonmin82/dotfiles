@@ -30,8 +30,10 @@ The CI check names stay the same across OS version upgrades on each platform.
 | `Tests (macOS ARM64)` | `macos-26` (ARM64) | Apple Silicon installer, system Bash 3.2, runtime, the real mise acceptance test, and production-lock checks |
 
 The Ubuntu job installs `man-db` and GNU `info` with apt and the official
-mise 2026.12.7 standalone binary, verified against its published SHA-256. The
-macOS job installs mise and `texinfo` with Homebrew. Because CI mode fails on
+mise 2026.12.7 standalone binary, verified against its published SHA-256, in
+a root-owned `/usr/local/mise/bin`. The runner image makes `/usr/local/bin`,
+`/opt` and `/usr/share` writable by everyone, and Dotfiles does not run a mise
+there. The macOS job installs mise and `texinfo` with Homebrew. Because CI mode fails on
 unexpected skips, a local `--ci` run needs mise, `man`, GNU `info` and tmux
 too.
 
