@@ -3152,7 +3152,8 @@ mise-status | sed -n 2p
                     self.env['DOTFILES_MISE_BIN'] = str(explicit)
                 result = self.run_command([self.zsh, '-dic', script, 'startup', *projects])
                 lines = result.stdout.splitlines()
-                self.assertEqual(lines[-1], f'executable: {explicit if name != "PATH" else mise} (from {name})')
+                self.assertEqual(lines[-1], f'executable: {explicit if name != "PATH" else mise} (from {name})',
+                                 result.stderr)
                 for label, version in (('one', '0.1.0'), ('two', '0.2.0')):
                     man = next(line for line in lines if line.startswith(f'{label} man '))
                     self.assertRegex(man, rf'{re.escape(version)}.*/man1/zig\.1$')
@@ -3171,7 +3172,7 @@ mise-status | sed -n 2p
         (self.home / '.zshenv.path').write_text('[[ ! -o interactive ]] || eval "$(mise activate zsh)"\n')
         result = self.run_command([self.zsh, '-dic', script, 'startup', *projects])
         lines = result.stdout.splitlines()
-        self.assertEqual(lines[-1], f'executable: {mise} (from PATH)')
+        self.assertEqual(lines[-1], f'executable: {mise} (from PATH)', result.stderr)
         self.assertRegex(next(line for line in lines if line.startswith('two man ')), r'0\.2\.0.*/man1/zig\.1$')
         other = self.work / 'other bin/mise'
         other.parent.mkdir()
