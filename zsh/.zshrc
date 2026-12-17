@@ -170,8 +170,15 @@ fi
 unset _dotfiles_bundle_completion
 #}}}
 
+# mise.zsh loads below when mise is active, configured or on PATH.
+typeset -gi _dotfiles_mise_wanted=0
+if (( $+commands[mise] || $+functions[_mise_hook] )) || [[ -n ${DOTFILES_MISE_BIN-} ]]; then
+	_dotfiles_mise_wanted=1
+fi
+
 # Distinguish compinit's default Ctrl-X d from a key that was already in use.
-if [[ -o interactive ]] && (( $+commands[fzf] )); then
+# With mise, fzf may appear only after compinit, with the initial tools.
+if [[ -o interactive ]] && (( $+commands[fzf] || _dotfiles_mise_wanted )); then
 	typeset -gA _dotfiles_fzf_previous_chords=()
 	() {
 		local keymap
@@ -652,7 +659,7 @@ fi
 # mise activation and the manual, Info and completion directories of its
 # active tools. mise.zsh sets _dotfiles_mise_initial_env when activation has
 # already selected the initial tools.
-if (( $+commands[mise] || $+functions[_mise_hook] )) || [[ -n ${DOTFILES_MISE_BIN-} ]]; then
+if (( _dotfiles_mise_wanted )); then
 	if [[ -f "${ZDOTDIR-$HOME}/mise.zsh" && -r "${ZDOTDIR-$HOME}/mise.zsh" ]]; then
 		builtin source "${ZDOTDIR-$HOME}/mise.zsh" || :
 	else
@@ -660,6 +667,7 @@ if (( $+commands[mise] || $+functions[_mise_hook] )) || [[ -n ${DOTFILES_MISE_BI
 		_dotfiles_startup_error=1
 	fi
 fi
+unset _dotfiles_mise_wanted
 #}}}
 
 # uv and uvx completion {{{

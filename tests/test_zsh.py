@@ -2847,6 +2847,37 @@ ls -d . && cat note
         trace = (self.home / 'startup-trace').read_text().split()
         self.assertEqual(trace[-2:], ['autosuggestions', 'highlighting'])
 
+    def test_mise_fzf_from_the_initial_tools_gets_ctrl_x_d(self):
+        self.mise_fixture()
+        fzf = '''#!/bin/sh
+[ "$*" = --zsh ] || exit 1
+printf '%s\\n' 'fzf_fixture() { :; }'
+for key in completion file-widget cd-widget history-widget; do printf 'zle -N fzf-%s fzf_fixture\\n' "$key"; done
+'''
+        tools = self.mise_install('fzf', '1.0', man=False, info=False, completion=False)
+        (tools / 'bin/fzf').write_text(fzf)
+        script = 'for keymap in emacs viins vicmd; do bindkey -M $keymap "^Xd"; done; bindkey -M emacs "^Xdx"'
+        # fzf from the initial mise tools, which appears after compinit, gets
+        # the same keys as fzf already on PATH: with free keys, an existing
+        # binding of the key, and a longer sequence.
+        vi = ['"^Xd" fzf-cd-widget'] * 2
+        for setup, expected in (
+            ('', ['"^Xd" fzf-cd-widget', *vi, '"^Xdx" undefined-key']),
+            ("bindkey -M emacs '^Xd' backward-char\n", ['"^Xd" backward-char', *vi, '"^Xdx" undefined-key']),
+            ("bindkey -M emacs '^Xdx' forward-char\n", ['"^Xd" undefined-key', *vi, '"^Xdx" forward-char']),
+        ):
+            for source in ('path', 'mise'):
+                with self.subTest(setup=setup, source=source):
+                    (self.home / '.zshenv.path').write_text(setup)
+                    if source == 'mise':
+                        self.mise_project(self.work, tools)
+                        (self.bin / 'fzf').unlink(missing_ok=True)
+                    else:
+                        self.mise_project(self.work)
+                        self.mock_command('fzf', fzf.split('\n', 1)[1])
+                    result = self.run_command([self.zsh, '-dic', script])
+                    self.assertEqual(result.stdout.splitlines(), expected)
+
     def test_mise_shims_restrict_completion_association(self):
         self.mise_fixture()
         root = self.mise_install('zig', '1.0')
