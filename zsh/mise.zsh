@@ -801,30 +801,27 @@ function __dotfiles_mise_state()
 # has already removed the path entries that dotfiles owns.
 function __dotfiles_mise_refresh()
 {
-	local REPLY signature kept=''
-	local -a installs=("${_dotfiles_mise_installs[@]}") man=("${_dotfiles_mise_man[@]}")
-	local -a info=("${_dotfiles_mise_info[@]}") sites=("${_dotfiles_mise_sites[@]}")
+	local REPLY signature kept='' record
+	local -a installs=("${_dotfiles_mise_installs[@]}")
 	_dotfiles_mise_notes=()
 	# The environment that the previous installations depend on.
 	__dotfiles_mise_signature base
 	signature=$REPLY
 	if __dotfiles_mise_off DOTFILES_MISE_MANPATH && __dotfiles_mise_off DOTFILES_MISE_INFOPATH &&
 			__dotfiles_mise_off DOTFILES_MISE_COMPLETIONS; then
-		_dotfiles_mise[discovery]=disabled
-		_dotfiles_mise_installs=() _dotfiles_mise_man=() _dotfiles_mise_info=() _dotfiles_mise_sites=()
+		_dotfiles_mise[discovery]=disabled _dotfiles_mise_installs=()
 	elif __dotfiles_mise_discover; then
 		__dotfiles_mise_signature base
 		_dotfiles_mise[good]=$REPLY
-		__dotfiles_mise_scan
 	elif [[ $_dotfiles_mise[discovery] == failed && $signature == "$_dotfiles_mise[good]" ]]; then
-		# The environment is unchanged, so the last verified resources apply.
-		_dotfiles_mise_installs=("${installs[@]}") _dotfiles_mise_man=("${man[@]}")
-		_dotfiles_mise_info=("${info[@]}") _dotfiles_mise_sites=("${sites[@]}")
-		kept=', kept the last verified resources'
-	else
-		# The environment changed, so the earlier resources may be stale.
-		_dotfiles_mise_installs=() _dotfiles_mise_man=() _dotfiles_mise_info=() _dotfiles_mise_sites=()
+		# The environment is unchanged, so the verified installations that
+		# still exist apply. After a change, the earlier ones may be stale.
+		for record in "${installs[@]}"; do
+			[[ ! -d ${${(@ps:\t:)record}[4]} ]] || _dotfiles_mise_installs+=("$record")
+		done
+		kept=", kept $#_dotfiles_mise_installs of $#installs verified installations"
 	fi
+	__dotfiles_mise_scan
 	[[ $_dotfiles_mise[discovery] != failed ]] ||
 		__dotfiles_mise_warn discovery 'mise could not list the active tools, so their manual pages, Info files and completions may be missing. Run mise-status for details.'
 	__dotfiles_mise_completions "$1"
@@ -875,15 +872,18 @@ function __dotfiles_mise_before()
 # function: __dotfiles_mise_after
 # Runs immediately after each mise hook. Select the executable again after
 # mise was activated anew, and discover again only when PATH, MISE_ENV, a
-# setting, the relevant directory or a discovered installation changed. An
-# unchanged prompt starts no process.
+# setting or the relevant directory changed, or when an installation, a
+# resource directory or a completion file in use disappeared. A refresh
+# records what still exists, so the same failure is not queried again at the
+# next prompt. An unchanged prompt starts no process.
 function __dotfiles_mise_after()
 {
 	emulate -L zsh
 	setopt extended_glob
 	(( ! _dotfiles_mise_busy )) || return 0
 	local -i _dotfiles_mise_busy=1
-	local REPLY record
+	local REPLY record entry
+	local -a paths
 	if (( ! $+functions[_mise_hook] )); then
 		__dotfiles_mise_deactivated
 		return 0
@@ -898,8 +898,13 @@ function __dotfiles_mise_after()
 		__dotfiles_mise_refresh 0 prompt
 		return 0
 	fi
+	paths=("${_dotfiles_mise_man[@]}" "${_dotfiles_mise_info[@]}" "${(@)_dotfiles_mise_sites%%$'\t'*}"
+		"${(@v)_dotfiles_mise_comps##*$'\t'}")
 	for record in "${_dotfiles_mise_installs[@]}"; do
-		if [[ ! -d ${${(@ps:\t:)record}[4]} ]]; then
+		paths+=("${${(@ps:\t:)record}[4]}")
+	done
+	for entry in "${paths[@]}"; do
+		if [[ ! -e $entry ]]; then
 			__dotfiles_mise_refresh 0 prompt
 			return 0
 		fi

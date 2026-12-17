@@ -829,9 +829,9 @@ mise 2026.1 and later and `_mise_hook` in earlier releases. It never runs a
 mise hook itself, so mise updates the environment once. Dotfiles queries the
 active tools again only when `PATH`, `MISE_ENV` or a setting changes, when
 the directory changes while an installation runs through mise shims or after
-a failed query, or when a discovered installation disappears. A directory
-change followed by a prompt queries once, and an unchanged prompt starts no
-process. Not detected are a tool
+a failed query, or when an installation, a resource directory or a completion
+file in use disappears. A directory change followed by a prompt queries once,
+and an unchanged prompt starts no process. Not detected are a tool
 reinstalled in the same directory and a configuration change that leaves
 `PATH` and, for installations that run through shims, the directory
 unchanged; run `refresh-mise` or start a new shell.
@@ -870,13 +870,19 @@ Supplemental mise commands run with `MISE_OFFLINE=true`,
 `MISE_AUTO_INSTALL=false` and `MISE_YES=false`, stdin from `/dev/null` and
 their output captured, so mise neither installs, downloads, prompts nor
 trusts a project for them. These settings do not apply to your own mise
-commands or to the activation, and they are not a network sandbox. In a
-directory whose mise configuration is untrusted, the query fails, dotfiles
-removes its resources there, prints one diagnostic per shell, and tries again
-in the next directory. If a query fails in an unchanged environment, the last
-verified resources and their completions stay, and `refresh-mise --force` can
-register those completions again. The state is still `failed` until a query
-succeeds.
+commands or to the activation, and they are not a network sandbox.
+
+A query can fail, for example in a directory whose mise configuration is
+untrusted, and dotfiles then prints one diagnostic per shell. If `PATH`,
+`MISE_ENV`, the settings and, while an installation runs through shims, the
+directory are as at the last successful query, the installations that it
+verified and that still exist stay, with the resource directories and
+completion files that still exist. Otherwise nothing of the earlier
+environment stays. The same failure is not queried again at later prompts. A
+change of `PATH`, `MISE_ENV`, a setting or the directory, or `refresh-mise`,
+queries again, and `refresh-mise --force` also registers the kept completions
+again. The state is `failed` until a query succeeds, and `mise-status` shows
+how many installations were kept.
 
 ### Limitations and recovery
 

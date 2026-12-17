@@ -87,7 +87,8 @@ directory whose path has a space, fails on request and generates its own
 completion, or fails, prints another header, invalid syntax, or a valid
 script with a failing status. It rejects supplemental queries that are not
 offline, installation-free and confirmation-free, and logs each call, so the
-tests count the processes of each prompt. A script in the temporary
+tests count the processes of each prompt, also while installations,
+directories and completion files disappear. A script in the temporary
 `~/.local/bin` runs the host Python as the trusted JSON parser, and links to
 a project file, a mise shim, a root-owned file and malformed JSON check the
 parser rules. The trust checks use files and directories with group and

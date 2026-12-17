@@ -3072,6 +3072,61 @@ DOTFILES_MISE_COMPLETIONS=0; refresh-mise >/dev/null 2>&1; print -r -- "${_comps
 '''])
         self.assertEqual(result.stdout.splitlines(), ['none', '_mise', 'none 0'])
 
+    def test_mise_drops_deleted_resources_without_repeated_queries(self):
+        self.mise_fixture()
+        zig, fd = self.mise_install('zig', '1.0'), self.mise_install('fd', '1.0', completion=False)
+        project = self.mise_project(self.work / 'project', zig, fd)
+        other = self.mise_project(self.work / 'other', zig)
+        # Your own search path and completion stay throughout.
+        (self.home / '.zshenv.path').write_text('MANPATH=/user/man:\n')
+        script = PROMPT + r'''
+compdef _files user-cmd
+show() { print -r -- "$1: ${MANPATH//$TEST_MISE_ROOT\/installs\//} ${INFOPATH//$TEST_MISE_ROOT\/installs\//} ${_comps[zig]-none} $_comps[user-cmd] $(calls ls)"; }
+state() { mise-status | sed -n '1p;6p;/^last refresh/p'; }
+cd "$1"; prompt; show start; state
+# Only an Info directory disappears: one query, and none at later prompts.
+command rm -r $TEST_MISE_ROOT/installs/zig/1.0/share/info
+prompt; prompt; prompt; show partial
+# An installation disappears while mise cannot list the tools: the
+# remaining verified installation stays, and the failure is queried once.
+touch .fixture-fail; command rm -r $TEST_MISE_ROOT/installs/fd/1.0
+prompt; show failed; prompt; prompt; prompt; show repeated; state
+# A completion file disappears.
+command rm $TEST_MISE_ROOT/installs/zig/1.0/share/zsh/site-functions/_zig
+prompt; prompt; show completion; state
+# A changed environment queries again, and when the query fails there,
+# nothing of the earlier environment is kept.
+cd "$2"; prompt; show elsewhere; state
+cd "$1"; prompt; prompt; show back; state
+# Once mise works again, refresh-mise --force recovers.
+command rm .fixture-fail; print -r -- '{"zig": [{"version": "1.0", "install_path": "'$TEST_MISE_ROOT/installs/zig/1.0'", "installed": true, "active": true}]}' >| .fixture-json
+refresh-mise --force >/dev/null; show forced; state
+'''
+        result = self.run_command([self.zsh, '-dic', script, 'startup', str(project), str(other)])
+        output = result.stdout.replace(f'{self.mise_root}/installs/', '')
+        info = f'{self.home}/.local/share/info'
+        self.maxDiff = None
+        self.assertEqual(output.splitlines(), [
+            f'start: /user/man:zig/1.0/share/man:fd/1.0/share/man: {info}:zig/1.0/share/info:fd/1.0/share/info: '
+            '_zig _files 2',
+            'mise integration: active', 'last discovery: valid', 'last refresh: prompt: valid',
+            f'partial: /user/man:zig/1.0/share/man:fd/1.0/share/man: {info}:fd/1.0/share/info: _zig _files 3',
+            f'failed: /user/man:zig/1.0/share/man: {info}: _zig _files 4',
+            f'repeated: /user/man:zig/1.0/share/man: {info}: _zig _files 4',
+            'mise integration: failed', 'last discovery: failed',
+            'last refresh: prompt: failed, kept 1 of 2 verified installations',
+            f'completion: /user/man:zig/1.0/share/man: {info}: none _files 5',
+            'mise integration: failed', 'last discovery: failed',
+            'last refresh: prompt: failed, kept 1 of 1 verified installations',
+            f'elsewhere: /user/man:zig/1.0/share/man: {info}: none _files 6',
+            'mise integration: active', 'last discovery: valid', 'last refresh: prompt: valid',
+            f'back: /user/man: {info}: none _files 7',
+            'mise integration: failed', 'last discovery: failed', 'last refresh: prompt: failed',
+            f'forced: /user/man:zig/1.0/share/man: {info}: none _files 8',
+            'mise integration: active', 'last discovery: valid', 'last refresh: refresh-mise --force: valid',
+        ])
+        self.assertEqual(result.stderr.count('mise could not list the active tools'), 1, result.stderr)
+
     def test_mise_prompts_start_no_processes_and_deactivation_cleans_up(self):
         self.mise_fixture()
         # Record every parser run as well.
