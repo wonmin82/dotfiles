@@ -476,18 +476,44 @@ update-system --greedy && exec zsh  # macOS
 
 | Previous command | Current command | Platform |
 | --- | --- | --- |
-| `system-refresh` | `update-system` | macOS, Ubuntu, Raspbian, DSM |
+| `system-refresh` | `update-system` | macOS, Ubuntu, DSM |
 | `local-refresh` | `update-user` | All supported Zsh platforms |
-| `package-refresh` | `update-packages` | macOS, Ubuntu, Raspbian |
+| `package-refresh` | `update-packages` | macOS, Ubuntu |
 | `lscolors-refresh`, `update-lscolors` | `update-plugins` | All supported Zsh platforms |
-| `system-clean` | `clean-system` | macOS, Ubuntu, Raspbian |
-| `package-cleanup` | `clean-packages` | macOS, Ubuntu, Raspbian |
+| `system-clean` | `clean-system` | macOS, Ubuntu |
+| `package-cleanup` | `clean-packages` | macOS, Ubuntu |
 | | `install-plugins` | All supported Zsh platforms |
 | | `update-plugins` | All supported Zsh platforms |
 | `python-package-refresh` | Removed | |
 
 Use the current command names directly. Compatibility aliases are unavailable.
 Python user-pip and Rust-specific updates have been removed from these commands.
+
+Zsh identifies the platform without starting a process. It uses its own
+`OSTYPE`: `darwin` is macOS and `linux` is Linux. On Linux, the Synology DSM
+marker `/etc/synoinfo.conf` comes first. Otherwise Zsh reads the `ID` line of
+`/etc/os-release` as text, with or without quotes, and never sources or
+evaluates the file. A missing or unreadable file and an `ID` that is not a
+lowercase identifier leave the distribution empty. Only exactly `ID=ubuntu`
+enables the Ubuntu features: the package commands above and
+`kernel-cleanup`, the Ubuntu plugins, the `command-not-found` workaround, the
+GNOME Terminal `TERM` fix and the Ubuntu MC wrapper. `ID_LIKE` and Debian
+ancestry do not count. Debian, Ubuntu derivatives that set their own `ID`,
+Raspberry Pi OS and other distributions use the generic Linux behavior:
+`update-user`, plugin maintenance, completion, mise and Kervlo as usual, but
+no package, system cleanup or aggregate update commands. Dotfiles no longer
+supports Raspbian specifically. It ignores `/etc/rpi-issue`, and Raspbian lost
+`clean-packages`, `update-packages`, `clean-system`, `update-system` and the
+distribution MC wrapper. Run `apt` or `aptitude` directly there. Your own
+functions and aliases are unaffected.
+
+`_SYSENV_OS` and `_SYSENV_DIST` keep their values and are read-only. To
+override the detection, set both read-only before `.zshrc`, for example
+`readonly _SYSENV_OS=linux _SYSENV_DIST=ubuntu` in `~/.zshenv.path`. The
+unused `_SYSENV_KERNEL`, `_SYSENV_MACH`, `_SYSENV_OSSTR`,
+`_SYSENV_DISTROBASEDON`, `_SYSENV_PSEUDONAME` and `_SYSENV_REV` are gone, as is
+the misspelled read-only `SYSENV_PSEUDONAME`. Local configuration that read
+them now sees them unset; use `$OSTYPE`, `uname -r` or `uname -m` instead.
 
 `update-user` updates Antidote and its plugins (including LS_COLORS), updates Vim
 plugins, and runs local cleanup where supported. If Antidote has never been
@@ -503,7 +529,7 @@ download more installers and quit a running application during an upgrade.
 Both package update and cleanup report a skip when Homebrew is unavailable.
 [Homebrew manual](https://docs.brew.sh/Manpage#outdated-options-formulacask-)
 
-Ubuntu and Raspbian update package metadata, download upgrades, and apply them
+Ubuntu updates package metadata, downloads upgrades, and applies them
 before package cleanup. `clean-packages` purges `deinstall` selections and
 runs `aptitude autoclean`. Ubuntu refreshes Snap packages afterward when
 Snap is installed. Unsupported arguments return status 2 before work starts.
@@ -989,8 +1015,8 @@ leaving MC changes the shell's directory. The wrapper file can have mode 0644.
 | --- | --- |
 | `~/.local/kervlo/active/bin/mc` | The path printed by `~/.local/kervlo/active/bin/kervlo-mc-wrapper-path` |
 | Homebrew | `libexec/mc/mc-wrapper.sh` in the same `opt/midnight-commander` prefix, under `HOMEBREW_PREFIX`, `/opt/homebrew` or `/usr/local` |
-| `/usr/bin/mc` on Ubuntu or Raspbian | `/usr/lib/mc/mc-wrapper.sh` or `/usr/share/mc/bin/mc-wrapper.sh` |
-| Anything else, including Synology DSM | None. `mc` runs directly |
+| `/usr/bin/mc` on Ubuntu | `/usr/lib/mc/mc-wrapper.sh` or `/usr/share/mc/bin/mc-wrapper.sh` |
+| Anything else, including Synology DSM, Raspbian and other Linux distributions | None. `mc` runs directly |
 
 The Kervlo helper must succeed and print one absolute path to a readable file.
 If the active profile's `mc` changes while the helper runs, `mc` runs

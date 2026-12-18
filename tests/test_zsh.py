@@ -172,6 +172,20 @@ LOADER
                         .replace('/opt/homebrew', str(self.work / 'arm'))
                         .replace('/usr/local', str(self.work / 'intel'))
                         .replace('/usr/bin/uname -m', 'uname -m'))
+        # Detect the platform from TEST_SYSENV_OSTYPE, simulated macOS by
+        # default, and from fixture files instead of the host's /etc.
+        self.etc = self.fixtures / 'etc'
+        self.etc.mkdir(exist_ok=True)
+        self.env.setdefault('TEST_SYSENV_OSTYPE', 'darwin26.0')
+        zshrc = self.shell_dir / '.zshrc'
+        text = zshrc.read_text()
+        for old, new in (('${OSTYPE:-$(uname -s 2>/dev/null)}', '${TEST_SYSENV_OSTYPE:-$OSTYPE}'),
+                         ('/etc/os-release', f'{self.etc}/os-release'),
+                         ('/etc/synoinfo.conf', f'{self.etc}/synoinfo.conf'),
+                         ('/etc/rpi-issue', f'{self.etc}/rpi-issue')):
+            self.assertNotIn(' ', new)
+            text = text.replace(old, new)
+        zshrc.write_text(text)
 
     def completion_dumps(self):
         return {dump.name: dump.read_bytes() for dump in self.plugin_root.parent.glob('.zcompdump-dotfiles.*')}
@@ -370,9 +384,7 @@ attempt_command() {
 
     def test_other_platform_refresh_arguments_and_default_behavior(self):
         self.isolate_maintenance()
-        for platform, has_package_refresh in (
-                (('linux', 'ubuntu'), True), (('linux', 'raspbian'), True),
-                (('linux', 'synologydsm'), False)):
+        for platform, has_package_refresh in ((('linux', 'ubuntu'), True), (('linux', 'synologydsm'), False)):
             commands = ('update-system', 'update-packages') if has_package_refresh else ('update-system',)
             for command in commands:
                 with self.subTest(platform=platform, command=command):
@@ -385,10 +397,93 @@ attempt_command() {
                             calls += ('clean-system',)
                     self.run_maintenance(command, platform=platform, calls=calls)
 
+    def test_platform_detection_reads_ostype_and_os_release_only(self):
+        self.isolate_maintenance()
+        log = self.home / 'probe-trace'
+        # Record each run of a probe that the previous detection used.
+        for probe in ('uname', 'cat', 'sed', 'awk', 'grep', 'tr', 'lsb_release'):
+            real = shutil.which(probe, path=os.defpath)
+            body = f'printf "%s\\n" {probe} >> "$HOME/probe-trace"\n'
+            self.mock_command(probe, body + (f'exec {shlex.quote(real)} "$@"' if real else 'exit 127'))
+        os_release, synology, rpi = self.etc / 'os-release', self.etc / 'synoinfo.conf', self.etc / 'rpi-issue'
+        script = '''
+source "$HOME/.zshenv"
+eval "$1"
+source "$ZDOTDIR/.zshrc"
+print -r -- "$_SYSENV_OS|$_SYSENV_DIST|${(t)_SYSENV_OS}|${(t)_SYSENV_DIST}"
+print -r -- "${+_SYSENV_KERNEL}${+_SYSENV_MACH}${+_SYSENV_OSSTR}${+_SYSENV_DISTROBASEDON}${+_SYSENV_PSEUDONAME}${+SYSENV_PSEUDONAME}${+_SYSENV_REV}"
+print -r -- "${+functions[clean-packages]}${+functions[update-packages]}${+functions[clean-system]}${+functions[update-system]}${+functions[update-user]}${+functions[kernel-cleanup]}"
+'''
+        ubuntu, dsm, macos, generic = '111111', '000110', '111110', '000010'
+        # name, OSTYPE, os-release, DSM marker, Raspberry Pi marker, setup, OS, distribution, functions
+        cases = (
+            ('macOS', 'darwin26.0', 'ID=ubuntu', False, False, '', 'macos', '', macos),
+            ('Ubuntu', 'linux-gnu', 'NAME="Ubuntu"\nID=ubuntu\nID_LIKE=debian', False, False, '', 'linux', 'ubuntu',
+             ubuntu),
+            ('double quotes', 'linux-gnu', 'ID="ubuntu"', False, False, '', 'linux', 'ubuntu', ubuntu),
+            ('single quotes', 'linux-gnu', "ID='ubuntu'", False, False, '', 'linux', 'ubuntu', ubuntu),
+            ('DSM first', 'linux-gnu', 'ID=ubuntu', True, False, '', 'linux', 'synologydsm', dsm),
+            ('Debian', 'linux-gnu', 'ID=debian', False, False, '', 'linux', 'debian', generic),
+            ('Ubuntu derivative', 'linux-gnu', 'ID=linuxmint\nID_LIKE="ubuntu debian"', False, False, '',
+             'linux', 'linuxmint', generic),
+            ('ID_LIKE only', 'linux-gnu', 'ID_LIKE=ubuntu', False, False, '', 'linux', '', generic),
+            # Raspberry Pi OS is generic Linux, and its marker changes nothing.
+            ('Raspbian ID', 'linux-gnu', 'ID=raspbian\nID_LIKE=debian', False, True, '', 'linux', 'raspbian',
+             generic),
+            ('Debian on Raspberry Pi', 'linux-gnu', 'ID=debian', False, True, '', 'linux', 'debian', generic),
+            ('marker without ID', 'linux-gnu', None, False, True, '', 'linux', '', generic),
+            ('Ubuntu with marker', 'linux-gnu', 'ID=ubuntu', False, True, '', 'linux', 'ubuntu', ubuntu),
+            ('DSM with marker', 'linux-gnu', None, True, True, '', 'linux', 'synologydsm', dsm),
+            ('musl', 'linux-musl', 'ID=alpine', False, False, '', 'linux', 'alpine', generic),
+            # Invalid identifiers are never used, and never run.
+            ('command', 'linux-gnu', 'ID=$(touch "$HOME/pwned")', False, False, '', 'linux', '', generic),
+            ('backquotes', 'linux-gnu', 'ID=`touch "$HOME/pwned"`', False, False, '', 'linux', '', generic),
+            ('unbalanced', 'linux-gnu', 'ID="ubuntu', False, False, '', 'linux', '', generic),
+            ('uppercase', 'linux-gnu', 'ID=Ubuntu', False, False, '', 'linux', '', generic),
+            ('trailing text', 'linux-gnu', 'ID=ubuntu;touch "$HOME/pwned"', False, False, '', 'linux', '', generic),
+            ('empty', 'linux-gnu', 'ID=', False, False, '', 'linux', '', generic),
+            ('other system', 'freebsd14.1', 'ID=ubuntu', False, False, '', 'freebsd', '', generic),
+            # A read-only _SYSENV_OS set before .zshrc skips the detection.
+            ('read-only', 'linux-gnu', 'ID=debian', False, False, "readonly _SYSENV_OS=linux _SYSENV_DIST=ubuntu",
+             'linux', 'ubuntu', ubuntu),
+        )
+        for name, ostype, release, dsm_marker, rpi_marker, setup, system, dist, functions in cases:
+            with self.subTest(name=name):
+                for path, present in ((synology, dsm_marker), (rpi, rpi_marker)):
+                    if present:
+                        path.write_text('fixture\n')
+                    else:
+                        path.unlink(missing_ok=True)
+                os_release.unlink(missing_ok=True)
+                if release is not None:
+                    os_release.write_text(release + '\n')
+                log.unlink(missing_ok=True)
+                self.env.update(TEST_SYSENV_OSTYPE=ostype, TMUX='fixture')
+                result = self.run_command([self.zsh, '-dfi', '-c', script, 'detect', setup])
+                self.assertEqual(result.stdout.splitlines()[-3:], [
+                    f'{system}|{dist}|scalar-readonly|scalar-readonly', '0000000', functions])
+                self.assertFalse(log.exists(), log.read_text() if log.exists() else '')
+                self.assertFalse((self.home / 'pwned').exists())
+        # An unreadable file leaves the distribution empty.
+        os_release.write_text('ID=ubuntu\n')
+        os_release.chmod(0)
+        if not os.access(os_release, os.R_OK):
+            result = self.run_command([self.zsh, '-dfi', '-c', script, 'detect', ''])
+            self.assertEqual(result.stdout.splitlines()[-3], 'linux||scalar-readonly|scalar-readonly')
+        os_release.chmod(0o644)
+
+        # Generic Linux, including Raspbian, keeps the user maintenance without
+        # aptitude or clean-system.
+        for dist in ('raspbian', 'debian', ''):
+            with self.subTest(dist=dist):
+                self.run_maintenance('update-user', platform=('linux', dist), calls=USER_UPDATE_CALLS)
+                stderr = self.run_maintenance('update-user', '--invalid', platform=('linux', dist), code=2)
+                self.assertIn('Usage: update-user', stderr)
+
     def test_maintenance_failures_stop_dependent_updates(self):
         self.isolate_maintenance()
         update = APT_UPGRADE_CALLS[0]
-        for distro in ('ubuntu', 'raspbian'):
+        for distro in ('ubuntu',):
             self.env.update(TEST_FAIL_STEP=update, TEST_FAIL_STATUS='37')
             for command in ('update-packages', 'update-system'):
                 with self.subTest(distro=distro, command=command):
@@ -401,10 +496,12 @@ attempt_command() {
                                  calls=USER_UPDATE_CALLS[:index + 1])
         self.env.update(TEST_FAIL_STEP='', TEST_FAIL_STATUS='0')
         (self.plugin_root / 'manager').rmdir()
-        for platform in (('macos', ''), ('linux', 'ubuntu'), ('linux', 'raspbian'), ('linux', 'synologydsm')):
+        for platform in (('macos', ''), ('linux', 'ubuntu'), ('linux', 'raspbian'), ('linux', ''),
+                         ('linux', 'synologydsm')):
             with self.subTest(platform=platform):
                 calls = USER_UPDATE_CALLS[1:]
-                if platform[1] != 'synologydsm':
+                # Generic Linux, including Raspbian, has no clean-system.
+                if platform[0] == 'macos' or platform[1] == 'ubuntu':
                     calls += ('clean-system',)
                 stderr = self.run_maintenance('update-user', platform=platform, calls=calls)
                 self.assertIn('Run install-plugins', stderr)
@@ -426,15 +523,10 @@ attempt_command() {
 
     def test_package_cleanup_purges_only_deinstall_selections(self):
         self.isolate_maintenance()
-        for distro in ('ubuntu', 'raspbian'):
-            with self.subTest(distro=distro):
-                self.run_maintenance('clean-packages', platform=('linux', distro), calls=APT_CLEANUP_CALLS)
-
+        self.run_maintenance('clean-packages', platform=('linux', 'ubuntu'), calls=APT_CLEANUP_CALLS)
         self.env['TEST_DPKG_SELECTIONS'] = KEPT_PACKAGE_SELECTIONS
         query, _, autoclean = APT_CLEANUP_CALLS
-        for distro in ('ubuntu', 'raspbian'):
-            with self.subTest(distro=distro, removable=False):
-                self.run_maintenance('clean-packages', platform=('linux', distro), calls=(query, autoclean))
+        self.run_maintenance('clean-packages', platform=('linux', 'ubuntu'), calls=(query, autoclean))
 
     def test_package_cleanup_failures_stop_dependent_refresh_steps(self):
         self.isolate_maintenance()
@@ -444,11 +536,10 @@ attempt_command() {
             step = APT_CLEANUP_CALLS[index]
             self.env.update(TEST_FAIL_STEP=step, TEST_FAIL_STATUS=str(code))
             cleanup_calls = APT_CLEANUP_CALLS[:index + 1]
-            for distro in ('ubuntu', 'raspbian'):
-                for command in ('clean-packages', 'update-packages', 'update-system'):
-                    with self.subTest(distro=distro, command=command, step=step):
-                        calls = cleanup_calls if command == 'clean-packages' else APT_UPGRADE_CALLS + cleanup_calls
-                        self.run_maintenance(command, platform=('linux', distro), calls=calls, code=code)
+            for command in ('clean-packages', 'update-packages', 'update-system'):
+                with self.subTest(command=command, step=step):
+                    calls = cleanup_calls if command == 'clean-packages' else APT_UPGRADE_CALLS + cleanup_calls
+                    self.run_maintenance(command, platform=('linux', 'ubuntu'), calls=calls, code=code)
 
     def test_ubuntu_snap_failure_propagates_to_system_refresh(self):
         self.isolate_maintenance()
@@ -3953,7 +4044,7 @@ fi
         sourced, direct = 'sourced', 'direct'
         # These paths run every argument list. The others run the first one.
         boundaries = {'Kervlo', 'Kervlo in screen', 'Kervlo status', 'helper failure', 'Homebrew', 'Ubuntu',
-                      'unknown provenance'}
+                      'unknown provenance', 'system on Raspbian'}
         cases = (
             ('Kervlo', active, '', {}, sourced, 'kervlo-A', 0),
             ('Kervlo in screen', active, '', dict(TERM='screen-256color'), sourced, 'kervlo-A', 0),
@@ -3967,6 +4058,10 @@ fi
             ('unknown Homebrew prefix', brew / 'bin', '', {}, direct, 'brew', 0),
             ('Ubuntu', system / 'bin', 'ubuntu', {}, sourced, 'system', 0),
             ('system on DSM', system / 'bin', 'synologydsm', {}, direct, 'system', 0),
+            # Other Linux distributions, including Raspbian, run the package's mc directly.
+            ('system on Raspbian', system / 'bin', 'raspbian', dict(TEST_MC_STATUS='6'), direct, 'system', 6),
+            ('system on Debian', system / 'bin', 'debian', {}, direct, 'system', 0),
+            ('system on generic Linux', system / 'bin', '', {}, direct, 'system', 0),
             ('unknown provenance', self.work / 'other', 'ubuntu', {}, direct, 'other', 0),
             # The helper changes the active profile before its result can be used.
             ('profile switch', active, '', dict(TEST_HELPER_MODE='switch'), direct, 'kervlo-B', 0),

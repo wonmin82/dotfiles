@@ -62,7 +62,10 @@ with a disposable socket. Run tmux tests where Unix-domain sockets are
 available. The tests fail if they cannot create the socket.
 
 Zsh startup tests source the installed files with `zsh -f` and an explicit
-`PATH`, so host startup files and tools do not change the result. A mock
+`PATH`, so host startup files and tools do not change the result. The
+installed `.zshrc` reads the platform from a simulated `OSTYPE`, macOS unless a
+test selects another, and from fixture copies of `/etc/os-release`, the DSM
+marker and the Raspberry Pi marker, never from the host's `/etc`. A mock
 Kervlo CLI at `~/.local/bin/kervlo` in the temporary home records its calls and
 prints `shellenv` code, a failure, partial output or code that fails to
 evaluate. Fixture Homebrew prefixes with the Apple Silicon and Intel
