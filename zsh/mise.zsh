@@ -573,13 +573,15 @@ function __dotfiles_mise_audit()
 # Function and mapping ownership are checked independently. Remove the owned
 # mapping while it still uses the function and the function is the owned one
 # or gone, so a mapping to a function that someone else defined stays. Unload
-# the owned function unless another mapping uses it.
+# the owned function unless another mapping uses it. This also works without
+# compdef: compdef -d for a command only unsets its _comps entry. Without
+# _comps nothing can be checked, so nothing is unloaded.
 function __dotfiles_mise_release()
 {
 	if (( $4 )) && [[ ${_comps[$1]-} == "$2" ]] && (( $3 || ! $+functions[$2] )); then
-		compdef -d "$1"
+		if (( $+functions[compdef] )); then compdef -d "$1"; else unset "_comps[$1]"; fi
 	fi
-	(( ! $3 || ${#${(k)_comps[(R)${(b)2}]}} )) || unfunction "$2" 2>/dev/null
+	(( ! $3 || ! $+_comps || ${#${(k)_comps[(R)${(b)2}]}} )) || unfunction "$2" 2>/dev/null
 }
 
 # function: __dotfiles_mise_owned
@@ -697,6 +699,8 @@ function __dotfiles_mise_self()
 	_dotfiles_mise[self]='' _dotfiles_mise[self_id]=''
 	[[ $mode == off ]] || _dotfiles_mise[self_id]=$identity
 	[[ $mode != off && -z ${_comps[mise]-} ]] || return 0
+	# Without compdef nothing new is registered; the caller reports it.
+	(( $+functions[compdef] && $+_comps )) || return 0
 	# Another _mise stays; an owned one that another mapping uses is replaced.
 	(( ! $+functions[_mise] || owned )) || return 0
 	functions[_mise]='__dotfiles_mise_complete "$@"'
@@ -785,18 +789,18 @@ function __dotfiles_mise_natives_known()
 # function: __dotfiles_mise_completions
 # $1: 1 to register owned completions again
 # Reconcile the completion for mise, which needs no discovery, and the package
-# completions of the last verified discovery.
+# completions of the last verified discovery. Registering needs compdef, but
+# what this shell owns and no longer wants is released also without it.
 function __dotfiles_mise_completions()
 {
 	local command
 	local -a fields
 	local -A want
-	if (( ! $+functions[compdef] || ! $+_comps )); then
-		__dotfiles_mise_off DOTFILES_MISE_COMPLETIONS || [[ -z $_dotfiles_mise[exe] ]] ||
-			__dotfiles_mise_limit 'the completions, because compinit did not define compdef'
-		return 0
-	fi
-	if __dotfiles_mise_off DOTFILES_MISE_COMPLETIONS || [[ -z $_dotfiles_mise[exe] ]]; then
+	local -i requested=0 registrable=$(( $+functions[compdef] && $+_comps ))
+	__dotfiles_mise_off DOTFILES_MISE_COMPLETIONS || [[ -z $_dotfiles_mise[exe] ]] || requested=1
+	(( registrable || ! requested )) ||
+		__dotfiles_mise_limit 'the completions, because compinit did not define compdef'
+	if (( ! requested )); then
 		__dotfiles_mise_self off
 	elif (( $1 )); then
 		__dotfiles_mise_self force
@@ -804,7 +808,7 @@ function __dotfiles_mise_completions()
 		__dotfiles_mise_self on
 	fi
 	# Ownership checks need functions_source, which Zsh 5.4 introduced.
-	if ! __dotfiles_mise_off DOTFILES_MISE_COMPLETIONS && __dotfiles_mise_natives_known &&
+	if (( requested && $+_comps )) && __dotfiles_mise_natives_known &&
 			zmodload zsh/parameter 2>/dev/null && (( ${+functions_source} )); then
 		__dotfiles_mise_static
 	fi
@@ -816,6 +820,7 @@ function __dotfiles_mise_completions()
 			__dotfiles_mise_unregister "$command"
 		fi
 	done
+	(( registrable )) || return 0
 	for command in ${(ok)want}; do
 		fields=("${(@ps:\t:)want[$command]}")
 		[[ -z ${_comps[$command]-} ]] || continue

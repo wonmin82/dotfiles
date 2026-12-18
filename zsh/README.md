@@ -947,7 +947,14 @@ still its own or gone, so a mapping to a function that you replaced stays. A
 mapping that you change, or register again after dotfiles released its own,
 is yours. A registration that is identical to the one dotfiles made cannot be
 told apart. `refresh-mise --force` registers again only what dotfiles still
-owns and applies the same checks.
+owns and applies the same checks. Without `compdef`, for example after
+`compinit` failed, dotfiles registers nothing new and reports it while
+completions are on, but it still releases what it owns and no longer wants,
+such as after a failed query in another environment or with completions
+turned off: it removes the mapping's `_comps` entry as `compdef -d` does and
+unloads an unused function. Without `_comps` it cannot check a mapping and
+removes nothing. While completions are off or no executable is verified,
+`_mise` generates nothing, also for another command that still uses it.
 
 mise registers the completions of packslip tools itself, in its own hook.
 Dotfiles adds package completions only after mise has updated the shell, at

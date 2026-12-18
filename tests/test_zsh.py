@@ -3698,6 +3698,54 @@ mark recovered
         self.assertNotIn('untrusted-ran', self.mise_log.read_text())
         (self.home / '.zshenv.path').unlink()
 
+    def test_mise_releases_owned_completions_without_compdef(self):
+        # R62: without compdef nothing new is registered, but what dotfiles
+        # owns and no longer wants is released, and nothing else.
+        self.mise_fixture()
+        first = self.mise_project(self.work / 'first', self.mise_install('zig', '1.0'))
+        (first / '.fixture-native-comp').write_text('native-tool')
+        broken = self.mise_project(self.work / 'broken', self.mise_install('fd', '1.0'))
+        (broken / '.fixture-fail').write_text('')
+        (self.home / '.zshenv.path').write_text('MANPATH=/user/man:\n')
+        helpers = PROMPT + r'''
+show() { print -r -- "$1: $(mise-status | sed -n 's/^mise integration: //p') ${MANPATH//$TEST_MISE_ROOT\/installs\//} info:${#${(@M)${(@s.:.)INFOPATH}:#$TEST_MISE_ROOT/*}} ${_comps[zig]-none} ${+functions[_zig]} [${(k)_dotfiles_mise_comps}] ${_comps[mise]-none} ${+functions[_mise]} ${_comps[user-cmd]-none} ${_comps[native-tool]-none}"; }
+compdef _files user-cmd
+cd "$1"; prompt; show start
+'''
+        # Scenario A: compdef disappears, then the environment changes and the
+        # query fails there, so nothing of the earlier query may stay.
+        result = self.run_command([self.zsh, '-dic', helpers + '''
+unfunction compdef
+cd "$2"; prompt; show failed
+prompt; prompt; show repeated
+''', 'startup', str(first), str(broken)])
+        self.assertEqual(result.stdout.splitlines(), [
+            'start: active /user/man:zig/1.0/share/man: info:1 _zig 1 [zig] _mise 1 _files _native_native-tool',
+            'failed: failed /user/man: info:0 none 0 [] _mise 1 _files _native_native-tool',
+            'repeated: failed /user/man: info:0 none 0 [] _mise 1 _files _native_native-tool',
+        ], result.stderr)
+
+        # Scenario B: compdef disappears and completions are turned off. The
+        # owned mapping and the unused bootstrap go, and the earlier mapping
+        # cannot generate anything. A _mise that another command uses stays
+        # but generates nothing either.
+        for shared in ('', 'compdef _mise custom-mise; '):
+            with self.subTest(shared=bool(shared)):
+                self.mise_log.unlink()
+                result = self.run_command([self.zsh, '-dic', helpers + shared + '''
+unfunction compdef
+DOTFILES_MISE_COMPLETIONS=off; refresh-mise >/dev/null; print -r -- "refresh $?"; show off
+complete=_mise; (( ! $+functions[_mise] )) || $complete
+print -r -- "self: $_dotfiles_mise[self_map] ${_comps[custom-mise]-none} $(calls completion)"
+''', 'startup', str(first)])
+                self.assertEqual(result.stdout.splitlines(), [
+                    'start: active /user/man:zig/1.0/share/man: info:1 _zig 1 [zig] _mise 1 _files _native_native-tool',
+                    'refresh 0',
+                    f'off: active /user/man:zig/1.0/share/man: info:1 none 0 [] none {1 if shared else 0} _files '
+                    '_native_native-tool',
+                    f'self: 0 {"_mise" if shared else "none"} 0'], result.stderr)
+        (self.home / '.zshenv.path').unlink()
+
     def test_mise_native_completions_take_precedence(self):
         self.mise_fixture()
         old, new = self.mise_install('zig', '1.0'), self.mise_install('zig', '2.0')
