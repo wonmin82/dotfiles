@@ -29,9 +29,22 @@ jobs:
 
       - name: Prepare Ubuntu validation tools
         if: runner.os == 'Linux'
+        env:
+          # The mise acceptance test uses the official standalone release.
+          MISE_RELEASE: v2026.12.7
+          MISE_SHA256: 76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends shellcheck tmux zsh vim
+          sudo apt-get install -y --no-install-recommends shellcheck tmux zsh vim man-db info
+          curl -fsSLo "$RUNNER_TEMP/mise" \
+            "https://github.com/jdx/mise/releases/download/$MISE_RELEASE/mise-$MISE_RELEASE-linux-x64"
+          echo "$MISE_SHA256  $RUNNER_TEMP/mise" | sha256sum -c -
+          # The image makes /usr/local/bin, /opt and /usr/share writable by
+          # everyone, so Dotfiles would rightly refuse a mise there.
+          sudo install -d -m 0755 /usr/local/mise/bin
+          sudo install -m 0755 "$RUNNER_TEMP/mise" /usr/local/mise/bin/mise
+          stat -c '%A %U:%G %n' / /usr /usr/local /usr/local/mise/bin /usr/local/mise/bin/mise
+          echo /usr/local/mise/bin >> "$GITHUB_PATH"
           docker pull ubuntu:26.04
           docker image inspect ubuntu:26.04 >/dev/null
           docker version
@@ -41,9 +54,12 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
-          for tool in shellcheck tmux; do
+          for tool in shellcheck tmux mise; do
             command -v "$tool" >/dev/null || brew install "$tool"
           done
+          # The mise acceptance test needs GNU info.
+          brew install texinfo
+          echo "$(brew --prefix texinfo)/bin" >> "$GITHUB_PATH"
           /bin/bash --version
           brew --version
 
@@ -56,7 +72,7 @@ jobs:
 
       - name: Check mandatory test tools
         run: |
-          for tool in bash python3 shellcheck vim zsh tmux; do
+          for tool in bash python3 shellcheck vim zsh tmux mise man info; do
             command -v "$tool"
           done
           uname -m
@@ -66,6 +82,8 @@ jobs:
           vim --version | sed -n '1p'
           zsh --version
           tmux -V
+          mise --version
+          info --version | sed -n '1p'
 
       - name: Run tests and enforce required coverage groups
         run: ./tests/run.sh --ci --parallel 4 --verbose

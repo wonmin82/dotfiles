@@ -1,0 +1,1165 @@
+# Optional mise integration for interactive Zsh.
+#
+# .zshrc loads this file when mise is already active, DOTFILES_MISE_BIN is
+# set, or mise is on PATH. It activates mise as before and adds the manual,
+# Info and Zsh completion directories of the active, installed tools. mise
+# keeps tool installation, version selection, PATH, trust and project
+# environments. The Zsh guide describes the behavior and its limits.
+[[ -o interactive ]] || return 0
+# Sourcing the file again keeps the hooks, state and commands of the first run.
+(( ! ${+_dotfiles_mise} )) || return 0
+
+# Facts of this shell. Only the path ownership records are exported.
+#   exe, source, note: the mise executable that dotfiles runs, where it came
+#     from (activation, DOTFILES_MISE_BIN or PATH), and why there is none.
+#   activation: none, dotfiles, existing, failed or inactive.
+#   wrapper: the activation's mise function when the executable was selected.
+#   self, self_exe: the text of the _mise function that this shell owns, and
+#     the executable file, with links resolved, that it belongs to.
+#   self_failed: 1 after mise completion zsh failed, until refresh-mise --force
+#     or another executable.
+typeset -gA _dotfiles_mise=(
+	exe '' source none note '' activation none initial unknown boundary unknown
+	wrapper '' parser unknown discovery 'not run' signature '' good ''
+	result 'not run' self '' self_exe '' self_failed 0
+)
+# Active installations in PATH precedence:
+# "rank<TAB>tool<TAB>version<TAB>path<TAB>real path<TAB>how". how is PATH for an
+# installation with an entry on PATH, shim for one whose commands run through
+# mise shims, ranked by the shim directory, and none, with rank 999999, for
+# one that the shell does not run.
+typeset -ga _dotfiles_mise_installs=()
+# Standard resource directories found in them. A completion directory record
+# is "directory<TAB>real installation path".
+typeset -ga _dotfiles_mise_man=() _dotfiles_mise_info=() _dotfiles_mise_sites=()
+# Package completion registrations made here: command -> "function<TAB>file".
+typeset -gA _dotfiles_mise_comps=()
+# Files skipped by the last refresh, ownership events and printed warnings.
+typeset -ga _dotfiles_mise_notes=() _dotfiles_mise_events=() _dotfiles_mise_warned=()
+typeset -gi _dotfiles_mise_busy=0 _dotfiles_mise_initial_env=0
+
+# Programs for the trusted JSON parser, with one contract: for each active,
+# installed entry, print "tool<TAB>version<TAB>install path", or ! when a
+# value is missing, empty or has control characters. Other shapes fail.
+typeset -g _dotfiles_mise_jq='def ok: type == "string" and length > 0 and (explode | all(.[]; . >= 32 and . != 127));
+if type != "object" then error("unexpected output") else to_entries[] end
+| .key as $tool
+| if (.value | type) != "array" then error("unexpected output") else .value[] end
+| if type != "object" then error("unexpected output")
+  elif .installed != true or .active != true then empty
+  elif ($tool | ok) and (.version | ok) and (.install_path | ok) then "\($tool)\t\(.version)\t\(.install_path)"
+  else "!" end'
+typeset -g _dotfiles_mise_python='import json, sys
+def ok(value):
+    return isinstance(value, str) and value != "" and all(31 < ord(c) != 127 for c in value)
+try:
+    data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+except ValueError:
+    sys.exit(2)
+if not isinstance(data, dict):
+    sys.exit(2)
+lines = []
+for tool, entries in data.items():
+    if not isinstance(entries, list):
+        sys.exit(2)
+    for entry in entries:
+        if not isinstance(entry, dict):
+            sys.exit(2)
+        if entry.get("installed") is not True or entry.get("active") is not True:
+            continue
+        values = (tool, entry.get("version"), entry.get("install_path"))
+        lines.append("\t".join(values) if all(ok(v) for v in values) else "!")
+sys.stdout.buffer.write("".join(line + "\n" for line in lines).encode("utf-8"))'
+
+# function: __dotfiles_mise_off
+# $1: setting name
+# Succeed when the setting turns its feature off: false, 0, no or off.
+function __dotfiles_mise_off()
+{
+	[[ ${(L)${(P)1}} == (false|0|no|off) ]]
+}
+
+# function: __dotfiles_mise_warn
+# $1: key, $2: message
+# Print a diagnostic once per shell. mise-status keeps the details.
+function __dotfiles_mise_warn()
+{
+	(( ${_dotfiles_mise_warned[(Ie)$1]} )) && return 0
+	_dotfiles_mise_warned+=("$1")
+	print -ru2 -- "dotfiles: $2"
+}
+
+# function: __dotfiles_mise_trusted
+# $1: path
+# Succeed when $1 is an absolute path to an executable regular file that only
+# trusted users can change or redirect, and set REPLY to the file with links
+# resolved. The system must resolve $1 to that file, so a file used as a
+# directory, as in FILE/ or FILE/../NAME, fails. The path is then followed one
+# name at a time, as the system follows it. Every directory on the way and the
+# file need a trusted owner, no group write by another group and no write by
+# others, except a root-owned sticky directory such as /tmp, and every link
+# needs a trusted owner. Trusted are root and the current user, and for group
+# write also the root group and the groups of the current user, as in a
+# Homebrew prefix. A broken link or more than 40 links fail. This checks one
+# moment and cannot rule out later changes.
+function __dotfiles_mise_trusted()
+{
+	emulate -L zsh
+	setopt extended_glob
+	local rest=$1 entry=/ name gid
+	local -i links=0
+	local -a match target
+	REPLY=''
+	[[ $rest == /* && -f $rest && -x $rest ]] || return 1
+	while :; do
+		# entry exists and is no link.
+		match=($entry(N^u0U))
+		(( ! $#match )) || return 1
+		match=($entry(Nf:o+w:))
+		if (( $#match )); then
+			match=($entry(N/u0t))
+			(( $#match )) || return 1
+		fi
+		match=($entry(Nf:g+w:))
+		if (( $#match )); then
+			for gid in 0 $GID ${(v)usergroups}; do
+				match=($entry(Ng$gid))
+				(( ! $#match )) || break
+			done
+			(( $#match )) || return 1
+		fi
+		# Go on to the next name that is no link. Directories above entry
+		# and / are checked already.
+		while :; do
+			rest=${rest##/#}
+			[[ -n $rest ]] || break 2
+			name=${rest%%/*} rest=${rest:$#name}
+			if [[ $name == . ]]; then
+				continue
+			elif [[ $name == .. ]]; then
+				entry=${entry:h}
+			elif [[ -L ${entry%/}/$name ]]; then
+				(( ++links <= 40 )) || return 1
+				match=(${entry%/}/$name(N^u0U))
+				(( ! $#match )) || return 1
+				zmodload -F zsh/stat b:zstat 2>/dev/null &&
+					zstat -L -A target +link -- "${entry%/}/$name" 2>/dev/null || return 1
+				[[ $target[1] != /* ]] || entry=/
+				rest=$target[1]$rest
+			else
+				entry=${entry%/}/$name
+				[[ -e $entry ]] || return 1
+				break
+			fi
+		done
+	done
+	[[ -f $entry && -x $entry ]] || return 1
+	REPLY=$entry
+}
+
+# function: __dotfiles_mise_select
+# $1: activation, once mise is active
+# Select the mise executable. Once mise is active it is the one that the
+# activation runs: mise names it only in the activation code, whose mise
+# function runs "command EXECUTABLE", which Zsh's own word splitting reads.
+# DOTFILES_MISE_BIN, when set, must then name the same file. Before dotfiles
+# activates mise it is the one in DOTFILES_MISE_BIN, or else the one on PATH.
+# An invalid or different explicit setting is an error, and no other
+# executable is used.
+function __dotfiles_mise_select()
+{
+	emulate -L zsh
+	local REPLY exe source=PATH
+	local -i index
+	local -a words found
+	_dotfiles_mise[exe]='' _dotfiles_mise[source]=none _dotfiles_mise[note]=''
+	if [[ ${1-} == activation ]]; then
+		words=(${(z)functions[mise]-})
+		for (( index = 1; index < $#words; ++index )); do
+			[[ $words[index] == command && ${(Q)words[index+1]} == /* ]] && found+=("${(Q)words[index+1]}")
+		done
+		found=("${(@u)found}")
+		if (( $#found != 1 )); then
+			_dotfiles_mise[note]='the mise function of the activation names no single executable'
+			__dotfiles_mise_warn executable "$_dotfiles_mise[note], so dotfiles adds no mise resources. Run refresh-mise after activating mise with mise activate zsh."
+			return 1
+		fi
+		exe=$found[1] source=activation
+	fi
+	if [[ -n ${DOTFILES_MISE_BIN-} ]]; then
+		if ! __dotfiles_mise_trusted "$DOTFILES_MISE_BIN"; then
+			_dotfiles_mise[note]="DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN is not a trusted absolute executable"
+			__dotfiles_mise_warn executable "DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN is not an absolute path to an executable that only trusted users can change, so dotfiles does not use it. Fix or unset it, then run refresh-mise where mise is active or start a new Zsh session."
+			return 1
+		elif [[ -z $exe ]]; then
+			_dotfiles_mise[exe]=$DOTFILES_MISE_BIN _dotfiles_mise[source]=DOTFILES_MISE_BIN
+			return 0
+		elif [[ ! $exe -ef $DOTFILES_MISE_BIN ]]; then
+			_dotfiles_mise[note]="mise was activated with $exe, which is not the file in DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN"
+			__dotfiles_mise_warn executable "$_dotfiles_mise[note], so dotfiles adds no mise resources. Make them the same executable and run refresh-mise."
+			return 1
+		fi
+	elif [[ -z $exe ]]; then
+		exe=${commands[mise]-}
+	fi
+	if __dotfiles_mise_trusted "$exe"; then
+		_dotfiles_mise[exe]=$exe _dotfiles_mise[source]=$source
+		return 0
+	fi
+	if [[ $source == activation ]]; then
+		_dotfiles_mise[note]="mise was activated with $exe, which is not a trusted absolute executable"
+		__dotfiles_mise_warn executable "$_dotfiles_mise[note], so dotfiles adds no mise resources."
+	elif [[ -n $exe ]]; then
+		_dotfiles_mise[note]="the mise on PATH is not a trusted absolute executable: $exe"
+		__dotfiles_mise_warn executable "$exe is not an absolute path to an executable that only trusted users can change, so mise is not used. Set DOTFILES_MISE_BIN or fix PATH."
+	else
+		_dotfiles_mise[note]='no trusted mise executable was found'
+	fi
+	return 1
+}
+
+# function: __dotfiles_mise_run
+# $@: mise executable and arguments
+# Run a supplemental mise command offline, without automatic installation and
+# with confirmations off. stdin is not a terminal and stdout is captured, so
+# mise neither prompts nor trusts a project. The checked file runs under the
+# selected name, because mise acts as a shim under a name other than mise or
+# mise-*. Set
+# REPLY to the output and return the command's status.
+function __dotfiles_mise_run()
+{
+	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true MISE_YES=false
+	local exe=$1
+	shift
+	__dotfiles_mise_trusted "$exe" || return 1
+	REPLY=$(ARGV0=$exe command "$REPLY" "$@" </dev/null 2>/dev/null)
+}
+
+# function: __dotfiles_mise_parser_file
+# $1: parser path
+# Succeed when $1 is a JSON parser that dotfiles may run, and set REPLY to the
+# file to run. It must be a trusted executable in a standard user, Homebrew or
+# system directory, and not mise, as a mise shim is. A file that is not owned
+# by root must lie in the prefix of that directory, such as Homebrew's Cellar
+# or ~/.local/share, never in a project or another tree.
+function __dotfiles_mise_parser_file()
+{
+	emulate -L zsh
+	local -a reply standard match
+	# .zshenv provides the standard directories.
+	(( $+functions[__dotfiles_path_order] )) || return 1
+	__dotfiles_path_order
+	standard=("${reply[@]}")
+	[[ ${HOMEBREW_PREFIX-} != /* ]] || standard+=("$HOMEBREW_PREFIX/bin")
+	(( ${standard[(Ie)${1:h}]} )) && __dotfiles_mise_trusted "$1" || return 1
+	# mise runs as itself under these names.
+	[[ ${REPLY:t} != mise(|-*) && ! $REPLY -ef $_dotfiles_mise[exe] ]] || return 1
+	match=($REPLY(Nu0))
+	(( $#match )) || [[ $REPLY == ${${1:h:h:A}%/}/* ]]
+}
+
+# function: __dotfiles_mise_parser
+# Select a JSON parser once: the first jq, then the first python3, on PATH
+# that __dotfiles_mise_parser_file accepts.
+function __dotfiles_mise_parser()
+{
+	[[ $_dotfiles_mise[parser] == unknown ]] || return 0
+	local REPLY name directory
+	_dotfiles_mise[parser]=unavailable
+	for name in jq python3; do
+		for directory in "${path[@]}"; do
+			if __dotfiles_mise_parser_file "$directory/$name"; then
+				_dotfiles_mise[parser]=$directory/$name
+				return 0
+			fi
+		done
+	done
+}
+
+# function: __dotfiles_mise_inside
+# $1: path, $2: real installation path
+# Succeed when the path, with links resolved, stays inside the installation.
+function __dotfiles_mise_inside()
+{
+	local real=${1:A}
+	[[ $real == "$2" || $real == "$2"/* ]]
+}
+
+# function: __dotfiles_mise_shimmed
+# $1: installation path
+# Succeed when the commands of the installation's bin directory run through
+# mise shims, which are links to mise that run the active version: at least
+# one of them is found on PATH, and each one found is the selected mise. Set
+# REPLY to the PATH rank of the first shim.
+function __dotfiles_mise_shimmed()
+{
+	local file command
+	local -i rank=0 index
+	for file in "$1"/bin/*(N-*); do
+		command=${commands[${file:t}]-}
+		[[ -n $command ]] || continue
+		[[ $command -ef $_dotfiles_mise[exe] ]] || return 1
+		index=${path[(ie)${command:h}]}
+		(( rank && rank <= index )) || rank=index
+	done
+	(( rank )) && REPLY=$rank
+}
+
+# function: __dotfiles_mise_discover
+# Set _dotfiles_mise_installs from mise ls --current --installed --json, and
+# the discovery state to valid, empty, partial, failed or unavailable. The
+# JSON order is not the PATH order, so each installation is ranked by the
+# first PATH entry inside it, which also covers nested bin directories, or
+# else by the mise shims that run its commands.
+function __dotfiles_mise_discover()
+{
+	local REPLY json output record entry root real how
+	local -i index rank invalid=0
+	local -a fields resolved ranked
+	_dotfiles_mise_installs=()
+	__dotfiles_mise_parser
+	if [[ -z $_dotfiles_mise[exe] || $_dotfiles_mise[parser] != /* ]]; then
+		_dotfiles_mise[discovery]=unavailable
+		return 1
+	fi
+	if ! __dotfiles_mise_run "$_dotfiles_mise[exe]" ls --current --installed --json; then
+		_dotfiles_mise[discovery]=failed
+		return 1
+	fi
+	json=$REPLY
+	if ! __dotfiles_mise_parser_file "$_dotfiles_mise[parser]"; then
+		_dotfiles_mise[discovery]=failed
+		return 1
+	fi
+	if [[ ${_dotfiles_mise[parser]:t} == jq ]]; then
+		output=$(command "$REPLY" -r "$_dotfiles_mise_jq" <<< "$json" 2>/dev/null)
+	else
+		output=$(command "$REPLY" -I -S -c "$_dotfiles_mise_python" <<< "$json" 2>/dev/null)
+	fi || {
+		_dotfiles_mise[discovery]=failed
+		return 1
+	}
+	for entry in "${path[@]}"; do
+		if [[ $entry == /* ]]; then resolved+=("${entry:A}"); else resolved+=(''); fi
+	done
+	for record in ${(f)output}; do
+		fields=("${(@ps:\t:)record}")
+		if (( $#fields != 3 )); then
+			invalid=1
+			continue
+		fi
+		# A system version is no installation. A missing, relative or
+		# repeated path cannot identify one.
+		[[ $fields[2] != system ]] || continue
+		root=$fields[3]
+		if [[ $root != /* || $root == *[:$'\n']* || ! -d $root ]]; then
+			invalid=1
+			continue
+		fi
+		(( ! ${ranked[(I)*$'\t'${(b)root}$'\t'*]} )) || continue
+		real=${root:A} rank=999999 how=none
+		for (( index = 1; index <= $#resolved; ++index )); do
+			if [[ -n $resolved[index] && ( $resolved[index] == "$real" || $resolved[index] == "$real"/* ) ]]; then
+				rank=index how=PATH
+				break
+			fi
+		done
+		if [[ $how == none ]] && __dotfiles_mise_shimmed "$root"; then
+			rank=$REPLY how=shim
+		fi
+		ranked+=("${(l:6::0:)rank}"$'\t'"$fields[1]"$'\t'"$fields[2]"$'\t'"$root"$'\t'"$real"$'\t'"$how")
+	done
+	_dotfiles_mise_installs=("${(@o)ranked}")
+	if (( invalid )); then
+		_dotfiles_mise[discovery]=partial
+	elif (( $#_dotfiles_mise_installs )); then
+		_dotfiles_mise[discovery]=valid
+	else
+		_dotfiles_mise[discovery]=empty
+	fi
+}
+
+# function: __dotfiles_mise_scan
+# Collect the existing standard resource directories once for all features,
+# from the installations that the shell runs, on PATH or through mise shims:
+# each installation path, its usr prefix, and the parent of each active bin
+# directory on PATH inside it. Nothing is searched recursively.
+function __dotfiles_mise_scan()
+{
+	local record prefix directory kind entry
+	local -a fields prefixes
+	local -A seen
+	_dotfiles_mise_man=() _dotfiles_mise_info=() _dotfiles_mise_sites=()
+	for record in "${_dotfiles_mise_installs[@]}"; do
+		fields=("${(@ps:\t:)record}")
+		[[ $fields[6] != none ]] || continue
+		prefixes=("$fields[4]" "$fields[4]/usr")
+		for entry in "${path[@]}"; do
+			[[ $entry == /*/bin && ${entry:A} != "$fields[5]" ]] &&
+				__dotfiles_mise_inside "$entry" "$fields[5]" && prefixes+=("${entry:h}")
+		done
+		for prefix in "${prefixes[@]}"; do
+			for kind directory in man share/man man man info share/info info info \
+					site share/zsh/site-functions site share/zsh/vendor-completions site completions; do
+				directory=$prefix/$directory
+				[[ -d $directory && $directory != *[:$'\n']* && -z ${seen[${directory:A}]-} ]] &&
+					__dotfiles_mise_inside "$directory" "$fields[5]" || continue
+				seen[${directory:A}]=1
+				case $kind in
+					(man) _dotfiles_mise_man+=("$directory") ;;
+					(info) _dotfiles_mise_info+=("$directory") ;;
+					(site) _dotfiles_mise_sites+=("$directory"$'\t'"$fields[5]") ;;
+				esac
+			done
+		done
+	done
+}
+
+# function: __dotfiles_mise_event
+# $1: message
+# Record an ownership event once for mise-status.
+function __dotfiles_mise_event()
+{
+	(( ${_dotfiles_mise_events[(Ie)$1]} )) || _dotfiles_mise_events+=("$1")
+}
+
+# function: __dotfiles_mise_path_restore
+# $1: MANPATH or INFOPATH
+# Remove the entries that dotfiles added. The exported __DOTFILES_MISE_<NAME>
+# records whether the variable was set before, its exact value afterwards,
+# and the added entries, one per line, so a child shell inherits it. The
+# entries are removed only while the variable still has that exact value.
+# Otherwise the variable stays unchanged and dotfiles gives up ownership.
+function __dotfiles_mise_path_restore()
+{
+	emulate -L zsh
+	setopt extended_glob
+	local name=$1 owner=__DOTFILES_MISE_$1 suffix='(share/man|man)' entry
+	local -i index
+	local -a record parts added
+	(( ${+parameters[$owner]} )) || return 0
+	record=("${(@f)${(P)owner}}")
+	unset "$owner"
+	[[ $name == MANPATH ]] || suffix='(share/info|info)'
+	added=("${(@)record[3,-1]}")
+	if [[ ${record[1]-} != [01] ]] || (( ! $#added || ${#${(@)added:#/*/${~suffix}}} )) ||
+			[[ -n ${(M)added:#*:*} ]]; then
+		__dotfiles_mise_event "ignored an invalid $owner record"
+		return 0
+	fi
+	if (( ! ${+parameters[$name]} )) || [[ ${(P)name} != "$record[2]" ]]; then
+		__dotfiles_mise_event "$name changed after dotfiles added entries, so they were kept"
+		return 0
+	fi
+	parts=("${(@s.:.)${(P)name}}")
+	for entry in "${added[@]}"; do
+		index=${parts[(ie)$entry]}
+		(( index > $#parts )) || parts[index]=()
+	done
+	if [[ $record[1] == 0 ]] && (( $#parts == 1 )) && [[ -z $parts[1] ]]; then
+		unset "$name"
+	else
+		export "$name=${(j.:.)parts}"
+	fi
+}
+
+# function: __dotfiles_mise_path_add
+# $1: MANPATH or INFOPATH, $2...: directories in precedence order
+# Add the directories that are not present yet, after all explicit entries
+# and before a trailing empty element, which stands for the default search.
+# Other empty elements, the order of existing entries and the absence of a
+# default search stay as they are. An unset variable becomes the directories
+# followed by an empty element, which keeps the default search.
+function __dotfiles_mise_path_add()
+{
+	emulate -L zsh
+	local name=$1 value entry
+	local -i set=${+parameters[$1]}
+	local -a parts added
+	shift
+	value=${(P)name}
+	[[ $value != *$'\n'* ]] || return 0
+	if (( set )); then parts=("${(@s.:.)value}"); else parts=(''); fi
+	for entry; do
+		(( ${parts[(Ie)$entry]} || ${added[(Ie)$entry]} )) || added+=("$entry")
+	done
+	(( $#added )) || return 0
+	if [[ -z $parts[-1] ]]; then
+		parts[-1,-2]=("${added[@]}")
+	else
+		parts+=("${added[@]}")
+	fi
+	value=${(j.:.)parts}
+	export "$name=$value"
+	export "__DOTFILES_MISE_$name=$set"$'\n'"$value"$'\n'"${(pj:\n:)added}"
+}
+
+# function: __dotfiles_mise_owned_paths
+# $1: MANPATH or INFOPATH
+# Set reply to the entries that dotfiles currently owns.
+function __dotfiles_mise_owned_paths()
+{
+	local owner=__DOTFILES_MISE_$1
+	reply=()
+	(( ! ${+parameters[$owner]} )) || reply=("${(@)${(@f)${(P)owner}}[3,-1]}")
+}
+
+# function: __dotfiles_mise_apply_paths
+# Add the manual and Info directories of the last refresh, unless turned off.
+function __dotfiles_mise_apply_paths()
+{
+	__dotfiles_mise_off DOTFILES_MISE_MANPATH || __dotfiles_mise_path_add MANPATH "${_dotfiles_mise_man[@]}"
+	__dotfiles_mise_off DOTFILES_MISE_INFOPATH || __dotfiles_mise_path_add INFOPATH "${_dotfiles_mise_info[@]}"
+}
+
+# function: __dotfiles_mise_audit
+# $1: real directory
+# Apply the compaudit checks of compinit to the directory, its parent and its
+# files. The subshell keeps compaudit's helper definitions out of this shell.
+function __dotfiles_mise_audit()
+{
+	( autoload -Uz compaudit && compaudit "$1" ) >/dev/null 2>&1
+}
+
+# function: __dotfiles_mise_release
+# $1: command, $2: completion function that this shell still owns
+# Remove the command's mapping while it uses the function, and unload the
+# function unless another mapping uses it.
+function __dotfiles_mise_release()
+{
+	[[ ${_comps[$1]-} != "$2" ]] || compdef -d "$1"
+	(( ${#${(k)_comps[(R)${(b)2}]}} )) || unfunction "$2" 2>/dev/null
+}
+
+# function: __dotfiles_mise_owned
+# $1: command
+# Succeed while a package completion's mapping and function are still the
+# ones made here.
+function __dotfiles_mise_owned()
+{
+	local -a fields=("${(@ps:\t:)_dotfiles_mise_comps[$1]}")
+	[[ ${_comps[$1]-} == "$fields[1]" && ${functions_source[$fields[1]]-} == "$fields[2]" ]]
+}
+
+# function: __dotfiles_mise_unregister
+# $1: command
+# Release a package completion while this shell still owns it, then forget it.
+function __dotfiles_mise_unregister()
+{
+	! __dotfiles_mise_owned "$1" || __dotfiles_mise_release "$1" "${_dotfiles_mise_comps[$1]%%$'\t'*}"
+	unset "_dotfiles_mise_comps[$1]"
+}
+
+# function: __dotfiles_mise_static
+# Add the ordinary standalone completion files of the active installations to
+# the caller's want array, first installation first. A file must be a readable
+# regular file in an audited directory, inside its installation and not
+# writable by everyone, whose first line is #compdef with plain command names.
+# Each command must run an executable of the same installation and must have
+# no completion yet. A directory with #autoload helpers is skipped.
+function __dotfiles_mise_static()
+{
+	local record directory real file line command
+	local -i helpers valid
+	local -a fields names files
+	for record in "${_dotfiles_mise_sites[@]}"; do
+		fields=("${(@ps:\t:)record}")
+		directory=$fields[1] real=$fields[2]
+		if ! __dotfiles_mise_audit "${directory:A}"; then
+			_dotfiles_mise_notes+=("insecure completion directory $directory")
+			continue
+		fi
+		helpers=0 files=()
+		for file in "$directory"/_*(N-.f:o-w:); do
+			[[ ${file:t} == _[A-Za-z0-9_][A-Za-z0-9_.+-]# && -r $file ]] &&
+				__dotfiles_mise_inside "$file" "$real" || continue
+			line=''
+			IFS= read -r line < "$file" || [[ -n $line ]] || continue
+			if [[ $line == '#autoload'(|[[:space:]]*) ]]; then
+				helpers=1
+			elif [[ $line == '#compdef'[[:space:]]* ]]; then
+				names=(${=line#\#compdef})
+				valid=$(( $#names > 0 ))
+				# Options declare patterns, key bindings or services.
+				for command in "${names[@]}"; do
+					[[ $command == [A-Za-z0-9_][A-Za-z0-9_.+-]# ]] || valid=0
+				done
+				if (( valid )); then
+					files+=("$file")
+				else
+					_dotfiles_mise_notes+=("unsupported completion declaration in $file")
+				fi
+			fi
+		done
+		if (( helpers && $#files )); then
+			_dotfiles_mise_notes+=("$directory, which needs completion helpers")
+			continue
+		fi
+		for file in "${files[@]}"; do
+			IFS= read -r line < "$file"
+			for command in ${=line#\#compdef}; do
+				# Earlier installations and existing completions come first.
+				(( ! ${+want[$command]} )) || continue
+				[[ -z ${_comps[$command]-} ]] || (( ${+_dotfiles_mise_comps[$command]} )) || continue
+				[[ -n ${commands[$command]-} ]] && __dotfiles_mise_inside "$commands[$command]" "$real" || continue
+				want[$command]=${file:t}$'\t'$file
+			done
+		done
+	done
+}
+
+# function: __dotfiles_mise_self
+# $1: on, off, or force to register again
+# Complete mise unless another completion or _mise function exists. The _mise
+# function generates the completion on first use. This shell owns _mise while
+# it still has the recorded text. The completion and a failed generation
+# belong to the selected executable file: after the selection changed to
+# another file, on registers _mise again like force. Otherwise a failed
+# generation is not retried until force.
+function __dotfiles_mise_self()
+{
+	local REPLY mode=$1 real=''
+	local -i owned=0
+	[[ -n $_dotfiles_mise[self] && ${functions[_mise]-} == "$_dotfiles_mise[self]" ]] && owned=1
+	if [[ $mode != off ]] && __dotfiles_mise_trusted "$_dotfiles_mise[exe]"; then
+		real=$REPLY
+		[[ $mode != on || $real -ef $_dotfiles_mise[self_exe] ]] || mode=force
+	fi
+	if [[ $mode == on ]]; then
+		(( ! owned && ! _dotfiles_mise[self_failed] )) || return 0
+	else
+		(( ! owned )) || __dotfiles_mise_release mise _mise
+		_dotfiles_mise[self_failed]=0
+	fi
+	_dotfiles_mise[self]='' _dotfiles_mise[self_exe]=$real
+	[[ $mode != off && -z ${_comps[mise]-} ]] || return 0
+	# Another _mise stays; an owned one that another mapping uses is replaced.
+	(( ! $+functions[_mise] || owned )) || return 0
+	functions[_mise]='__dotfiles_mise_complete "$@"'
+	compdef _mise mise
+	_dotfiles_mise[self]=$functions[_mise]
+}
+
+# function: __dotfiles_mise_complete
+# The first run of _mise. Run mise completion zsh, and only after it succeeds
+# with a #compdef mise script that parses, replace _mise with the script and
+# run it, as Zsh runs an autoloaded file. A failure removes the mapping that
+# this shell made, keeps a _mise that another mapping uses, and stops further
+# attempts until refresh-mise --force.
+function __dotfiles_mise_complete()
+{
+	local script
+	local -i ret
+	(( ! _dotfiles_mise[self_failed] )) || return 1
+	if () {
+			# The script runs later in the caller's scope, without this REPLY.
+			local REPLY
+			__dotfiles_mise_run "$_dotfiles_mise[exe]" completion zsh || return 1
+			script=$REPLY
+		} && [[ ${script%%$'\n'*} == '#compdef mise' ]]; then
+		# Parse the script without aliases and without running it.
+		() {
+			setopt local_options no_aliases
+			functions[__dotfiles_mise_parsed]=$script
+		} 2>/dev/null
+	fi
+	if (( $+functions[__dotfiles_mise_parsed] )); then
+		unfunction __dotfiles_mise_parsed
+		functions[_mise]=$script
+		_dotfiles_mise[self]=$functions[_mise]
+		_mise "$@"
+		ret=$?
+		# The script defines its own _mise, which this shell now owns.
+		if (( $+functions[_mise] )); then
+			_dotfiles_mise[self]=$functions[_mise]
+			return ret
+		fi
+	fi
+	_dotfiles_mise[self_failed]=1
+	if [[ ${_comps[mise]-} == _mise ]] &&
+			{ (( ! $+functions[_mise] )) || [[ $functions[_mise] == "$_dotfiles_mise[self]" ]]; }; then
+		__dotfiles_mise_release mise _mise
+	fi
+	return 1
+}
+
+# function: __dotfiles_mise_natives_known
+# Succeed when mise has updated this shell before the reconciliation, so its
+# native completions, such as those of packslip tools, are already registered.
+function __dotfiles_mise_natives_known()
+{
+	[[ $_dotfiles_mise[boundary] == verified || $_dotfiles_mise[initial] == verified ]]
+}
+
+# function: __dotfiles_mise_completions
+# $1: 1 to register owned completions again
+# Reconcile the completion for mise, which needs no discovery, and the package
+# completions of the last verified discovery.
+function __dotfiles_mise_completions()
+{
+	local command
+	local -a fields
+	local -A want
+	(( $+functions[compdef] && $+_comps )) || return 0
+	if __dotfiles_mise_off DOTFILES_MISE_COMPLETIONS || [[ -z $_dotfiles_mise[exe] ]]; then
+		__dotfiles_mise_self off
+	elif (( $1 )); then
+		__dotfiles_mise_self force
+	else
+		__dotfiles_mise_self on
+	fi
+	# Ownership checks need functions_source, which Zsh 5.4 introduced.
+	if ! __dotfiles_mise_off DOTFILES_MISE_COMPLETIONS && __dotfiles_mise_natives_known &&
+			zmodload zsh/parameter 2>/dev/null && (( ${+functions_source} )); then
+		__dotfiles_mise_static
+	fi
+	for command in ${(k)_dotfiles_mise_comps}; do
+		if (( ! $1 )) && [[ ${want[$command]-} == "$_dotfiles_mise_comps[$command]" ]] &&
+				__dotfiles_mise_owned "$command"; then
+			unset "want[$command]"
+		else
+			__dotfiles_mise_unregister "$command"
+		fi
+	done
+	for command in ${(ok)want}; do
+		fields=("${(@ps:\t:)want[$command]}")
+		# Leave a function of the same name from elsewhere alone.
+		if (( $+functions[$fields[1]] )) && [[ ${functions_source[$fields[1]]-} != "$fields[2]" ]]; then
+			_dotfiles_mise_notes+=("the $command completion, because $fields[1] already exists")
+			continue
+		fi
+		[[ -z ${_comps[$command]-} ]] || continue
+		(( $+functions[$fields[1]] )) || autoload -Uz -- "$fields[2]" || continue
+		compdef "$fields[1]" "$command" && _dotfiles_mise_comps[$command]=$want[$command]
+	done
+}
+
+# function: __dotfiles_mise_signature
+# $1: base to leave out the directory of a failed discovery
+# Set REPLY to the state that selects the resources: PATH, MISE_ENV and the
+# settings. Shims select versions by directory, so the directory counts too
+# while an installation runs through mise shims, and while mise's own or
+# system shims directory, as mise derives them, is on PATH and no installation
+# runs from PATH, as in a directory without active tools. It counts after a
+# failed discovery as well, so that the next directory change tries again.
+# Comparing it starts no process.
+function __dotfiles_mise_signature()
+{
+	local name
+	local -a shims=(
+		"${MISE_SHIMS_DIR:-${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/shims}"
+		"${MISE_SYSTEM_DATA_DIR:-/usr/local/share/mise}/shims"
+	)
+	REPLY=$PATH$'\0'${+MISE_ENV}:${MISE_ENV-}
+	for name in DOTFILES_MISE_MANPATH DOTFILES_MISE_INFOPATH DOTFILES_MISE_COMPLETIONS; do
+		REPLY+=$'\0'${+parameters[$name]}:${(P)name}
+	done
+	if (( ${#${(@M)_dotfiles_mise_installs:#*$'\t'shim}} )) ||
+			(( ! ${#${(@M)_dotfiles_mise_installs:#*$'\t'PATH}} && ${#${(@)path:*shims}} )) ||
+			[[ ${1-} != base && $_dotfiles_mise[discovery] == failed ]]; then
+		REPLY+=$'\0'$PWD
+	fi
+}
+
+# function: __dotfiles_mise_reasons
+# Set reply to the limitations in this shell. Settings turned off and tools
+# without resources are no limitation.
+function __dotfiles_mise_reasons()
+{
+	local record
+	local -a fields
+	reply=()
+	[[ -n $_dotfiles_mise[exe] ]] || reply+=("$_dotfiles_mise[note]")
+	[[ $_dotfiles_mise[boundary] != unavailable ]] ||
+		reply+=('no verified mise hook was found, so only startup and refresh-mise update the resources')
+	[[ $_dotfiles_mise[parser] != unavailable ]] ||
+		reply+=('no trusted jq or python3 was found, so active tools are not discovered')
+	case $_dotfiles_mise[discovery] in
+		(partial) reply+=('some active installations could not be verified and were skipped') ;;
+		(failed) reply+=('mise ls --current --installed --json failed') ;;
+	esac
+	for record in "${_dotfiles_mise_installs[@]}"; do
+		fields=("${(@ps:\t:)record}")
+		[[ $fields[6] != none ]] ||
+			reply+=("mise lists $fields[2] $fields[3] as active, but the shell does not run it from PATH or through mise shims, so its resources are not used")
+	done
+	if ! __dotfiles_mise_off DOTFILES_MISE_COMPLETIONS; then
+		(( ! _dotfiles_mise[self_failed] )) ||
+			reply+=('mise completion zsh failed or printed unusable output, so mise has no completion')
+		__dotfiles_mise_natives_known ||
+			reply+=('native mise completions cannot be confirmed first, so package completions are off')
+		(( ${+functions_source} )) ||
+			reply+=('this Zsh has no functions_source (before Zsh 5.4), so package completions are off')
+	fi
+}
+
+# function: __dotfiles_mise_state
+# Set REPLY to active, degraded, failed or inactive from the recorded facts.
+function __dotfiles_mise_state()
+{
+	emulate -L zsh
+	local -a reply
+	case $_dotfiles_mise[activation] in
+		(inactive) REPLY=inactive ;;
+		(failed|none) REPLY=failed ;;
+		(*)
+			__dotfiles_mise_reasons
+			if [[ $_dotfiles_mise[discovery] == failed ]]; then
+				REPLY=failed
+			elif (( $#reply )); then
+				REPLY=degraded
+			else
+				REPLY=active
+			fi
+			;;
+	esac
+}
+
+# function: __dotfiles_mise_refresh
+# $1: 1 to register owned completions again, $2: trigger shown by mise-status
+# Discover the active installations and reconcile the resources. The caller
+# has already removed the path entries that dotfiles owns.
+function __dotfiles_mise_refresh()
+{
+	local REPLY signature kept='' record
+	local -a installs=("${_dotfiles_mise_installs[@]}")
+	_dotfiles_mise_notes=()
+	# The environment that the previous installations depend on.
+	__dotfiles_mise_signature base
+	signature=$REPLY
+	if __dotfiles_mise_off DOTFILES_MISE_MANPATH && __dotfiles_mise_off DOTFILES_MISE_INFOPATH &&
+			__dotfiles_mise_off DOTFILES_MISE_COMPLETIONS; then
+		_dotfiles_mise[discovery]=disabled _dotfiles_mise_installs=()
+	elif __dotfiles_mise_discover; then
+		__dotfiles_mise_signature base
+		_dotfiles_mise[good]=$REPLY
+	elif [[ $_dotfiles_mise[discovery] == failed && $signature == "$_dotfiles_mise[good]" ]]; then
+		# The environment is unchanged, so the verified installations that
+		# still exist apply. After a change, the earlier ones may be stale.
+		for record in "${installs[@]}"; do
+			[[ ! -d ${${(@ps:\t:)record}[4]} ]] || _dotfiles_mise_installs+=("$record")
+		done
+		kept=", kept $#_dotfiles_mise_installs of $#installs verified installations"
+	fi
+	__dotfiles_mise_scan
+	[[ $_dotfiles_mise[discovery] != failed ]] ||
+		__dotfiles_mise_warn discovery 'mise could not list the active tools, so their manual pages, Info files and completions may be missing. Run mise-status for details.'
+	__dotfiles_mise_completions "$1"
+	__dotfiles_mise_apply_paths
+	__dotfiles_mise_signature
+	_dotfiles_mise[signature]=$REPLY
+	_dotfiles_mise[result]="$2: $_dotfiles_mise[discovery]$kept"
+}
+
+# function: __dotfiles_mise_hooks
+# $1: install or remove
+# Place __dotfiles_mise_before immediately before, and __dotfiles_mise_after
+# immediately after, the mise hook in precmd_functions and chpwd_functions.
+# The verified hooks are _mise_hook_precmd and _mise_hook_chpwd (mise 2026.1
+# and later) and _mise_hook in both arrays (earlier releases). Set the
+# boundary to verified when a mise hook was found.
+function __dotfiles_mise_hooks()
+{
+	emulate -L zsh
+	local array hook
+	local -a entries
+	_dotfiles_mise[boundary]=unavailable
+	for array in precmd_functions chpwd_functions; do
+		entries=("${(@)${(P)array}:#__dotfiles_mise_(before|after)}")
+		if [[ $1 == install ]]; then
+			for hook in "_mise_hook_${array%%_*}" _mise_hook; do
+				(( ${entries[(Ie)$hook]} )) || continue
+				entries[${entries[(ie)$hook]}]=(__dotfiles_mise_before "$hook" __dotfiles_mise_after)
+				_dotfiles_mise[boundary]=verified
+				break
+			done
+		fi
+		set -A "$array" "${entries[@]}"
+	done
+	[[ $1 == install ]] || _dotfiles_mise[boundary]=unknown
+}
+
+# function: __dotfiles_mise_before
+# Runs immediately before each mise hook. Remove the entries that dotfiles
+# added, so mise restores and composes MANPATH and INFOPATH from its own values.
+function __dotfiles_mise_before()
+{
+	(( ! _dotfiles_mise_busy )) || return 0
+	__dotfiles_mise_path_restore MANPATH
+	__dotfiles_mise_path_restore INFOPATH
+}
+
+# function: __dotfiles_mise_after
+# Runs immediately after each mise hook. Select the executable again after
+# mise was activated anew, and discover again only when PATH, MISE_ENV, a
+# setting or the relevant directory changed, or when an installation, a
+# resource directory or a completion file in use disappeared. A refresh
+# records what still exists, so the same failure is not queried again at the
+# next prompt. An unchanged prompt starts no process.
+function __dotfiles_mise_after()
+{
+	emulate -L zsh
+	setopt extended_glob
+	(( ! _dotfiles_mise_busy )) || return 0
+	local -i _dotfiles_mise_busy=1
+	local REPLY record entry
+	local -a paths
+	if (( ! $+functions[_mise_hook] )); then
+		__dotfiles_mise_deactivated
+		return 0
+	fi
+	if [[ ${functions[mise]-} != "$_dotfiles_mise[wrapper]" ]]; then
+		__dotfiles_mise_reactivated
+		__dotfiles_mise_refresh 0 prompt
+		return 0
+	fi
+	__dotfiles_mise_signature
+	if [[ $REPLY != "$_dotfiles_mise[signature]" ]]; then
+		__dotfiles_mise_refresh 0 prompt
+		return 0
+	fi
+	paths=("${_dotfiles_mise_man[@]}" "${_dotfiles_mise_info[@]}" "${(@)_dotfiles_mise_sites%%$'\t'*}"
+		"${(@v)_dotfiles_mise_comps##*$'\t'}")
+	for record in "${_dotfiles_mise_installs[@]}"; do
+		paths+=("${${(@ps:\t:)record}[4]}")
+	done
+	for entry in "${paths[@]}"; do
+		if [[ ! -e $entry ]]; then
+			__dotfiles_mise_refresh 0 prompt
+			return 0
+		fi
+	done
+	__dotfiles_mise_apply_paths
+}
+
+# function: __dotfiles_mise_reactivated
+# Treat a changed or new activation as one made elsewhere: place the hooks
+# again and select its executable.
+function __dotfiles_mise_reactivated()
+{
+	_dotfiles_mise[activation]=existing _dotfiles_mise[initial]=unknown _dotfiles_mise[wrapper]=${functions[mise]-}
+	__dotfiles_mise_hooks install
+	__dotfiles_mise_select activation
+}
+
+# function: __dotfiles_mise_deactivated
+# Remove the package resources after mise deactivate. The completion for mise
+# itself stays, because mise remains installed.
+function __dotfiles_mise_deactivated()
+{
+	local command
+	__dotfiles_mise_path_restore MANPATH
+	__dotfiles_mise_path_restore INFOPATH
+	_dotfiles_mise_installs=() _dotfiles_mise_man=() _dotfiles_mise_info=() _dotfiles_mise_sites=()
+	_dotfiles_mise_notes=()
+	for command in ${(k)_dotfiles_mise_comps}; do
+		__dotfiles_mise_unregister "$command"
+	done
+	__dotfiles_mise_hooks remove
+	_dotfiles_mise[activation]=inactive _dotfiles_mise[discovery]='not run'
+	_dotfiles_mise[signature]='' _dotfiles_mise[good]=''
+	_dotfiles_mise[result]='mise was deactivated, so the package resources were removed'
+}
+
+# function: __dotfiles_mise_initial
+# $1: activation script
+# Succeed when the script runs _mise_hook at its top level, as mise 2025.3 and
+# later do, so the initial tool environment exists after activation.
+function __dotfiles_mise_initial()
+{
+	emulate -L zsh
+	[[ $'\n'$1$'\n' == *$'\n'_mise_hook(|' '*)$'\n'* ]]
+}
+
+# function: __dotfiles_mise_activate
+# Activate mise as before, unless it is already active. The activation script
+# runs with the shell's own options, as before.
+function __dotfiles_mise_activate()
+{
+	local REPLY code shims=${MISE_ACTIVATE_SHIMS-false}
+	if (( $+functions[_mise_hook] )); then
+		_dotfiles_mise[activation]=existing _dotfiles_mise[wrapper]=${functions[mise]-}
+		__dotfiles_mise_select activation
+		return 0
+	fi
+	__dotfiles_mise_select || return 1
+	# mise adds the active tool directories directly unless
+	# MISE_ACTIVATE_SHIMS is set, which keeps the existing PATH order. The
+	# checked file runs under the selected name, which mise writes into the
+	# activation, so the activation follows a link that a package manager
+	# moves to a new version.
+	if ! __dotfiles_mise_trusted "$_dotfiles_mise[exe]" ||
+			! code=$(MISE_ACTIVATE_SHIMS=$shims ARGV0=$_dotfiles_mise[exe] command "$REPLY" activate zsh 2>/dev/null); then
+		_dotfiles_mise[activation]=failed _dotfiles_mise[result]='mise activate zsh failed'
+		__dotfiles_mise_warn activation 'mise activate zsh failed, so mise is not active in this shell. Run mise activate zsh for details.'
+		return 1
+	fi
+	typeset -gx MISE_ACTIVATE_SHIMS=$shims
+	if __dotfiles_mise_initial "$code"; then
+		_dotfiles_mise[initial]=verified
+	else
+		_dotfiles_mise[initial]=deferred
+	fi
+	if ! builtin eval "$code" || (( ! $+functions[_mise_hook] )); then
+		_dotfiles_mise[activation]=failed _dotfiles_mise[result]='evaluating mise activate zsh failed'
+		__dotfiles_mise_warn activation 'evaluating mise activate zsh failed, so mise may be only partly active and dotfiles adds no resources. Run mise-status for details.'
+		return 1
+	fi
+	_dotfiles_mise[activation]=dotfiles _dotfiles_mise[wrapper]=${functions[mise]-}
+}
+
+# function: __dotfiles_mise_start
+# Place the update hooks and reconcile the resources after activation. When
+# mise has not updated this shell itself yet, the first prompt does it.
+function __dotfiles_mise_start()
+{
+	emulate -L zsh
+	setopt extended_glob
+	local -i _dotfiles_mise_busy=1
+	__dotfiles_mise_hooks install
+	[[ $_dotfiles_mise[initial] != verified ]] || _dotfiles_mise_initial_env=1
+	if [[ -n $_dotfiles_mise[exe] && $_dotfiles_mise[boundary] == verified &&
+			$_dotfiles_mise[initial] != verified ]]; then
+		_dotfiles_mise[result]='startup: waiting for the first prompt'
+	else
+		__dotfiles_mise_refresh 0 startup
+	fi
+}
+
+# Define the two public commands only where the names are free.
+if (( ! $+functions[refresh-mise] && ! $+aliases[refresh-mise] &&
+		! $+builtins[refresh-mise] && ! $+commands[refresh-mise] )); then
+	# function: refresh-mise
+	# Usage: refresh-mise [--force]
+	# Discover the active tools again and reconcile the resources. --force also
+	# registers the owned completions again. Nothing is installed or updated,
+	# and mise settings, caches, trust and project hooks stay unchanged.
+	function refresh-mise()
+	{
+		emulate -L zsh
+		setopt extended_glob
+		local -i force=0 _dotfiles_mise_busy=1
+		local REPLY
+		local -a reply man info
+		case $#:${1-} in
+			(0:) ;;
+			(1:--force) force=1 ;;
+			(*)
+				print -ru2 -- 'Usage: refresh-mise [--force]'
+				return 2
+				;;
+		esac
+		if (( ! $+functions[_mise_hook] )); then
+			[[ $_dotfiles_mise[activation] != (dotfiles|existing) ]] || __dotfiles_mise_deactivated
+			print -ru2 -- 'refresh-mise: mise is not active in this shell, so nothing was refreshed. Activate mise or start a new Zsh session.'
+			return 1
+		fi
+		if [[ $_dotfiles_mise[activation] != (dotfiles|existing) || ${functions[mise]-} != "$_dotfiles_mise[wrapper]" ]]; then
+			# mise was activated again.
+			__dotfiles_mise_reactivated
+		else
+			__dotfiles_mise_hooks install
+			# Check DOTFILES_MISE_BIN and the trust of the executable again.
+			__dotfiles_mise_select activation
+		fi
+		_dotfiles_mise[parser]=unknown
+		__dotfiles_mise_path_restore MANPATH
+		__dotfiles_mise_path_restore INFOPATH
+		__dotfiles_mise_refresh "$force" "refresh-mise${${force:#0}:+ --force}"
+		__dotfiles_mise_owned_paths MANPATH
+		man=("${reply[@]}")
+		__dotfiles_mise_owned_paths INFOPATH
+		info=("${reply[@]}")
+		__dotfiles_mise_state
+		print -r -- "refresh-mise: $REPLY (active installations: $#_dotfiles_mise_installs, manual directories added: $#man, Info directories added: $#info, package completions added: $#_dotfiles_mise_comps)"
+		[[ $REPLY == active ]] && return 0
+		__dotfiles_mise_reasons
+		(( ! $#reply )) || print -rlu2 -- "refresh-mise: "${^reply}
+		return 1
+	}
+else
+	__dotfiles_mise_event 'refresh-mise already exists and was left unchanged'
+fi
+
+if (( ! $+functions[mise-status] && ! $+aliases[mise-status] &&
+		! $+builtins[mise-status] && ! $+commands[mise-status] )); then
+	# function: mise-status
+	# Print the last known state of the integration in this shell. It runs no
+	# command and changes nothing.
+	function mise-status()
+	{
+		emulate -L zsh
+		local REPLY record name value
+		local -a reply fields
+		if (( $# )); then
+			print -ru2 -- 'Usage: mise-status'
+			return 2
+		fi
+		__dotfiles_mise_state
+		print -r -- "mise integration: $REPLY"
+		print -r -- "executable: ${_dotfiles_mise[exe]:-unknown} (from $_dotfiles_mise[source])"
+		print -r -- "activation: $_dotfiles_mise[activation], initial environment: $_dotfiles_mise[initial], MISE_ACTIVATE_SHIMS=${MISE_ACTIVATE_SHIMS-unset}"
+		print -r -- "update boundary: $_dotfiles_mise[boundary]"
+		print -r -- "JSON parser: $_dotfiles_mise[parser]"
+		print -r -- "last discovery: $_dotfiles_mise[discovery]"
+		print -r -- "active installations: $#_dotfiles_mise_installs"
+		for record in "${_dotfiles_mise_installs[@]}"; do
+			fields=("${(@ps:\t:)record}")
+			case $fields[6] in
+				(PATH) value="PATH rank $(( 10#$fields[1] ))" ;;
+				(shim) value="mise shims, PATH rank $(( 10#$fields[1] ))" ;;
+				(*) value='not run by the shell' ;;
+			esac
+			print -r -- "  $fields[2] $fields[3]: $fields[4] ($value)"
+		done
+		for name in MANPATH INFOPATH; do
+			__dotfiles_mise_owned_paths "$name"
+			print -r -- "$name entries added: $#reply"
+			(( ! $#reply )) || print -rl -- "  "${^reply}
+		done
+		value=none
+		if (( _dotfiles_mise[self_failed] )); then
+			value=failed
+		elif [[ -n $_dotfiles_mise[self] && ${functions[_mise]-} == "$_dotfiles_mise[self]" ]]; then
+			value=dotfiles
+		elif [[ -n ${_comps[mise]-} ]]; then
+			value="existing ($_comps[mise])"
+		fi
+		print -r -- "mise completion: $value"
+		print -r -- "package completions added: $#_dotfiles_mise_comps"
+		for name in ${(ok)_dotfiles_mise_comps}; do
+			print -r -- "  $name: ${_dotfiles_mise_comps[$name]/$'\t'/ from }"
+		done
+		print -r -- 'settings:'
+		for name in DOTFILES_MISE_BIN DOTFILES_MISE_MANPATH DOTFILES_MISE_INFOPATH DOTFILES_MISE_COMPLETIONS; do
+			if (( ${+parameters[$name]} )); then value="=${(P)name}"; else value=' unset'; fi
+			if [[ $name != DOTFILES_MISE_BIN ]]; then
+				if __dotfiles_mise_off "$name"; then value+=' (off)'; else value+=' (on)'; fi
+			fi
+			print -r -- "  $name$value"
+		done
+		print -r -- "last refresh: $_dotfiles_mise[result]"
+		__dotfiles_mise_reasons
+		reply+=("${_dotfiles_mise_events[@]}")
+		if (( $#reply )); then
+			print -r -- 'limitations and events:'
+			print -rl -- "  "${^reply}
+		else
+			print -r -- 'limitations and events: none'
+		fi
+		if (( $#_dotfiles_mise_notes )); then
+			print -r -- 'skipped:'
+			print -rl -- "  "${^_dotfiles_mise_notes}
+		fi
+	}
+else
+	__dotfiles_mise_event 'mise-status already exists and was left unchanged'
+fi
+
+# Entries from a parent shell go first, before mise restores the parent's
+# environment during activation.
+__dotfiles_mise_path_restore MANPATH
+__dotfiles_mise_path_restore INFOPATH
+if __dotfiles_mise_activate && [[ -n $_dotfiles_mise[exe] ]]; then
+	__dotfiles_mise_start
+fi

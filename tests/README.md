@@ -26,8 +26,16 @@ The CI check names stay the same across OS version upgrades on each platform.
 
 | CI check | GitHub-hosted runner | Native validation |
 | --- | --- | --- |
-| `Tests (Ubuntu)` | `ubuntu-26.04` (x64) | Ubuntu user-mode installer and host-side tests |
-| `Tests (macOS ARM64)` | `macos-26` (ARM64) | Apple Silicon installer, system Bash 3.2, runtime, and production-lock checks |
+| `Tests (Ubuntu)` | `ubuntu-26.04` (x64) | Ubuntu user-mode installer, host-side tests, and the real mise acceptance test |
+| `Tests (macOS ARM64)` | `macos-26` (ARM64) | Apple Silicon installer, system Bash 3.2, runtime, the real mise acceptance test, and production-lock checks |
+
+The Ubuntu job installs `man-db` and GNU `info` with apt and the official
+mise 2026.12.7 standalone binary, verified against its published SHA-256, in
+a root-owned `/usr/local/mise/bin`. The runner image makes `/usr/local/bin`,
+`/opt` and `/usr/share` writable by everyone, and Dotfiles does not run a mise
+there. The macOS job installs mise and `texinfo` with Homebrew. Because CI mode fails on
+unexpected skips, a local `--ci` run needs mise, `man`, GNU `info` and tmux
+too.
 
 From the repository root, validate installer, manifest, and test shell scripts
 with the same commands as CI.
@@ -64,7 +72,36 @@ and the tests check the final PATH, metadata, `fpath` entries, the `FPATH`
 export state seen by a child process and the diagnostics. The MC fixtures
 record the argument count and each argument separately. Kervlo cases set `OSTYPE` to simulate supported and unsupported
 systems. The
-temporary home contains a space, which checks Dotfiles' quoting. These tests
+temporary home contains a space, which checks Dotfiles' quoting. The mise
+fixture prints the current and earlier activation layouts, with the `mise`
+function that calls the fixture executable, activation failures and a layout
+without known hooks. Copies of it are other files that report the same or
+another version, complete differently or log elsewhere, and links to it,
+through several files and directories, form Homebrew-, alternatives- and
+user-style layouts as well as broken, circular, untrusted and file-as-directory
+ones. It records which file runs. Its hook
+selects the tools or the mise shims, links to the fixture, listed in the
+current directory, composes `MANPATH` there, restoring its recorded value first
+as mise does, and registers a completion itself where a project asks for it,
+as mise does for packslip tools. It lists installations from a custom data
+directory whose path has a space, fails on request and generates its own
+completion, or fails, prints another header, invalid syntax, or a valid
+script with a failing status. It rejects supplemental queries that are not
+offline, installation-free and confirmation-free, and logs each call, so the
+tests count the processes of each prompt, also while installations,
+directories and completion files disappear. A script in the temporary
+`~/.local/bin` runs the host Python as the trusted JSON parser, and links to
+a project file, a mise shim, a root-owned file and malformed JSON check the
+parser rules. The trust checks use files and directories with group and
+world write in the temporary tree. A separate acceptance test runs the real
+mise with tools linked into isolated mise directories, real `man` and GNU
+`info` lookups, the `MANPATH` entries that dotfiles adds, real mise shims made
+by `mise reshim` with the installations off `PATH`, the executable named by a
+real earlier activation, and Tab completion in a private tmux server. It is
+skipped when mise, `man` or tmux is missing, and its `info` check is skipped
+without GNU `info`. The fixture's own completion registration stands in for
+mise's, so native completions are verified only with the fixture.
+These tests
 are hosted regressions. They do not cover the real Kervlo CLI, its HOME
 validation, native Homebrew, `man` lookup, Intel or Rosetta macOS, or DSM.
 Under Phase 4, the required hosted checks govern integration and DT01–DT36
