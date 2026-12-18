@@ -770,7 +770,11 @@ it comes from Zsh, a package manager, mise or you.
   does it behave like an autoloaded completion file. Other output never runs.
   Nothing is written to disk and `--install` is not used. A failure removes
   the mapping that dotfiles made until `refresh-mise --force` or a new shell,
-  and `mise-status` reports it.
+  and `mise-status` reports it. The completion and a failure belong to the
+  selected executable file: when it becomes another file, as after mise was
+  activated with another executable, the next prompt or `refresh-mise`
+  registers `_mise` again as `--force` does, while another link to the same
+  file changes nothing.
 - **Packages:** a file is registered on its own, with `autoload` by absolute
   path and `compdef`, when its directory passes the same `compaudit` checks as
   `compinit`, the file is a readable regular file inside the installation that

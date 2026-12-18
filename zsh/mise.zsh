@@ -14,12 +14,14 @@
 #     from (activation, DOTFILES_MISE_BIN or PATH), and why there is none.
 #   activation: none, dotfiles, existing, failed or inactive.
 #   wrapper: the activation's mise function when the executable was selected.
-#   self: the text of the _mise function that this shell owns.
-#   self_failed: 1 after mise completion zsh failed, until refresh-mise --force.
+#   self, self_exe: the text of the _mise function that this shell owns, and
+#     the executable file, with links resolved, that it belongs to.
+#   self_failed: 1 after mise completion zsh failed, until refresh-mise --force
+#     or another executable.
 typeset -gA _dotfiles_mise=(
 	exe '' source none note '' activation none initial unknown boundary unknown
 	wrapper '' parser unknown discovery 'not run' signature '' good ''
-	result 'not run' self '' self_failed 0
+	result 'not run' self '' self_exe '' self_failed 0
 )
 # Active installations in PATH precedence:
 # "rank<TAB>tool<TAB>version<TAB>path<TAB>real path<TAB>how". how is PATH for an
@@ -607,20 +609,27 @@ function __dotfiles_mise_static()
 # $1: on, off, or force to register again
 # Complete mise unless another completion or _mise function exists. The _mise
 # function generates the completion on first use. This shell owns _mise while
-# it still has the recorded text. A failed generation is not retried until
-# force.
+# it still has the recorded text. The completion and a failed generation
+# belong to the selected executable file: after the selection changed to
+# another file, on registers _mise again like force. Otherwise a failed
+# generation is not retried until force.
 function __dotfiles_mise_self()
 {
+	local REPLY mode=$1 real=''
 	local -i owned=0
 	[[ -n $_dotfiles_mise[self] && ${functions[_mise]-} == "$_dotfiles_mise[self]" ]] && owned=1
-	if [[ $1 == on ]]; then
+	if [[ $mode != off ]] && __dotfiles_mise_trusted "$_dotfiles_mise[exe]"; then
+		real=$REPLY
+		[[ $mode != on || $real -ef $_dotfiles_mise[self_exe] ]] || mode=force
+	fi
+	if [[ $mode == on ]]; then
 		(( ! owned && ! _dotfiles_mise[self_failed] )) || return 0
 	else
 		(( ! owned )) || __dotfiles_mise_release mise _mise
 		_dotfiles_mise[self_failed]=0
 	fi
-	_dotfiles_mise[self]=''
-	[[ $1 != off && -z ${_comps[mise]-} ]] || return 0
+	_dotfiles_mise[self]='' _dotfiles_mise[self_exe]=$real
+	[[ $mode != off && -z ${_comps[mise]-} ]] || return 0
 	# Another _mise stays; an owned one that another mapping uses is replaced.
 	(( ! $+functions[_mise] || owned )) || return 0
 	functions[_mise]='__dotfiles_mise_complete "$@"'

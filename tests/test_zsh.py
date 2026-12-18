@@ -2317,13 +2317,11 @@ print -r -- "${+_dotfiles_mise} ${+functions[_mise_hook]}"
         self.assertEqual((result.stdout, result.stderr), ('0 0\n', ''))
         self.assertEqual(self.mise_calls(), [])
 
-    def mise_copy(self, path, *, version=None, log=None):
-        # Another mise executable, optionally reporting another version or
-        # logging its calls elsewhere.
+    def mise_copy(self, path, **settings):
+        # Another mise executable with its own fixture settings, such as
+        # version='...', completion='...' or log=PATH for TEST_MISE_LOG.
         path.parent.mkdir(parents=True, exist_ok=True)
-        prefix = f'TEST_MISE_VERSION={shlex.quote(version)}\n' if version else ''
-        if log:
-            prefix += f'TEST_MISE_LOG={shlex.quote(str(log))}\n'
+        prefix = ''.join(f'TEST_MISE_{name.upper()}={shlex.quote(str(value))}\n' for name, value in settings.items())
         path.write_text('#!/bin/bash\nset -euo pipefail\n' + prefix + MISE_MOCK)
         path.chmod(0o755)
         return path
@@ -2877,6 +2875,69 @@ prompt; show updated
             f'early: {man}:  mise integration: degraded',
             f'updated: {man}:zig/2.0/share/man: zig mise integration: active',
         ])
+
+    def test_mise_own_completion_follows_the_selected_executable(self):
+        self.mise_fixture()
+        b_log, c_log = self.home / 'b-calls', self.home / 'c-calls'
+        b = self.mise_copy(self.work / 'b mise/mise', completion='b', log=b_log)
+        b_link = self.work / 'b link/mise'
+        b_link.parent.mkdir()
+        b_link.symlink_to(b)
+        # Another file that reports the same version and completion as mise A.
+        c = self.mise_copy(self.work / 'c mise/mise', log=c_log)
+        script = PROMPT + '''
+complete() { REPLY=; _mise 2>/dev/null; print -r -- "$1: ${REPLY:-none} $(mise-status | sed -n 's/^mise completion: //p')"; }
+activate() { eval "$(MISE_ACTIVATE_SHIMS=false "$1" activate zsh)"; prompt; }
+'''
+        def generated(log):
+            return len([line for line in log.read_text().splitlines() if line == 'mise <completion> <zsh>']) \
+                if log.exists() else 0
+
+        # mise A completes itself; another executable after a new activation
+        # registers _mise again, so the next completion comes from it. A
+        # normal refresh and another link to the same file keep it.
+        result = self.run_command([self.zsh, '-dic', script + '''
+complete A
+activate "$1"; complete B
+refresh-mise >/dev/null; complete refreshed
+activate "$2"; complete link
+activate "$3"; complete C
+''', 'startup', str(b), str(b_link), str(c)])
+        self.assertEqual(result.stdout.splitlines(), [
+            'A: mise-ok dotfiles', 'B: mise-b dotfiles', 'refreshed: mise-b dotfiles', 'link: mise-b dotfiles',
+            'C: mise-ok dotfiles'])
+        self.assertEqual((len(self.mise_calls('completion')), generated(b_log), generated(c_log)), (1, 1, 1))
+
+        # A failed generation belongs to its executable and does not stop
+        # another one.
+        self.env['TEST_MISE_COMPLETION'] = 'fail'
+        result = self.run_command([self.zsh, '-dic', script + 'complete A; activate "$1"; complete B',
+                                   'startup', str(b)])
+        self.assertEqual(result.stdout.splitlines(), ['A: none failed', 'B: mise-b dotfiles'])
+        del self.env['TEST_MISE_COMPLETION']
+
+        # Your completions and functions stay. A _mise that another command
+        # uses is registered for mise again, and another mapping for mise stays.
+        user = self.work / 'user completions'
+        user.mkdir()
+        (user / '_mise').write_text('#compdef mise\nREPLY=user-mise\n')
+        for setup, mapping, expected in (
+            ('_mise() { REPLY=user-function; }\n', '', ['A: user-function none', 'B: user-function none']),
+            (f'fpath+=({shlex.quote(str(user))})\n', '', ['A: user-mise existing (_mise)', 'B: user-mise existing (_mise)']),
+            ('', '_mise custom-mise', ['A: mise-ok dotfiles', 'B: mise-b dotfiles', 'custom-mise: _mise']),
+            ('', '_other mise', ['A: mise-ok dotfiles', 'B: none existing (_other)', 'mise: _other']),
+        ):
+            with self.subTest(setup=setup, mapping=mapping):
+                (self.home / '.zshenv.path').write_text(setup)
+                b_log.unlink(missing_ok=True)
+                result = self.run_command([self.zsh, '-dic', script + '''
+complete A; [[ -z $2 ]] || compdef ${=2}
+activate "$1"; complete B
+[[ -z $2 ]] || print -r -- "${2#* }: $_comps[${2#* }]"
+''', 'startup', str(b), mapping])
+                self.assertEqual(result.stdout.splitlines(), expected, result.stderr)
+                self.assertEqual(generated(b_log), 1 if expected[1].startswith('B: mise-b') else 0)
+        (self.home / '.zshenv.path').unlink()
 
     def test_mise_native_completions_take_precedence(self):
         self.mise_fixture()
