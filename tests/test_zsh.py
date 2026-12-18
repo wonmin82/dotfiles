@@ -417,6 +417,10 @@ attempt_command() {
 
     def test_platform_detection_reads_ostype_and_os_release_only(self):
         self.isolate_maintenance()
+        # On a macOS host, homebrew.zsh runs and asks for the architecture,
+        # which is not part of the platform detection.
+        startup = self.shell_dir / 'homebrew.zsh'
+        startup.write_text(startup.read_text().replace('uname -m', 'print -r -- arm64'))
         log = self.home / 'probe-trace'
         # Record each run of a probe that the previous detection used.
         for probe in ('uname', 'cat', 'sed', 'awk', 'grep', 'tr', 'lsb_release'):
@@ -1773,28 +1777,8 @@ install-plugins && [[ $aliases[git] == false && $aliases[zsh] == false ]] &&
         self.mock_antidote()
         arm = self.work / 'arm'
         site = arm / 'share/zsh/site-functions'
-        for directory in (arm / 'bin', arm / 'sbin', site):
-            directory.mkdir(parents=True)
         brew_trace = self.home / 'brew-trace'
         brew = arm / 'bin/brew'
-        brew.write_text(r'''#!/bin/bash
-printf '%s\n' "$*" >> "$HOME/brew-trace"
-case $* in
-    'shellenv zsh')
-        [[ -z ${TEST_BREW_FAIL-} ]] || exit 1
-        printf 'export HOMEBREW_PREFIX=%q HOMEBREW_CELLAR=%q HOMEBREW_REPOSITORY=%q;\n' \
-            "$TEST_ARM" "$TEST_ARM/Cellar" "$TEST_ARM"
-        printf '%s\n' "fpath[1,0]=\"$TEST_ARM/share/zsh/site-functions\";" 'export FPATH;'
-        ;;
-    --prefix) printf '%s\n' "$TEST_ARM" ;;
-    *) exit 1 ;;
-esac
-''')
-        brew.chmod(0o755)
-        wrapper = self.home / '.local/bin/brew'
-        wrapper.parent.mkdir(parents=True)
-        wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(str(brew))} "$@"\n')
-        wrapper.chmod(0o755)
         self.env['TEST_ARM'] = str(arm)
         startup = self.shell_dir / 'homebrew.zsh'
         startup.write_text(startup.read_text().replace('uname -m', 'print -r -- arm64'))
@@ -1836,6 +1820,27 @@ export FPATH
 alias bi='brew install' bubo='brew update && brew outdated'
 function brews() { print -r -- brews; }
 ''')
+        # The Homebrew installation appears only after maintenance.
+        for directory in (arm / 'bin', arm / 'sbin', site):
+            directory.mkdir(parents=True)
+        brew.write_text(r'''#!/bin/bash
+printf '%s\n' "$*" >> "$HOME/brew-trace"
+case $* in
+    'shellenv zsh')
+        [[ -z ${TEST_BREW_FAIL-} ]] || exit 1
+        printf 'export HOMEBREW_PREFIX=%q HOMEBREW_CELLAR=%q HOMEBREW_REPOSITORY=%q;\n' \
+            "$TEST_ARM" "$TEST_ARM/Cellar" "$TEST_ARM"
+        printf '%s\n' "fpath[1,0]=\"$TEST_ARM/share/zsh/site-functions\";" 'export FPATH;'
+        ;;
+    --prefix) printf '%s\n' "$TEST_ARM" ;;
+    *) exit 1 ;;
+esac
+''')
+        brew.chmod(0o755)
+        wrapper = self.home / '.local/bin/brew'
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(str(brew))} "$@"\n')
+        wrapper.chmod(0o755)
         script = '''
 OSTYPE=darwin26.0
 PATH=$1
