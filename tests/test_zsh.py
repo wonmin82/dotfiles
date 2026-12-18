@@ -3699,6 +3699,86 @@ mark recovered
         self.assertNotIn('untrusted-ran', self.mise_log.read_text())
         (self.home / '.zshenv.path').unlink()
 
+    def test_mise_first_completion_checks_the_executable(self):
+        # R67: when the executable fails its check at the first Tab, the shell
+        # is restricted as after a failed check at a reconciliation (R61). A
+        # failed generation of a verified file keeps the earlier failure rule.
+        self.mise_fixture()
+        self.mise_parser(log=True)
+        project = self.mise_project(self.work / 'project', self.mise_install('zig', '1.0'))
+        (project / '.fixture-native-comp').write_text('native-tool')
+        (self.home / '.zshenv.path').write_text('MANPATH=/user/man:\n')
+        self.env['TEST_MISE_PATH'] = str(self.mise)
+        helpers = PROMPT + r'''
+mark() { print -r -- "-- $1" >> "$TEST_MISE_LOG"; }
+show() { print -r -- "$1: $(mise-status | sed -n 's/^mise integration: //p;s/^last discovery: //p;s/^mise completion: //p' | tr '\n' '|')${_dotfiles_mise[exe]:+exe} ${MANPATH//$TEST_MISE_ROOT\/installs\//} ${_comps[zig]-none} ${_comps[mise]-none} ${+functions[_mise]} ${_comps[user-cmd]-none} ${_comps[native-tool]-none} ${_dotfiles_mise[good]:+evidence}"; }
+compdef _files user-cmd
+cd "$1"; prompt; show start
+mark start
+'''
+        start = ('start: active|valid|dotfiles|exe /user/man:zig/1.0/share/man: _zig _mise 1 _files '
+                 '_native_native-tool evidence')
+        restricted = 'degraded|unavailable|{}| /user/man: none {} 0 _files _native_native-tool '
+        discovery = ['mise <ls> <--current> <--installed> <--json>', 'parser']
+
+        def sections():
+            found = re.findall(r'(.*?)-- (\w+)\n', self.mise_log.read_text(), re.S)
+            return {name: [line for line in body.splitlines() if line != 'mise <hook-env>'] for body, name in found}
+
+        for name, fail, fix in (
+            ('simulated', 'functions[test_identity]=$functions[__dotfiles_mise_identity]\n'
+                          '__dotfiles_mise_identity() { print -r -- identity >> "$TEST_MISE_LOG"; REPLY=; return 1; }',
+             'functions[__dotfiles_mise_identity]=$functions[test_identity]'),
+            ('untrusted', 'command chmod o+w "$TEST_MISE_PATH"', 'command chmod o-w "$TEST_MISE_PATH"'),
+        ):
+            with self.subTest(failure=name):
+                self.mise_log.unlink(missing_ok=True)
+                result = self.run_command([self.zsh, '-dic', helpers + fail + r'''
+_mise; print -r -- "tab $?"; show first
+mark first
+# A mapping of yours does not hide the unverified executable.
+compdef _files mise; refresh-mise --force >/dev/null 2>&1; print -r -- "refresh $?"; show user
+mark user
+prompt; prompt; show repeated
+mark repeated
+''' + fix + r'''
+refresh-mise >/dev/null; print -r -- "refresh $?"; show recovered
+mark recovered
+''', 'startup', str(project)])
+                self.assertEqual(result.stdout.splitlines(), [
+                    start, 'tab 1', 'first: ' + restricted.format('none', 'none'), 'refresh 1',
+                    'user: ' + restricted.format('existing (_files)', '_files'),
+                    'repeated: ' + restricted.format('existing (_files)', '_files'), 'refresh 0',
+                    'recovered: active|valid|existing (_files)|exe /user/man:zig/1.0/share/man: _zig _files 0 _files '
+                    '_native_native-tool evidence'], result.stderr)
+                found = sections()
+                checks = ['identity'] if name == 'simulated' else []
+                # The first Tab and the reconciliation check the file; nothing runs.
+                self.assertEqual(found['first'], checks * 2)
+                self.assertEqual(found['user'], checks)
+                self.assertEqual(found['repeated'], [])
+                self.assertEqual(found['recovered'], discovery)
+                self.assertEqual(result.stderr.count('can no longer be verified as a trusted file'), 1, result.stderr)
+
+        # A verified file whose generation fails keeps the packages and the
+        # discovery; only the completion for mise has failed.
+        self.env['TEST_MISE_COMPLETION'] = 'fail'
+        self.mise_log.unlink()
+        result = self.run_command([self.zsh, '-dic', helpers + r'''
+_mise 2>/dev/null; print -r -- "tab $?"; show failed
+prompt; prompt; _mise 2>/dev/null; show again
+mark failed
+''', 'startup', str(project)])
+        self.assertEqual(result.stdout.splitlines(), [
+            start, 'tab 1',
+            'failed: degraded|valid|failed|exe /user/man:zig/1.0/share/man: _zig none 0 _files _native_native-tool '
+            'evidence',
+            'again: degraded|valid|failed|exe /user/man:zig/1.0/share/man: _zig none 0 _files _native_native-tool '
+            'evidence'], result.stderr)
+        self.assertEqual(sections()['failed'], ['mise <completion> <zsh>'])
+        del self.env['TEST_MISE_COMPLETION']
+        (self.home / '.zshenv.path').unlink()
+
     def test_mise_releases_owned_completions_without_compdef(self):
         # R62: without compdef nothing new is registered, but what dotfiles
         # owns and no longer wants is released, and nothing else.

@@ -732,11 +732,12 @@ function __dotfiles_mise_self()
 # no _mise behind failed, whatever it returned, while a completion that finds
 # no candidates or returns nonzero did not. The result belongs to the
 # identity of the trusted file that runs now, which can differ from the one at
-# registration; a file that cannot be verified does not run, and nothing
-# runs while completions are off or no executable is verified. A failure
-# releases the mapping that this shell made, keeps a _mise that another
-# mapping uses, and stops further attempts until refresh-mise --force or
-# another or a changed executable file.
+# registration, and nothing runs while completions are off or no executable is
+# verified. A file that fails its check at first use is no failed generation:
+# the reconciliation then restricts the shell as for any unverified
+# executable. A failed generation releases the mapping that this shell made,
+# keeps a _mise that another mapping uses, and stops further attempts until
+# refresh-mise --force or another or a changed executable file.
 function __dotfiles_mise_complete()
 {
 	local script identity='' bootstrap=${functions[_mise]-} loaded
@@ -745,14 +746,25 @@ function __dotfiles_mise_complete()
 	# verified, also for another command that still uses this function.
 	! __dotfiles_mise_off DOTFILES_MISE_COMPLETIONS && [[ -n $_dotfiles_mise[exe] ]] || return 1
 	(( ! _dotfiles_mise[self_failed] )) || return 1
+	# The script runs later in the caller's scope, without this REPLY.
+	if ! () { local REPLY; __dotfiles_mise_identity "$_dotfiles_mise[exe]" && identity=$REPLY; }; then
+		# The reconciliation checks the file again, clears the selection and
+		# removes the resources of the earlier queries, as at a prompt.
+		() {
+			emulate -L zsh
+			setopt extended_glob
+			local -i _dotfiles_mise_busy=1
+			__dotfiles_mise_path_restore MANPATH
+			__dotfiles_mise_path_restore INFOPATH
+			__dotfiles_mise_refresh 0 completion
+		}
+		return 1
+	fi
 	# Until the script succeeds, count it as failed, so that a script that
 	# runs the bootstrap again does not generate again.
 	_dotfiles_mise[self_failed]=1
 	if () {
-			# The script runs later in the caller's scope, without this REPLY.
 			local REPLY
-			__dotfiles_mise_identity "$_dotfiles_mise[exe]" || return 1
-			identity=$REPLY
 			__dotfiles_mise_run "$_dotfiles_mise[exe]" completion zsh || return 1
 			script=$REPLY
 		} && [[ ${script%%$'\n'*} == '#compdef mise' ]] && () {

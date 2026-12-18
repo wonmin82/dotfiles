@@ -791,8 +791,9 @@ executable again at the next prompt, and only one that passes reconciles the
 resources, once. A failed check keeps the restricted state without another
 diagnostic. The same restricted state follows when an executable that was
 already selected no longer passes the trust check or cannot be identified at a
-reconciliation or `refresh-mise`, for example after its permissions changed or
-an untrusted file replaced it at the same path. A path alone is no verified
+reconciliation, at `refresh-mise` or when the completion for mise is first
+used, for example after its permissions changed or an untrusted file replaced
+it at the same path. A path alone is no verified
 executable: no query, parser or completion generation runs, the resources of
 the earlier queries are removed, and the state is `degraded`, not `failed`,
 because no query ran. Unchanged prompts check nothing until a new activation
@@ -917,7 +918,11 @@ it comes from Zsh, a package manager, mise or you.
   nothing. The first use checks the file again and records the result for
   the file that actually ran, so a file replaced between registration and the
   first Tab is not run again after a failure, and not registered again after
-  a success. A file that cannot be verified does not run. Unchanged prompts
+  a success. A file that cannot be verified does not run and is no failed
+  generation: the shell becomes restricted as described in
+  [Limitations and recovery](#limitations-and-recovery), while a verified
+  file whose generation fails keeps the discovery and its package
+  resources. Unchanged prompts
   check nothing. The identity describes one moment: a change within the same
   second that keeps the size, or a reused inode, can go unnoticed, and it is
   no protection against a race. Use `refresh-mise --force` or a new shell
