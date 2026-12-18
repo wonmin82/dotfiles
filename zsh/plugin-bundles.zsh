@@ -9,16 +9,50 @@ function __dotfiles_lscolors() { (( ${terminfo[colors]:-0} >= 256 )); }
 function __dotfiles_synology() { [[ $_SYSENV_DIST == synologydsm ]]; }
 function __dotfiles_liquidprompt() { ! __dotfiles_synology; }
 function __dotfiles_tmux_metrics() { __dotfiles_tmux && ! __dotfiles_macos && ! __dotfiles_synology; }
+# homebrew.zsh initialized this installation, and PATH and the Homebrew
+# variables still describe it, so the brew plugin finds brew and its prefix.
+function __dotfiles_homebrew()
+{
+	[[ -n ${_dotfiles_homebrew_prefix-} ]] && (( $+functions[__dotfiles_homebrew_matches] )) &&
+		__dotfiles_homebrew_matches "$_dotfiles_homebrew_prefix"
+}
+# The brew plugin can add Homebrew's sbin and completion directories itself.
+# Restore PATH and FPATH as homebrew.zsh left them, including whether each is
+# set and exported.
+function __dotfiles_homebrew_before()
+{
+	typeset -ga _dotfiles_homebrew_paths=("${path[@]}") _dotfiles_homebrew_fpaths=("${fpath[@]}")
+	typeset -ga _dotfiles_homebrew_types=("${(t)PATH-}" "${(t)FPATH-}")
+}
+function __dotfiles_homebrew_after()
+{
+	local name type
+	path=("${_dotfiles_homebrew_paths[@]}") fpath=("${_dotfiles_homebrew_fpaths[@]}")
+	for name type in PATH "${_dotfiles_homebrew_types[1]-}" FPATH "${_dotfiles_homebrew_types[2]-}"; do
+		if [[ -z $type ]]; then
+			unset "$name"
+		elif [[ $type == *-export* ]]; then
+			export "$name"
+		else
+			typeset -g +x "$name"
+		fi
+	done
+	unset _dotfiles_homebrew_paths _dotfiles_homebrew_fpaths _dotfiles_homebrew_types
+}
 
 # Use the same paths for the official declarations and for checking missing
 # targets, which Antidote can render successfully for an existing checkout.
+# The predicate selects the bundles to install. A conditional annotation
+# replaces it as the condition for loading.
 function __dotfiles_add_bundles()
 {
 	local repo=$1 predicate=$2 annotations=$3 entry
 	shift 3
 	if [[ -z $predicate ]] || "$predicate"; then
+		[[ " $annotations" == *' conditional:'* || -z $predicate ]] ||
+			annotations+="${annotations:+ }conditional:$predicate"
 		for entry; do
-			bundles+=("$repo path:$entry${annotations:+ $annotations}${predicate:+ conditional:$predicate}")
+			bundles+=("$repo path:$entry${annotations:+ $annotations}")
 			bundle_repos+=("$repo")
 			bundle_paths+=("$entry")
 		done
@@ -32,9 +66,13 @@ function __dotfiles_bundles()
 			__dotfiles_add_bundles "$omz" '' 'kind:fpath' lib
 			__dotfiles_add_bundles trapd00r/LS_COLORS '' \
 				'conditional:__dotfiles_lscolors' lscolors.sh
-			# The brew plugin adds its completion directory and defines aliases.
-			# It does not need compdef, so include its paths in the audit.
-			__dotfiles_add_bundles "$omz" __dotfiles_macos '' plugins/brew/brew.plugin.zsh
+			# The brew plugin defines aliases and brews and does not need compdef.
+			# macOS installs it, but it loads only for the installation that
+			# homebrew.zsh verified, so it never runs brew shellenv or brew
+			# --prefix itself, and PATH and fpath stay as they were.
+			__dotfiles_add_bundles "$omz" __dotfiles_macos \
+				'conditional:__dotfiles_homebrew pre:__dotfiles_homebrew_before post:__dotfiles_homebrew_after' \
+				plugins/brew/brew.plugin.zsh
 			__dotfiles_add_bundles "$omz" __dotfiles_macos 'kind:fpath' plugins/macos
 			__dotfiles_add_bundles "$omz" __dotfiles_docker \
 				'kind:fpath pre:__dotfiles_docker_completion_cache' plugins/docker/completions

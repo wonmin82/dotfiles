@@ -16,67 +16,44 @@ typeset -i _dotfiles_startup_error=0
 
 # Functions for internal use {{{
 # function: __determine_sysenv
+# Set _SYSENV_OS from Zsh's OSTYPE: macos, linux, or the lowercase name of
+# another system without its version. On Linux, set _SYSENV_DIST to
+# synologydsm when the DSM marker exists, or else to the ID in
+# /etc/os-release, which is read but never run. A missing, unreadable or
+# invalid ID leaves it empty, and only an exact ubuntu enables the Ubuntu
+# features. Other distributions use the generic Linux behavior.
 function __determine_sysenv()
 {
-	_SYSENV_OS=${$(uname):l}
-	_SYSENV_KERNEL=$(uname -r)
-	_SYSENV_MACH=$(uname -m)
-
-	if [[ "${_SYSENV_OS}" == "windowsnt" ]]; then
-		_SYSENV_OS=windows
-	elif [[ "${_SYSENV_OS}" == "darwin" ]]; then
-		_SYSENV_OS=macos
-	else
-		_SYSENV_OS=$(uname)
-		if [[ "${_SYSENV_OS}" == "SunOS" ]]; then
-			_SYSENV_OS=Solaris
-			_SYSENV_ARCH=$(uname -p)
-			_SYSENV_OSSTR="${_SYSENV_OS} ${_SYSENV_REV}(${_SYSENV_ARCH} $(uname -v))"
-		elif [[ "${_SYSENV_OS}" == "AIX" ]]; then
-			_SYSENV_OSSTR="${_SYSENV_OS} $(oslevel) ($(oslevel -r))"
-		elif [[ "${_SYSENV_OS}" == "Linux" ]]; then
-			if [[ -f /etc/redhat-release ]]; then
-				_SYSENV_DISTROBASEDON='RedHat'
-				_SYSENV_DIST=$(cat /etc/redhat-release | sed s/\ release.*//)
-				_SYSENV_PSEUDONAME=$(cat /etc/redhat-release | sed s/.*\(// | sed s/\)//)
-				_SYSENV_REV=$(cat /etc/redhat-release | sed s/.*release\ // | sed s/\ .*//)
-			elif [[ -f /etc/SuSE-release ]]; then
-				_SYSENV_DISTROBASEDON='SuSe'
-				_SYSENV_PSEUDONAME=$(cat /etc/SuSE-release | tr "\n" ' '| sed s/VERSION.*//)
-				_SYSENV_REV=$(cat /etc/SuSE-release | tr "\n" ' ' | sed s/.*=\ //)
-			elif [[ -f /etc/mandrake-release ]]; then
-				_SYSENV_DISTROBASEDON='Mandrake'
-				_SYSENV_PSEUDONAME=$(cat /etc/mandrake-release | sed s/.*\(// | sed s/\)//)
-				_SYSENV_REV=$(cat /etc/mandrake-release | sed s/.*release\ // | sed s/\ .*//)
-			elif [[ -f /etc/debian_version ]]; then
-				_SYSENV_DISTROBASEDON='Debian'
-				if [[ -f /etc/lsb-release ]]; then
-					_SYSENV_DIST=$(cat /etc/lsb-release | grep '^DISTRIB_ID' | awk -F= '{ print $2 }')
-					_SYSENV_PSEUDONAME=$(cat /etc/lsb-release | grep '^DISTRIB_CODENAME' | awk -F= '{ print $2 }')
-					_SYSENV_REV=$(cat /etc/lsb-release | grep '^DISTRIB_RELEASE' | awk -F= '{ print $2 }')
-				fi
-				if [[ -f /etc/rpi-issue ]]; then
-					_SYSENV_DIST="Raspbian"
-				fi
-			elif [[ -f /etc/synoinfo.conf ]]; then
-				_SYSENV_DIST="SynologyDSM"
+	emulate -L zsh
+	setopt extended_glob
+	local system=${OSTYPE:-$(uname -s 2>/dev/null)} line id=''
+	typeset -g _SYSENV_DIST=''
+	case $system in
+		(darwin*) typeset -g _SYSENV_OS=macos ;;
+		(linux*)
+			typeset -g _SYSENV_OS=linux
+			if [[ -f /etc/synoinfo.conf ]]; then
+				_SYSENV_DIST=synologydsm
+			elif [[ -f /etc/os-release && -r /etc/os-release ]]; then
+				while IFS= read -r line || [[ -n $line ]]; do
+					[[ $line == ID=* ]] || continue
+					id=${line#ID=}
+					# Accept one pair of matching quotes around the identifier.
+					[[ $id != (\"*\"|\'*\') ]] || id=${id[2,-2]}
+					[[ $id == [a-z0-9._-]## ]] || id=''
+				done < /etc/os-release
+				_SYSENV_DIST=$id
 			fi
-			if [[ -f /etc/UnitedLinux-release ]]; then
-				_SYSENV_DIST="${_SYSENV_DIST}[$(cat /etc/UnitedLinux-release | tr "\n" ' ' | sed s/VERSION.*//)]"
-			fi
-			_SYSENV_OS=${_SYSENV_OS:l}
-			_SYSENV_DIST=${_SYSENV_DIST:l}
-			_SYSENV_DISTROBASEDON=${_SYSENV_DISTROBASEDON:l}
-		fi
-	fi
+			;;
+		(*) typeset -g _SYSENV_OS=${${(L)system}%%[0-9.]##} ;;
+	esac
 }
 #}}}
 
 # Determine system environment {{{
-# call __determine_sysenv function if _SYSENV_OS is not read-only.
-(unset _SYSENV_OS 2> /dev/null) && __determine_sysenv
-readonly _SYSENV_OS _SYSENV_OSSTR _SYSENV_DIST _SYSENV_DISTROBASEDON \
-	SYSENV_PSEUDONAME _SYSENV_REV _SYSENV_KERNEL _SYSENV_MACH
+# A read-only _SYSENV_OS, set before this file, skips the detection.
+[[ ${(t)_SYSENV_OS-} == *readonly* ]] || __determine_sysenv
+readonly _SYSENV_OS _SYSENV_DIST
 #}}}
 
 # Non-login interactive shells also need the macOS Homebrew environment.
@@ -156,9 +133,7 @@ fi
 ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="fg=8"
 ZSH_AUTOSUGGEST_STRATEGY=(history completion)
 ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE=80
-if [[ -n ${HOMEBREW_PREFIX-} && -d $HOMEBREW_PREFIX/share/zsh/site-functions ]]; then
-	fpath+=("$HOMEBREW_PREFIX/share/zsh/site-functions")
-fi
+# homebrew.zsh adds the completions of the Homebrew installation it initialized.
 zmodload zsh/terminfo 2>/dev/null || :
 if [[ -n ${_dotfiles_bundle_completion-} ]]; then
 	ZSH=$_dotfiles_omz_root
@@ -363,14 +338,11 @@ zstyle ':completion:*' extra-verbose yes
 # make them a little less short, after all (mostly adds -l option to the whatis calll)
 zstyle ':completion:*:command-descriptions' command '_call_whatis -l -s 1 -r .\*; _call_whatis -l -s 6 -r .\* 2>/dev/null'
 
-# x11 colors
-zstyle ":completion:*:colors" path '/etc/X11/rgb.txt'
+# X11 colors, where the file exists. Otherwise Zsh searches its own list.
+[[ ! -r /etc/X11/rgb.txt ]] || zstyle ':completion:*:colors' path /etc/X11/rgb.txt
 
-# for sudo kill, show all processes except childs of kthreadd (ie, kernel
-# threads), which is assumed to be PID 2. otherwise, show user processes only.
-zstyle -e ':completion:*:*:kill:*:processes' command '[[ $BUFFER == sudo* ]] && reply=( "ps --forest -p 2 --ppid 2 --deselect -o pid,user,cmd" ) || reply=( ps x --forest -o pid,cmd )'
-zstyle ':completion:*:processes-names' command 'ps axho command'
-
+# Process IDs and names use Zsh's own ps commands, which work with BSD,
+# procps and restricted ps implementations.
 ## add colors to processes for kill completion
 zstyle ':completion:*:*:kill:*:processes' list-colors '=(#b) #([0-9]#)*=0=01;31'
 
@@ -402,32 +374,8 @@ zstyle ':completion:complete-history:*' completer _history
 # not really a good idea after all :|
 # zstyle ':complete-recent-args' use-histbang yes
 
-() {
-	local -a coreutils
-	coreutils=(
-		# /bin
-		cat chgrp chmod chown cp date dd df dir ln ls mkdir mknod mv readlink
-		rm rmdir vdir sleep stty sync touch uname mktemp
-		# /usr/bin
-		install hostid nice who users pinky stdbuf base64 basename chcon cksum
-		comm csplit cut dircolors dirname du env expand factor fmt fold groups
-		head id join link logname md5sum mkfifo nl nproc nohup od paste pathchk
-		pr printenv ptx runcon seq sha1sum sha224sum sha256sum sha384sum
-		sha512sum shred shuf sort split stat sum tac tail tee timeout tr
-		truncate tsort tty unexpand uniq unlink wc whoami yes arch touch
-	)
-	for i in $coreutils; do
-		# all which don't already have one
-		# at time of this writing, those are:
-		# /bin
-		# chgrp chmod chown cp date dd df ln ls mkdir rm rmdir stty sync
-		# touch uname
-		# /usr/bin
-		# nice comm cut du env groups id join logname md5sum nohup printenv
-		# sort stat unexpand uniq whoami
-		(( ! $+functions[compdef] || $+_comps[$i] )) || compdef _gnu_generic "$i"
-	done
-}
+# Commands without a completion of their own complete file names. Dotfiles
+# does not map them to _gnu_generic, which needs GNU --help output.
 #}}}
 
 # Load iTerm2 profile management after completion initialization.
@@ -581,20 +529,21 @@ HISTFILE="$ZSHDATADIR/.zsh_history"
 HISTSIZE=10000
 SAVEHIST=10000
 
-HISTCONTROL=erasedups
-
 setopt hist_ignore_all_dups
 setopt hist_save_no_dups
 setopt no_hist_ignore_space
 
+# Shells share one history file. share_history writes each command as it
+# runs and reads those of other shells, so the incremental options stay off.
 setopt append_history
-setopt inc_append_history
+setopt share_history
+setopt extended_history
+unsetopt inc_append_history
+unsetopt inc_append_history_time
 
 setopt hist_reduce_blanks
 setopt hist_verify
-setopt share_history
 setopt bang_hist
-setopt extended_history
 #}}}
 
 # hstr configuration {{{
@@ -747,7 +696,7 @@ function __dotfiles_package_arguments()
 	fi
 	return 2
 }
-if [[ ${_SYSENV_DIST} == ubuntu || ${_SYSENV_DIST} == raspbian ]]; then
+if [[ ${_SYSENV_DIST} == ubuntu ]]; then
 	function clean-packages()
 	{
 		if (( $# )); then
@@ -775,7 +724,7 @@ if [[ ${_SYSENV_DIST} == ubuntu || ${_SYSENV_DIST} == raspbian ]]; then
 		retry sudo aptitude -d -y upgrade || return $?
 		sudo DEBIAN_FRONTEND="noninteractive" aptitude -y upgrade || return $?
 		clean-packages || return $?
-		if [[ ${_SYSENV_DIST} == ubuntu ]] && (( $+commands[snap] )); then
+		if (( $+commands[snap] )); then
 			sudo snap refresh
 		fi
 	}
@@ -830,7 +779,7 @@ if [[ ${_SYSENV_OS} == "macos" ]]; then
 	}
 fi
 
-if [[ $_SYSENV_OS == macos || $_SYSENV_DIST == (ubuntu|raspbian) ]]; then
+if [[ $_SYSENV_OS == macos || $_SYSENV_DIST == ubuntu ]]; then
 	function clean-system()
 	{
 		if (( $# )); then
@@ -863,7 +812,7 @@ function update-user()
 	fi
 }
 
-if [[ $_SYSENV_OS == macos || $_SYSENV_DIST == (ubuntu|raspbian|synologydsm) ]]; then
+if [[ $_SYSENV_OS == macos || $_SYSENV_DIST == (ubuntu|synologydsm) ]]; then
 	function update-system()
 	{
 		if (( $+functions[update-packages] )); then
@@ -1046,8 +995,8 @@ if (( $+commands[mc] && ! $+aliases[mc] && ! $+functions[mc] )); then
 					break
 				fi
 			done
-			# The Ubuntu and Raspbian packages install the wrapper for /usr/bin/mc.
-			if [[ -z $wrapper && ${_SYSENV_DIST} == (ubuntu|raspbian) && $executable -ef /usr/bin/mc ]]; then
+			# The Ubuntu package installs the wrapper for /usr/bin/mc.
+			if [[ -z $wrapper && ${_SYSENV_DIST} == ubuntu && $executable -ef /usr/bin/mc ]]; then
 				for candidate in /usr/lib/mc/mc-wrapper.sh /usr/share/mc/bin/mc-wrapper.sh; do
 					if [[ -f $candidate && -r $candidate ]]; then
 						wrapper=$candidate

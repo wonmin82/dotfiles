@@ -184,12 +184,33 @@ generated code changed can remain partly updated.
 
 Because `FPATH` is normally not exported, every new shell adds the
 installation's `share/zsh/site-functions` to `fpath` once, before completion
-starts, also when inherited values need no command. The other installation's
-completions are not added. Homebrew's
+starts, also when inherited values need no command. Only `homebrew.zsh` adds
+Homebrew completions, and only for the installation that it initialized.
+`.zshrc` no longer adds `$HOMEBREW_PREFIX/share/zsh/site-functions` for an
+inherited `HOMEBREW_PREFIX`, so a failed or skipped initialization, an
+unknown `brew`, Linuxbrew and other systems add none; add such a directory to
+`fpath` yourself, for example in `~/.zshenv.path`. The other installation's
+completions are not added, and an entry that you placed yourself, including
+another installation's, stays. Homebrew's
 [zsh code](https://github.com/Homebrew/brew/blob/792ffcb301b226982615f96d85ddd0e1badb2343/Library/Homebrew/cmd/shellenv.sh#L62-L66)
-exports `FPATH`, so Dotfiles restores the export state that `FPATH` had
-before. It stays unexported by default and exported if you exported it, for
-example in `~/.zshenv.path`.
+moves the directory first and exports `FPATH`, so Dotfiles restores the
+`fpath` order, keeps an entry that is already present in its position and
+restores the export state that `FPATH` had before. It stays unexported by
+default and exported if you exported it, for example in `~/.zshenv.path`.
+
+The Oh My Zsh `brew` plugin provides aliases such as `bi`, `bu`, `bup`,
+`bubo` and `bcin` and the `brews` function. `install-plugins` installs it on
+macOS, but a new shell loads it only when `homebrew.zsh` initialized an
+installation in that shell and `PATH`, `HOMEBREW_PREFIX`, `HOMEBREW_CELLAR`
+and `HOMEBREW_REPOSITORY` still describe it when the plugin would load. The
+plugin then finds `brew` and its prefix and never runs `brew shellenv` or
+`brew --prefix` itself, and Dotfiles restores `PATH` and `fpath` afterwards,
+including whether they are set and exported, so the plugin cannot add an
+`sbin` that your `PATH` leaves out or another completion directory. After a
+failed or skipped initialization, with your own `brew` wrapper first, with
+another installation or when the environment changed, the aliases and
+`brews` are unavailable. Your own commands and aliases of the same names are
+not removed. Use `brew` directly in that case.
 
 With a `PATH` override, Dotfiles moves nothing. It only initializes the
 official installation whose `brew` your `PATH` already selects, and keeps your
@@ -203,10 +224,26 @@ restored. [Startup directory check](#startup-directory-check)
 ### Mixed versions
 
 Install the Zsh files together. The full behavior requires matching versions
-of `.zshenv`, `kervlo.zsh`, `.zprofile`, `homebrew.zsh` and `.zshrc`. A
-missing `kervlo.zsh` skips Kervlo. An older `.zshrc` still finds the helper it
-uses. With an older `.zshenv`, `homebrew.zsh` skips initialization. An older
-`homebrew.zsh` keeps its previous `PATH` behavior.
+of `.zshenv`, `kervlo.zsh`, `.zprofile`, `homebrew.zsh`, `plugin-bundles.zsh`
+and `.zshrc`. A missing `kervlo.zsh` skips Kervlo. An older `.zshrc` still
+finds the helper it uses. With an older `.zshenv`, `homebrew.zsh` skips
+initialization. An older `homebrew.zsh` keeps its previous `PATH` behavior
+and records no verified installation, so the Oh My Zsh `brew` plugin does not
+load.
+
+To update, preview and run the installer as usual, then run
+`install-plugins && exec zsh` once, because the plugin declarations changed
+and every platform rejects the old loader until then. Nothing else needs a
+migration: history, Atuin, hstr, mise, Homebrew and Kervlo data stay as they
+are. Review local configuration that used the removed `_SYSENV_*` variables,
+that relied on Raspbian maintenance commands, on `.zshrc` adding an inherited
+`HOMEBREW_PREFIX` completion directory, or on `_gnu_generic` option
+suggestions, as described in the sections above. To roll back, restore the
+previous managed revision with the installer, run `install-plugins && exec
+zsh` so the loader matches the restored declarations, and start new shells.
+Rolling back deletes no history, Atuin database, Antidote or Oh My Zsh
+checkout, mise tool or setting, Homebrew or Kervlo data, or your own
+completion mappings and key bindings.
 
 ## Prompt styles
 
@@ -349,6 +386,22 @@ Normal shell startup reads the published loader and runs completion initializati
 once with Zsh's security checks. A missing or mismatched loader leaves a usable
 shell and prints installation guidance.
 
+Each loader records the declarations that generated it. On every platform,
+including Linux and DSM where some declarations do not apply, a new shell
+rejects a loader generated from other declarations, loads none of its
+plugins and prints `plugin loader missing or incompatible. Run
+install-plugins`. A changed `plugin-bundles.zsh`, as in this release, therefore
+needs `install-plugins && exec zsh` once. It regenerates the loader from the
+existing checkouts without updating them; `update-plugins` also works. Startup
+never regenerates a loader or downloads anything.
+
+Declarations separate installation from loading. The maintenance command runs
+in a clean Zsh and installs a plugin for the platform and the commands it
+finds, while the loader checks at startup whether it loads. The Oh My Zsh
+`brew` plugin is installed on macOS even when the maintenance shell has no
+Homebrew environment, and loads only for the installation that the new shell
+verified, as described in [macOS login and Homebrew](#macos-login-and-homebrew).
+
 Antidote manages `trapd00r/LS_COLORS` through `install-plugins` and `update-plugins`
 regardless of the maintenance terminal. Normal shell startup does not download
 the repository. A compatible loader sources its upstream `lscolors.sh` before
@@ -376,6 +429,22 @@ The Oh My Zsh libraries expose their own commands. Use `install-plugins` and
 `update-plugins` for this configuration. Direct commands such as `omz update`
 and `omz plugin load` use Oh My Zsh's separate management behavior and fall
 outside the supported workflow.
+
+### Completion on GNU and BSD systems
+
+Process completion for `kill`, `pkill`, `killall` and similar commands uses
+Zsh's own `ps` commands, which work with BSD `ps` on macOS, procps on Ubuntu
+and restricted implementations such as BusyBox on DSM. Dotfiles no longer sets
+the procps-only `--forest` and `axho` commands, so the process tree view and
+the kernel-thread filter for `sudo kill` are gone. The red process IDs in the
+`kill` list stay. Commands that have no completion of their own, such as
+`nproc`, `sleep` or `dirname`, complete file names; dotfiles no longer maps
+coreutils to `_gnu_generic`, which suggested options from GNU `--help` output.
+Completions that Zsh, Homebrew, Oh My Zsh's `gnu-utils`, mise or you provide
+are unchanged, and startup runs no `--help` or `--version` probe. X11 color
+names use `/etc/X11/rgb.txt` when it exists and otherwise Zsh's own search.
+To restore the option suggestions for a command, run for example
+`compdef _gnu_generic nproc` in the shell.
 
 ### Recover a loader, checkout, or completion dump
 
@@ -437,18 +506,44 @@ update-system --greedy && exec zsh  # macOS
 
 | Previous command | Current command | Platform |
 | --- | --- | --- |
-| `system-refresh` | `update-system` | macOS, Ubuntu, Raspbian, DSM |
+| `system-refresh` | `update-system` | macOS, Ubuntu, DSM |
 | `local-refresh` | `update-user` | All supported Zsh platforms |
-| `package-refresh` | `update-packages` | macOS, Ubuntu, Raspbian |
+| `package-refresh` | `update-packages` | macOS, Ubuntu |
 | `lscolors-refresh`, `update-lscolors` | `update-plugins` | All supported Zsh platforms |
-| `system-clean` | `clean-system` | macOS, Ubuntu, Raspbian |
-| `package-cleanup` | `clean-packages` | macOS, Ubuntu, Raspbian |
+| `system-clean` | `clean-system` | macOS, Ubuntu |
+| `package-cleanup` | `clean-packages` | macOS, Ubuntu |
 | | `install-plugins` | All supported Zsh platforms |
 | | `update-plugins` | All supported Zsh platforms |
 | `python-package-refresh` | Removed | |
 
 Use the current command names directly. Compatibility aliases are unavailable.
 Python user-pip and Rust-specific updates have been removed from these commands.
+
+Zsh identifies the platform without starting a process. It uses its own
+`OSTYPE`: `darwin` is macOS and `linux` is Linux. On Linux, the Synology DSM
+marker `/etc/synoinfo.conf` comes first. Otherwise Zsh reads the `ID` line of
+`/etc/os-release` as text, with or without quotes, and never sources or
+evaluates the file. A missing or unreadable file and an `ID` that is not a
+lowercase identifier leave the distribution empty. Only exactly `ID=ubuntu`
+enables the Ubuntu features: the package commands above and
+`kernel-cleanup`, the Ubuntu plugins, the `command-not-found` workaround, the
+GNOME Terminal `TERM` fix and the Ubuntu MC wrapper. `ID_LIKE` and Debian
+ancestry do not count. Debian, Ubuntu derivatives that set their own `ID`,
+Raspberry Pi OS and other distributions use the generic Linux behavior:
+`update-user`, plugin maintenance, completion, mise and Kervlo as usual, but
+no package, system cleanup or aggregate update commands. Dotfiles no longer
+supports Raspbian specifically. It ignores `/etc/rpi-issue`, and Raspbian lost
+`clean-packages`, `update-packages`, `clean-system`, `update-system` and the
+distribution MC wrapper. Run `apt` or `aptitude` directly there. Your own
+functions and aliases are unaffected.
+
+`_SYSENV_OS` and `_SYSENV_DIST` keep their values and are read-only. To
+override the detection, set both read-only before `.zshrc`, for example
+`readonly _SYSENV_OS=linux _SYSENV_DIST=ubuntu` in `~/.zshenv.path`. The
+unused `_SYSENV_KERNEL`, `_SYSENV_MACH`, `_SYSENV_OSSTR`,
+`_SYSENV_DISTROBASEDON`, `_SYSENV_PSEUDONAME` and `_SYSENV_REV` are gone, as is
+the misspelled read-only `SYSENV_PSEUDONAME`. Local configuration that read
+them now sees them unset; use `$OSTYPE`, `uname -r` or `uname -m` instead.
 
 `update-user` updates Antidote and its plugins (including LS_COLORS), updates Vim
 plugins, and runs local cleanup where supported. If Antidote has never been
@@ -464,7 +559,7 @@ download more installers and quit a running application during an upgrade.
 Both package update and cleanup report a skip when Homebrew is unavailable.
 [Homebrew manual](https://docs.brew.sh/Manpage#outdated-options-formulacask-)
 
-Ubuntu and Raspbian update package metadata, download upgrades, and apply them
+Ubuntu updates package metadata, downloads upgrades, and applies them
 before package cleanup. `clean-packages` purges `deinstall` selections and
 runs `aptitude autoclean`. Ubuntu refreshes Snap packages afterward when
 Snap is installed. Unsupported arguments return status 2 before work starts.
@@ -574,6 +669,20 @@ other terminals keep their exact-match maps for the TERM they use. Test physical
 keys in the relevant terminal profile, since a terminfo lookup only describes
 the sequences in that database.
 
+## Shell history
+
+Interactive shells keep 10,000 entries in `$ZSHDATADIR/.zsh_history`, with
+timestamps. `share_history` writes each command when it runs and lets other
+open shells read it, and `append_history` appends on exit instead of
+replacing the file. `inc_append_history` and `inc_append_history_time` are
+turned off, because `share_history` already writes each command. Duplicates
+are removed from the list and not saved, blanks are reduced, and history
+expansion is verified before it runs. Without `hstr`, a command that starts
+with a space is recorded; with `hstr`, it is not. Dotfiles no longer sets the
+Bash variable `HISTCONTROL`, which Zsh ignores, and keeps a value that you
+inherit. The existing history file, Atuin's database and hstr are unchanged.
+Non-interactive shells do not read `.zshrc` and keep Zsh's defaults.
+
 ## Startup directory check
 
 The installer warns if the current `ZDOTDIR` points away from the managed
@@ -672,11 +781,29 @@ a copy that reports the same version does not; dotfiles never asks for a
 version. When the function names no single absolute executable, the
 executable is not trusted, or `DOTFILES_MISE_BIN` names another file, mise
 keeps working, dotfiles adds no manual pages, Info files or completions,
-prints one diagnostic and reports the shell as degraded. The next prompt
-selects again when the `mise` function changes. `refresh-mise` always selects
-again from the activation, also after dotfiles activated mise, and checks the
-current `DOTFILES_MISE_BIN` and its links, so a changed setting is reported
-there and a corrected one recovers. Neither activates mise again.
+prints one diagnostic and reports the shell as degraded. Dotfiles still
+places its hooks around mise's, so it notices when the `mise` function
+changes, but while no executable is verified it runs no mise query, JSON
+parser or completion generation, starts no process at a prompt and keeps no
+resource from an earlier executable; its own entries and completions are
+removed, and yours and mise's stay. A new activation selects and checks the
+executable again at the next prompt, and only one that passes reconciles the
+resources, once. A failed check keeps the restricted state without another
+diagnostic. The same restricted state follows when an executable that was
+already selected fails its identity check during reconciliation or first
+completion use, or fails the trust check immediately before a supplemental
+command. Dotfiles records the failed check and stops that request immediately
+without rechecking the executable or running a query, parser or generator.
+It clears the executable selection and the last successful discovery record
+and releases its own resources, including the completion for mise. With mise
+still active, `mise-status` reports `degraded`, an unknown executable and
+unavailable discovery (`disabled` when all three features are off). Your
+own completions still take precedence, and a function shared with another
+command stays. Unchanged prompts check nothing until `refresh-mise` or a new
+activation verifies the executable again. Changing only `DOTFILES_MISE_BIN`
+requires `refresh-mise`. It selects from the activation, checks the current
+setting and its links, and recovers when they agree. `--force` also requires
+these checks. Neither activates mise again.
 
 Dotfiles runs only executables that untrusted users cannot change or redirect:
 mise and the JSON parser below. Trusted are root and you, and for group write
@@ -771,15 +898,37 @@ it comes from Zsh, a package manager, mise or you.
 
 - **mise:** without an existing completion, dotfiles registers `_mise`, which
   runs `mise completion zsh` on first use. Only when the command succeeds and
-  its output declares `#compdef mise`, parses, and defines `_mise` when run
-  does it behave like an autoloaded completion file. Other output never runs.
+  its output starts with exactly `#compdef mise` and parses does it run like
+  an autoloaded completion file, and it must then replace the bootstrap with
+  the real `_mise` function. Aliases are off while the output is parsed, for
+  the check and for the definition that runs alike, so your aliases cannot
+  change it, and your aliases and options stay as they were. Output with only
+  the header, a script that does nothing or defines the bootstrap again, and
+  one that removes `_mise` count as failures. A completion that finds no
+  candidates or returns a nonzero status is no failure. Other output never
+  runs. These checks cover the format and the definition, not what the
+  script does when it runs.
   Nothing is written to disk and `--install` is not used. A failure removes
   the mapping that dotfiles made until `refresh-mise --force` or a new shell,
   and `mise-status` reports it. The completion and a failure belong to the
-  selected executable file: when it becomes another file, as after mise was
-  activated with another executable, the next prompt or `refresh-mise`
-  registers `_mise` again as `--force` does, while another link to the same
-  file changes nothing.
+  executable file, identified by its device, inode, size, modification time
+  and change time after the trust check. When it becomes another file, as
+  after mise was activated with another executable or a package manager
+  replaced the file at the same path, or when its metadata changed, the next
+  reconciliation or `refresh-mise` registers `_mise` again as `--force`
+  does. Another symbolic or hard link to the same unchanged file changes
+  nothing. The first use checks the file again and records the result for
+  the file that actually ran, so a file replaced between registration and the
+  first Tab is not run again after a failure, and not registered again after
+  a success. A file that cannot be verified does not run and is no failed
+  generation: the shell becomes restricted as described in
+  [Limitations and recovery](#limitations-and-recovery), while a verified
+  file whose generation fails keeps the discovery and its package
+  resources. Unchanged prompts
+  check nothing. The identity describes one moment: a change within the same
+  second that keeps the size, or a reused inode, can go unnoticed, and it is
+  no protection against a race. Use `refresh-mise --force` or a new shell
+  then.
 - **Packages:** a file is registered on its own, with `autoload` by absolute
   path and `compdef`, when its directory passes the same `compaudit` checks as
   `compinit`, the file is a readable regular file inside the installation that
@@ -788,18 +937,44 @@ it comes from Zsh, a package manager, mise or you.
   Pattern, key binding and service declarations are skipped, and so is a
   directory with `#autoload` helper files. Earlier installations on `PATH`
   come first. A command that runs through a mise shim gets no package
-  completion, while the manual and Info directories of its installation are
-  still added.
+  completion, and the completion directories of such an installation are not
+  read, while its manual and Info directories are still added.
+  An existing mapping to a defined or autoloaded function takes precedence.
+  If an eligible package command is mapped to a missing function, dotfiles
+  leaves the mapping in place and reports the command and function under
+  `skipped`. The integration is `degraded` while completions are enabled.
+  Fix or remove the mapping, then run `refresh-mise` to reconcile it.
 
 `fpath`, `compinit` and the completion dump stay unchanged. When the active
-version changes, a feature is turned off or mise registers the command
-itself, dotfiles removes the mappings it made and unloads their functions, so
-the new version's file loads next time, but only while the mapping and the
-function are unchanged. This applies to `_mise` as well. A function that
-another mapping still uses, such as after `compdef _mise my-mise`, stays
-loaded, and a mapping or function that someone else replaced stays as it is.
-`refresh-mise --force` registers again only what dotfiles still owns and
-applies the same checks.
+version changes, a feature is turned off, the executable changes or mise
+registers the command itself, dotfiles removes what it still owns, so the new
+version's file loads next time. The function and the mapping are owned
+separately, for `_mise` as for package completions. A function is
+dotfiles' while it is still the one that dotfiles defined or autoloaded from
+the recorded file; dotfiles unloads it unless another mapping uses it, such as
+after `compdef _mise my-mise`, also when you mapped the command to something
+else. A mapping is dotfiles' when its own `compdef` succeeded and the
+command still uses the function; dotfiles removes it while that function is
+still its own or gone, so a mapping to a function that you replaced stays. A
+mapping that you change, or register again after dotfiles released its own,
+is yours. A registration that is identical to the one dotfiles made cannot be
+told apart. `refresh-mise --force` registers again only what dotfiles still
+owns and applies the same checks. Without `compdef`, for example after
+`compinit` failed, dotfiles registers nothing new and reports it while
+completions are on, but it still releases what it owns and no longer wants,
+such as after a failed query in another environment or with completions
+turned off: it removes the mapping's `_comps` entry as `compdef -d` does and
+unloads an unused function. Without `_comps` it cannot check a mapping and
+removes nothing. Without `compdef`, `refresh-mise --force` cannot register
+anything again, so it works like `refresh-mise`: the completion for mise of
+the same executable and the package completions of the current or kept
+discovery stay, while those of another executable, another environment,
+turned-off completions or an unverified executable go. It returns 1, and
+`mise-status` shows that nothing was registered again. A `_mise` that another
+command still uses stays and is replaced at the first reconciliation with
+`compdef`. Once `compdef` is back, `refresh-mise --force` registers again as
+usual. While completions are off or no executable is verified,
+`_mise` generates nothing, also for another command that still uses it.
 
 mise registers the completions of packslip tools itself, in its own hook.
 Dotfiles adds package completions only after mise has updated the shell, at
@@ -853,11 +1028,14 @@ Dotfiles places one hook immediately before and one immediately after each
 mise prompt and directory hook, `_mise_hook_precmd` and `_mise_hook_chpwd` in
 mise 2026.1 and later and `_mise_hook` in earlier releases. It never runs a
 mise hook itself, so mise updates the environment once. Dotfiles queries the
-active tools again only when `PATH`, `MISE_ENV` or a setting changes, when the
-directory changes after a failed query, while an installation runs through
-mise shims, or while mise's shims directory is on `PATH` and no active
-installation is, or when an installation, a resource directory or a completion
-file in use disappears. The shims directory is the one that mise derives from
+active tools again only when `PATH`, `MISE_ENV` or a setting changes, when an
+installation, a resource directory or a completion file in use disappears, or
+when the directory changes after a failed query, while an installation runs
+through mise shims, or while mise's shims directory is on `PATH`, also next to
+installations that run from `PATH`. A shim can start another tool in any
+directory, so with the shims directory on `PATH` each directory change costs
+one query even when the tools stay the same. Without it, a directory change
+that leaves `PATH` unchanged queries nothing. The shims directory is the one that mise derives from
 `MISE_SHIMS_DIR`, `MISE_DATA_DIR` or `XDG_DATA_HOME` (by default
 `~/.local/share/mise/shims`), or its system shims directory from
 `MISE_SYSTEM_DATA_DIR` (by default `/usr/local/share/mise/shims`). A directory
@@ -880,12 +1058,54 @@ Both commands derive the state from the same facts of the shell:
 
 | State | Meaning |
 | --- | --- |
-| `active` | mise is active and every enabled feature works |
-| `degraded` | mise is active, but a limitation applies, such as an unverified executable, no hook boundary, no parser, an installation that the shell does not run, a failed completion for mise or skipped package completions |
-| `failed` | Activation failed, no trusted executable exists, or the last query of the active tools failed |
+| `active` | mise is active and every enabled feature works. Until the first prompt of a shell whose activation did not select the initial tools, `mise-status` shows `active (initial discovery pending)` |
+| `degraded` | mise is active, but a limitation applies: an unverified executable, no hook boundary or parser while a feature is on, an installation that could not be verified or that the shell does not run, a failed completion for mise, or a requested completion that could not be added |
+| `failed` | Activation failed, no trusted executable exists for a new activation, or the last query of the active tools failed, also when the verified installations were kept |
 | `inactive` | mise was deactivated |
 
-Settings that you turn off and tools without resources are no limitation.
+A requested package completion that could not be added is one that
+`compaudit` rejects with its directory, a file that everyone can write, that
+cannot be read or that leads out of its installation, an unsupported
+declaration or a directory with helper files, a function name that is already
+taken while nothing else completes the command, or a failed `autoload` or
+`compdef`, and a completion directory that cannot be listed. A directory
+that lists no file with a completion name offers nothing, so it is neither
+audited nor a limitation, whatever its permissions; only the names are read
+for that. `mise-status` lists them under `skipped`, and each refresh checks
+again, so a fixed problem clears at the next reconciliation or
+`refresh-mise`. Settings that you turn off, tools without resources,
+valid completions that you, Zsh, a package manager or mise already provide, other
+file names, and commands that run through shims or outside the installation
+are no limitation. With all three features off, a missing parser or hook
+boundary is no limitation either, while an unverified executable still is.
+
+The completion for mise follows the current mapping of `mise`, which
+`mise-status` shows as `mise completion`:
+
+| Value | Meaning |
+| --- | --- |
+| `dotfiles` | `mise` uses the `_mise` that dotfiles registered |
+| `existing (FUNCTION)` | `mise` uses another function that the shell defines or autoloads, or a `_mise` that dotfiles does not own; no limitation |
+| `invalid (FUNCTION)` | `mise` is mapped to a function that the shell neither defines nor autoloads; dotfiles leaves the mapping alone, and while completions are on this is a limitation |
+| `failed` | A generation failed and nothing else completes `mise`; a limitation |
+| `blocked` | Completions are on, but a `_mise` that dotfiles does not own exists and nothing completes `mise` with it; dotfiles keeps it, and this is a limitation |
+| `unmapped` | Completions are on and the `_mise` of dotfiles is still valid, but nothing maps `mise`, as after you removed a mapping of yours; a limitation until the next reconciliation or `refresh-mise` maps it again without generating anything |
+| `none` | Nothing completes `mise`, for example with completions off |
+
+`mise-status` checks only that the mapped name is a defined or autoloaded
+function; it neither loads nor runs it. A function that dotfiles owns does not
+make your mapping its own: after
+`compdef _other mise` the value is `existing (_other)`. The function and the
+mapping are separate facts: when you remove your mapping again, dotfiles maps
+its own `_mise` at the next reconciliation or `refresh-mise`, but only after
+a successful `compdef` does it count the mapping as its own, and a failed
+generation is never mapped again this way. A failed generation
+stays recorded while your mapping serves `mise`, so the same file is not run
+again when you remove the mapping; another file or `refresh-mise --force`
+tries again. A missing `compdef` while completions are on, a `blocked`
+completion for mise and an unverified executable are read from the shell
+itself, so they count already while the initial discovery is pending, which
+never hides a failure or limitation.
 `refresh-mise` prints the state and returns 0 when it is `active`, 1 otherwise
 with the reasons, and 2 for invalid arguments. It selects the executable again
 from the activation and checks `DOTFILES_MISE_BIN`. It never installs or
@@ -904,13 +1124,21 @@ their output captured, so mise neither installs, downloads, prompts nor
 trusts a project for them. These settings do not apply to your own mise
 commands or to the activation, and they are not a network sandbox.
 
-A query can fail, for example in a directory whose mise configuration is
-untrusted, and dotfiles then prints one diagnostic per shell. If `PATH`,
-`MISE_ENV`, the settings and, while an installation runs through shims, the
-directory are as at the last successful query, the installations that it
-verified and that still exist stay, with the resource directories and
-completion files that still exist. Otherwise nothing of the earlier
-environment stays. The same failure is not queried again at later prompts. A
+A query run by a verified executable can fail, for example in a directory
+whose mise configuration is untrusted. Dotfiles then prints one diagnostic
+per shell. If `PATH`,
+`MISE_ENV`, the settings and, where the directory counts as described above,
+the directory are as at the last successful query, and the executable passes
+the trust check and has the identity of the file that ran that query, the
+installations that it verified and that still exist stay, with the resource
+directories and completion files that still exist. If the query fails with a
+different executable identity or environment, dotfiles removes the manual
+and Info entries and package completions that it added. Your own entries and
+mise's registrations stay, and the completion for mise follows its own rule
+above. An executable verification failure clears the discovery record and
+releases all dotfiles-owned resources as described above. A failed query
+keeps the record of the last successful one. Deactivation or turning all
+features off clears it. The same failure is not queried again at later prompts. A
 change of `PATH`, `MISE_ENV`, a setting or the directory, or `refresh-mise`,
 queries again, and `refresh-mise --force` also registers the kept completions
 again. The state is `failed` until a query succeeds, and `mise-status` shows
@@ -928,13 +1156,16 @@ how many installations were kept.
 | No trusted `jq` or `python3` in a standard directory, or a mise without the JSON listing | No discovery. Activation and the completion for mise still work |
 | A mise executable that untrusted users can change or redirect | Not used, and mise is not activated by dotfiles |
 | Links without `zsh/stat` | A path through a link cannot be checked, so it is not used |
-| Shims | Manual and Info directories are added when every command of a tool that the shell finds is a mise shim. A directory change queries mise again while such a tool or mise's shims directory is on `PATH`; with shims elsewhere and no active tool, run `refresh-mise`. Such commands get no package completion |
+| Shims | Manual and Info directories are added when every command of a tool that the shell finds is a mise shim. A directory change queries mise once while such a tool or mise's shims directory is on `PATH`, also when other tools run from `PATH`; with shims in another directory and no tool that runs through them yet, run `refresh-mise`. Such commands get no package completion |
 | Zsh before 5.4 | No package completions, because ownership needs `functions_source` |
+| The executable of an activation fails its check | Hooks still observe the activation; nothing runs and no earlier resource is kept until a new activation passes the check at a prompt, or `refresh-mise` accepts a corrected `DOTFILES_MISE_BIN` |
+| mise replaced at the same path | The next reconciliation or `refresh-mise` sees another identity, keeps no stale resources after a failed query and registers `_mise` again. A change within the same second that keeps the size can go unnoticed; use `refresh-mise --force` or a new shell |
 
 To check the state, run `mise-status`. To remove the additions from one shell,
 set the three feature settings to `false` and press Enter. To roll back,
 restore the previous dotfiles revision, run the installer and start a new
-shell. As with other managed files, removing the manifest entry does not
+shell, and run `install-plugins` if the previous revision has other plugin
+declarations. As with other managed files, removing the manifest entry does not
 delete `~/.zsh/mise.zsh`. The previous `.zshrc` does not read it, so remove
 it after checking that nothing else uses it. No mise setting, installed tool,
 Kervlo or Homebrew state needs to change.
@@ -950,8 +1181,8 @@ leaving MC changes the shell's directory. The wrapper file can have mode 0644.
 | --- | --- |
 | `~/.local/kervlo/active/bin/mc` | The path printed by `~/.local/kervlo/active/bin/kervlo-mc-wrapper-path` |
 | Homebrew | `libexec/mc/mc-wrapper.sh` in the same `opt/midnight-commander` prefix, under `HOMEBREW_PREFIX`, `/opt/homebrew` or `/usr/local` |
-| `/usr/bin/mc` on Ubuntu or Raspbian | `/usr/lib/mc/mc-wrapper.sh` or `/usr/share/mc/bin/mc-wrapper.sh` |
-| Anything else, including Synology DSM | None. `mc` runs directly |
+| `/usr/bin/mc` on Ubuntu | `/usr/lib/mc/mc-wrapper.sh` or `/usr/share/mc/bin/mc-wrapper.sh` |
+| Anything else, including Synology DSM, Raspbian and other Linux distributions | None. `mc` runs directly |
 
 The Kervlo helper must succeed and print one absolute path to a readable file.
 If the active profile's `mc` changes while the helper runs, `mc` runs

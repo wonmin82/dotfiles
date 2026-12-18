@@ -8,7 +8,7 @@ typeset -g _dotfiles_homebrew_checked=1
 # installation. As Homebrew's bin/brew and Library/Homebrew/brew.sh derive
 # them, the repository is the directory above the real brew file, and the
 # Cellar is the repository's Cellar directory when it exists, otherwise the
-# prefix's. This file removes the function after use.
+# prefix's. The condition of the Oh My Zsh brew plugin checks it again.
 function __dotfiles_homebrew_matches()
 {
     emulate -L zsh
@@ -35,7 +35,7 @@ function __dotfiles_homebrew_matches()
         *) return 0 ;;
     esac
 
-    original_path=("${path[@]}")
+    original_path=("${path[@]}") original_fpath=("${fpath[@]}")
     for prefix in "${prefixes[@]}"; do
         bin=$prefix/bin sbin=$prefix/sbin brew=$prefix/bin/brew
         [[ -f $brew && -x $brew ]] || continue
@@ -95,7 +95,7 @@ function __dotfiles_homebrew_matches()
                 path=("${original_path[@]}")
                 continue
             fi
-            arranged=("${path[@]}") original_fpath=("${fpath[@]}")
+            arranged=("${path[@]}")
             manpath_set=${+MANPATH} infopath_set=${+INFOPATH}
             manpath_value=${MANPATH-} infopath_value=${INFOPATH-}
             [[ ${(t)FPATH} != *-export* ]] || fpath_exported=1
@@ -125,10 +125,14 @@ function __dotfiles_homebrew_matches()
             fi
         fi
         # FPATH is normally not exported, so each shell adds the installation's
-        # completions once, before compinit.
+        # completions once, before compinit. Only this file adds them. Keep
+        # the fpath order, which Homebrew's code changes, and an entry that is
+        # already present in its position.
+        fpath=("${original_fpath[@]}")
         (( ${fpath[(Ie)$prefix/share/zsh/site-functions]} )) || fpath[1,0]=("$prefix/share/zsh/site-functions")
+        # Record the initialized installation for this shell.
+        typeset -g _dotfiles_homebrew_prefix=$prefix
         return 0
     done
 }
-unfunction __dotfiles_homebrew_matches
 unset _dotfiles_path_override _dotfiles_infopath_default

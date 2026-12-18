@@ -54,12 +54,18 @@ Installer race tests use command fixtures and FIFOs. The test harness blocks
 real `chsh`, sudo, and network tools. Application integration tests use local,
 deterministic fixtures. Vim tests run without retrieving plugins. Zsh uses
 an offline Antidote fixture for explicit maintenance and controlled
-Homebrew and CLI fixtures for startup. tmux uses an identified server
+Homebrew and CLI fixtures for startup. The Antidote fixture renders the
+`conditional:`, `pre:` and `post:` annotations in the layout of Antidote 2.4,
+and a fixture modeled on the Oh My Zsh `brew` plugin tries to run `brew`
+itself and to change `PATH` and `fpath`. tmux uses an identified server
 with a disposable socket. Run tmux tests where Unix-domain sockets are
 available. The tests fail if they cannot create the socket.
 
 Zsh startup tests source the installed files with `zsh -f` and an explicit
-`PATH`, so host startup files and tools do not change the result. A mock
+`PATH`, so host startup files and tools do not change the result. The
+installed `.zshrc` reads the platform from a simulated `OSTYPE`, macOS unless a
+test selects another, and from fixture copies of `/etc/os-release`, the DSM
+marker and the Raspberry Pi marker, never from the host's `/etc`. A mock
 Kervlo CLI at `~/.local/bin/kervlo` in the temporary home records its calls and
 prints `shellenv` code, a failure, partial output or code that fails to
 evaluate. Fixture Homebrew prefixes with the Apple Silicon and Intel
@@ -79,14 +85,17 @@ without known hooks. Copies of it are other files that report the same or
 another version, complete differently or log elsewhere, and links to it,
 through several files and directories, form Homebrew-, alternatives- and
 user-style layouts as well as broken, circular, untrusted and file-as-directory
-ones. It records which file runs. Its hook
+ones. It records which file runs, and tests replace it at the same path, change its
+time stamps and make it untrusted to check the executable identity. Its hook
 selects the tools or the mise shims, links to the fixture, listed in the
 current directory, composes `MANPATH` there, restoring its recorded value first
 as mise does, and registers a completion itself where a project asks for it,
 as mise does for packslip tools. It lists installations from a custom data
 directory whose path has a space, fails on request and generates its own
-completion, or fails, prints another header, invalid syntax, or a valid
-script with a failing status. It rejects supplemental queries that are not
+completion, or fails, prints another header, invalid syntax, a valid
+script with a failing status, nothing, only the header, a script that does
+nothing or defines the bootstrap again, a completion without candidates, or
+a script whose body uses a word that a test aliases. It rejects supplemental queries that are not
 offline, installation-free and confirmation-free, and logs each call, so the
 tests count the processes of each prompt, also while installations,
 directories and completion files disappear. A script in the temporary
@@ -101,6 +110,25 @@ real earlier activation, and Tab completion in a private tmux server. It is
 skipped when mise, `man` or tmux is missing, and its `info` check is skipped
 without GNU `info`. The fixture's own completion registration stands in for
 mise's, so native completions are verified only with the fixture.
+The `mise-status` checks change recorded facts in the test shell to show
+that one classifier orders inactive, failed, degraded and pending discovery,
+and also start shells whose `compinit` fails, so that `compdef` is really
+missing. A failed executable identity is simulated by replacing the identity
+function in the test shell, including a first-use failure that would pass if
+retried. A separate fixture fails the trust check immediately before discovery
+or completion generation and counts checks, queries, parser and generator
+calls. Real trust failures use file permissions and an untrusted file at the
+same path. Other tests remove
+`compdef` after startup, also before `refresh-mise --force`, map `mise` to
+missing, removed and autoloaded functions, remove a mapping of the user while
+dotfiles still owns `_mise`, make the executable fail its check before the
+first Tab, and use empty, open and unreadable completion directories.
+Package completion checks cover defined, autoloaded and missing user mapping
+targets, stale owned functions, and mappings outside the active direct-PATH
+completion candidates.
+Process completion presses Tab in a private tmux server with `ps` fixtures in
+the BSD, procps and BusyBox formats and without `ps`. Two shells in a private
+tmux server share commands through a temporary history file.
 These tests
 are hosted regressions. They do not cover the real Kervlo CLI, its HOME
 validation, native Homebrew, `man` lookup, Intel or Rosetta macOS, or DSM.
