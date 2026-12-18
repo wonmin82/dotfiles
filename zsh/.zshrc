@@ -529,20 +529,21 @@ HISTFILE="$ZSHDATADIR/.zsh_history"
 HISTSIZE=10000
 SAVEHIST=10000
 
-HISTCONTROL=erasedups
-
 setopt hist_ignore_all_dups
 setopt hist_save_no_dups
 setopt no_hist_ignore_space
 
+# Shells share one history file. share_history writes each command as it
+# runs and reads those of other shells, so the incremental options stay off.
 setopt append_history
-setopt inc_append_history
+setopt share_history
+setopt extended_history
+unsetopt inc_append_history
+unsetopt inc_append_history_time
 
 setopt hist_reduce_blanks
 setopt hist_verify
-setopt share_history
 setopt bang_hist
-setopt extended_history
 #}}}
 
 # hstr configuration {{{

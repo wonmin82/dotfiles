@@ -896,6 +896,76 @@ zstyle -s ':completion:*:colors' path colors && print -r -- "colors $colors" || 
         self.assertTrue(calls)
         self.assertFalse([call for call in calls if '--forest' in call or call.startswith('ax')], calls)
 
+    def test_history_options_share_one_file_and_keep_user_settings(self):
+        self.isolate_startup()
+        history = self.home / '.zsh_data/.zsh_history'
+        history.parent.mkdir(parents=True, exist_ok=True)
+        history.write_text(': 1700000000:0;: earlier-entry\n')
+        options = '''
+print -r -- "$HISTFILE|$HISTSIZE|$SAVEHIST|${HISTCONTROL-unset}|${(t)HISTCONTROL-}"
+for option in append_history share_history extended_history inc_append_history inc_append_history_time \
+        hist_ignore_all_dups hist_save_no_dups hist_ignore_space; do
+    [[ -o $option ]] && print -rn -- "+$option " || print -rn -- "-$option "
+done
+print
+'''
+        expected = ('+append_history +share_history +extended_history -inc_append_history '
+                    '-inc_append_history_time +hist_ignore_all_dups +hist_save_no_dups {}hist_ignore_space ')
+        self.mock_command('atuin', '''
+[[ "$*" == 'init zsh' ]]
+printf '%s\\n' 'fixture_search() { :; }' 'zle -N atuin-search fixture_search'
+''')
+        # Dotfiles no longer sets HISTCONTROL and keeps an inherited value.
+        # A leading space is recorded unless hstr is installed.
+        for name, environment, hstr, atuin in (
+            ('default', {}, False, False),
+            ('inherited HISTCONTROL', {'HISTCONTROL': 'ignoreboth'}, False, False),
+            ('hstr and Atuin', {}, True, True),
+        ):
+            with self.subTest(name=name):
+                self.env.pop('HISTCONTROL', None)
+                self.env.update(environment)
+                if hstr:
+                    self.mock_command('hstr', ':')
+                else:
+                    (self.bin / 'hstr').unlink(missing_ok=True)
+                if not atuin:
+                    (self.bin / 'atuin').unlink(missing_ok=True)
+                result = self.run_command([self.zsh, '-dic', options])
+                control = f"{environment['HISTCONTROL']}|scalar-export" if environment else 'unset|'
+                self.assertEqual(result.stdout.splitlines(), [
+                    f'{history}|10000|10000|{control}', expected.format('+' if hstr else '-')])
+        self.env.pop('HISTCONTROL', None)
+        (self.bin / 'hstr').unlink(missing_ok=True)
+        # A non-interactive shell leaves Zsh's defaults alone.
+        result = self.run_command([self.zsh, '-dc', 'source "$ZDOTDIR/.zshrc"; ' + options])
+        default = self.run_command([self.zsh, '-dfc', options])
+        self.assertEqual(result.stdout.splitlines()[1], default.stdout.splitlines()[1])
+        self.assertIn('-share_history', default.stdout)
+
+        # Two interactive shells share commands through the history file.
+        tmux = self.tmux_server('history')
+        for session in ('first', 'second'):
+            self.run_command(tmux + ['new-session', '-d', '-s', session, '-x', '160', '-y', '40', self.zsh, '-di'],
+                             timeout=5)
+
+        def run(session, line):
+            self.run_command(tmux + ['send-keys', '-t', session, 'C-u', line, 'Enter'])
+
+        run('first', ': shared-marker')
+        run('first', ' : space-marker')
+        run('first', ': shared-marker')
+        run('first', 'marker=shared; print -r -- "count-$(fc -ln 1 | grep -c "^: $marker-marker$")"')
+        self.tmux_wait(tmux, 'first', 'count-1')
+        run('second', '')
+        self.run_command(tmux + ['send-keys', '-t', 'second', 'Up'])
+        self.tmux_wait(tmux, 'second', 'marker=shared; print')
+        lines = history.read_text().splitlines()
+        self.assertEqual(lines[0], ': 1700000000:0;: earlier-entry')
+        self.assertTrue(all(line.startswith(': ') and ';' in line for line in lines), lines)
+        # Without hstr, a command with a leading space is recorded, with blanks reduced.
+        self.assertIn(': space-marker', [line.split(';', 1)[1] for line in lines])
+
     def test_prompt_selection_and_idle_titles(self):
         self.isolate_startup()
         script = '''

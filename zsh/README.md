@@ -655,6 +655,20 @@ other terminals keep their exact-match maps for the TERM they use. Test physical
 keys in the relevant terminal profile, since a terminfo lookup only describes
 the sequences in that database.
 
+## Shell history
+
+Interactive shells keep 10,000 entries in `$ZSHDATADIR/.zsh_history`, with
+timestamps. `share_history` writes each command when it runs and lets other
+open shells read it, and `append_history` appends on exit instead of
+replacing the file. `inc_append_history` and `inc_append_history_time` are
+turned off, because `share_history` already writes each command. Duplicates
+are removed from the list and not saved, blanks are reduced, and history
+expansion is verified before it runs. Without `hstr`, a command that starts
+with a space is recorded; with `hstr`, it is not. Dotfiles no longer sets the
+Bash variable `HISTCONTROL`, which Zsh ignores, and keeps a value that you
+inherit. The existing history file, Atuin's database and hstr are unchanged.
+Non-interactive shells do not read `.zshrc` and keep Zsh's defaults.
+
 ## Startup directory check
 
 The installer warns if the current `ZDOTDIR` points away from the managed
