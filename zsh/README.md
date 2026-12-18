@@ -672,8 +672,11 @@ a copy that reports the same version does not; dotfiles never asks for a
 version. When the function names no single absolute executable, the
 executable is not trusted, or `DOTFILES_MISE_BIN` names another file, mise
 keeps working, dotfiles adds no manual pages, Info files or completions,
-prints one diagnostic and reports the shell as degraded. When the `mise`
-function changes, the next prompt or `refresh-mise` selects again.
+prints one diagnostic and reports the shell as degraded. The next prompt
+selects again when the `mise` function changes. `refresh-mise` always selects
+again from the activation, also after dotfiles activated mise, and checks the
+current `DOTFILES_MISE_BIN` and its links, so a changed setting is reported
+there and a corrected one recovers. Neither activates mise again.
 
 Dotfiles runs only executables that untrusted users cannot change or redirect:
 mise and the JSON parser below. Trusted are root and you, and for group write
@@ -831,6 +834,7 @@ Set these before startup, for example in `~/.zshenv.path`. For the three
 feature settings, `false`, `0`, `no` and `off` turn the feature off and any
 other value, or no value, leaves it on. A change takes effect at the next
 prompt. They control only what dotfiles adds, not mise, Kervlo or Homebrew.
+`refresh-mise` checks a changed `DOTFILES_MISE_BIN`.
 
 | Variable | Default | Controls |
 | --- | --- | --- |
@@ -876,15 +880,16 @@ Both commands derive the state from the same facts of the shell:
 
 Settings that you turn off and tools without resources are no limitation.
 `refresh-mise` prints the state and returns 0 when it is `active`, 1 otherwise
-with the reasons, and 2 for invalid arguments. When mise was activated anew, it
-selects the executable again. It never installs or updates anything, runs no
-extra native environment update, and leaves mise settings, caches, trust and
-the checks above unchanged. `mise-status` prints the state, the executable and
-where it came from, the activation, the active installations with their
-`PATH` rank and whether mise shims run them, the entries and completions that
-dotfiles added, the settings, the last refresh, limitations, ownership events
-and skipped files. It runs nothing and changes nothing. The two commands are
-defined only when no command, alias or function already uses the name.
+with the reasons, and 2 for invalid arguments. It selects the executable again
+from the activation and checks `DOTFILES_MISE_BIN`. It never installs or
+updates anything, runs no extra native environment update, and leaves mise
+settings, caches, trust and the checks above unchanged. `mise-status` prints
+the state, the executable and where it came from, the activation, the active
+installations with their `PATH` rank and whether mise shims run them, the
+entries and completions that dotfiles added, the settings, the last refresh,
+limitations, ownership events and skipped files. It runs nothing and changes
+nothing. The two commands are defined only when no command, alias or function
+already uses the name.
 
 Supplemental mise commands run with `MISE_OFFLINE=true`,
 `MISE_AUTO_INSTALL=false` and `MISE_YES=false`, stdin from `/dev/null` and

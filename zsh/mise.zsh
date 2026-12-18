@@ -156,13 +156,14 @@ function __dotfiles_mise_trusted()
 }
 
 # function: __dotfiles_mise_select
-# $1: activation, when mise was activated elsewhere
-# Select the mise executable. After an earlier activation it is the one that
-# the activation runs: mise names it only in the activation code, whose mise
+# $1: activation, once mise is active
+# Select the mise executable. Once mise is active it is the one that the
+# activation runs: mise names it only in the activation code, whose mise
 # function runs "command EXECUTABLE", which Zsh's own word splitting reads.
-# DOTFILES_MISE_BIN, when set, must then name the same file. Otherwise it is
-# the one in DOTFILES_MISE_BIN, or else the one on PATH. An invalid or
-# different explicit setting is an error, and no other executable is used.
+# DOTFILES_MISE_BIN, when set, must then name the same file. Before dotfiles
+# activates mise it is the one in DOTFILES_MISE_BIN, or else the one on PATH.
+# An invalid or different explicit setting is an error, and no other
+# executable is used.
 function __dotfiles_mise_select()
 {
 	emulate -L zsh
@@ -177,7 +178,7 @@ function __dotfiles_mise_select()
 		done
 		found=("${(@u)found}")
 		if (( $#found != 1 )); then
-			_dotfiles_mise[note]='the mise function of the earlier activation names no single executable'
+			_dotfiles_mise[note]='the mise function of the activation names no single executable'
 			__dotfiles_mise_warn executable "$_dotfiles_mise[note], so dotfiles adds no mise resources. Run refresh-mise after activating mise with mise activate zsh."
 			return 1
 		fi
@@ -186,13 +187,13 @@ function __dotfiles_mise_select()
 	if [[ -n ${DOTFILES_MISE_BIN-} ]]; then
 		if ! __dotfiles_mise_trusted "$DOTFILES_MISE_BIN"; then
 			_dotfiles_mise[note]="DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN is not a trusted absolute executable"
-			__dotfiles_mise_warn executable "DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN is not an absolute path to an executable that only trusted users can change, so dotfiles does not use it. Fix or unset it and start a new Zsh session."
+			__dotfiles_mise_warn executable "DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN is not an absolute path to an executable that only trusted users can change, so dotfiles does not use it. Fix or unset it, then run refresh-mise where mise is active or start a new Zsh session."
 			return 1
 		elif [[ -z $exe ]]; then
 			_dotfiles_mise[exe]=$DOTFILES_MISE_BIN _dotfiles_mise[source]=DOTFILES_MISE_BIN
 			return 0
 		elif [[ ! $exe -ef $DOTFILES_MISE_BIN ]]; then
-			_dotfiles_mise[note]="the earlier activation runs $exe, which is not the file in DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN"
+			_dotfiles_mise[note]="mise was activated with $exe, which is not the file in DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN"
 			__dotfiles_mise_warn executable "$_dotfiles_mise[note], so dotfiles adds no mise resources. Make them the same executable and run refresh-mise."
 			return 1
 		fi
@@ -204,7 +205,7 @@ function __dotfiles_mise_select()
 		return 0
 	fi
 	if [[ $source == activation ]]; then
-		_dotfiles_mise[note]="the earlier activation runs $exe, which is not a trusted absolute executable"
+		_dotfiles_mise[note]="mise was activated with $exe, which is not a trusted absolute executable"
 		__dotfiles_mise_warn executable "$_dotfiles_mise[note], so dotfiles adds no mise resources."
 	elif [[ -n $exe ]]; then
 		_dotfiles_mise[note]="the mise on PATH is not a trusted absolute executable: $exe"
@@ -1047,8 +1048,9 @@ if (( ! $+functions[refresh-mise] && ! $+aliases[refresh-mise] &&
 			# mise was activated again.
 			__dotfiles_mise_reactivated
 		else
-			[[ -n $_dotfiles_mise[exe] ]] || __dotfiles_mise_select activation
 			__dotfiles_mise_hooks install
+			# Check DOTFILES_MISE_BIN and the trust of the executable again.
+			__dotfiles_mise_select activation
 		fi
 		_dotfiles_mise[parser]=unknown
 		__dotfiles_mise_path_restore MANPATH

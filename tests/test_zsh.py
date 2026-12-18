@@ -2533,13 +2533,13 @@ show; prompt; show
         unsafe.parent.chmod(0o777)
         for setup, environment, message in (
             (activate.format('mise'), {'DOTFILES_MISE_BIN': str(same)},
-             f'the earlier activation runs {self.mise}, which is not the file in DOTFILES_MISE_BIN={same}'),
+             f'mise was activated with {self.mise}, which is not the file in DOTFILES_MISE_BIN={same}'),
             (activate.format('mise'), {'DOTFILES_MISE_BIN': str(newer)},
-             f'the earlier activation runs {self.mise}, which is not the file in DOTFILES_MISE_BIN={newer}'),
+             f'mise was activated with {self.mise}, which is not the file in DOTFILES_MISE_BIN={newer}'),
             (activate.format('mise') + '[[ ! -o interactive ]] || unfunction mise\n', {},
-             'the mise function of the earlier activation names no single executable'),
+             'the mise function of the activation names no single executable'),
             (activate.format(shlex.quote(str(unsafe))), {},
-             f'the earlier activation runs {unsafe}, which is not a trusted absolute executable'),
+             f'mise was activated with {unsafe}, which is not a trusted absolute executable'),
         ):
             with self.subTest(message=message):
                 (self.home / '.zshenv.path').write_text(setup)
@@ -2595,6 +2595,46 @@ refresh-mise >/dev/null 2>&1; print -r -- "refresh $? ${(j: :)${(@M)precmd_funct
             'refresh 0 __dotfiles_mise_before _mise_hook_precmd __dotfiles_mise_after'])
         # No version was ever asked.
         self.assertEqual(self.mise_calls('--version'), [])
+
+    def test_mise_refresh_checks_the_explicit_executable_again(self):
+        self.mise_fixture()
+        project = self.mise_project(self.work / 'project', self.mise_install('zig', '1.0'))
+        other = self.mise_copy(self.work / 'other mise/mise')
+        link, second = self.work / 'link/mise', self.work / 'second link/mise'
+        for path in (link, second):
+            path.parent.mkdir()
+            path.symlink_to(self.mise)
+        missing = self.work / 'missing/mise'
+        self.env['DOTFILES_MISE_BIN'] = str(link)
+        # refresh-mise checks DOTFILES_MISE_BIN against the activation again,
+        # and never activates mise again or uses another executable.
+        result = self.run_command([self.zsh, '-dic', PROMPT + '''
+orig=$functions[mise]
+check() {
+    refresh-mise ${=2} >| "$HOME/out" 2>&1
+    local ret=$?
+    print -r -- "$1: $ret $(grep -E '^refresh-mise: [a-z]+ [(]' "$HOME/out" | sed 's/ [(].*//') | $(mise-status | sed -n 2p) | ${+__DOTFILES_MISE_MANPATH} $(calls activate) ${+functions[_mise_hook]} $([[ $functions[mise] == "$orig" ]] && print same)"
+    grep -E '^refresh-mise: (mise was activated|DOTFILES_MISE_BIN=)' "$HOME/out" | sed 's/^refresh-mise: /  /'
+}
+cd "$1"; prompt; check start
+DOTFILES_MISE_BIN=$2; check other --force
+DOTFILES_MISE_BIN=$3; command ln -sfn "$2" "$3"; check retarget
+command ln -sfn "$6" "$3"; DOTFILES_MISE_BIN=$4; check same
+DOTFILES_MISE_BIN=$5; check invalid
+DOTFILES_MISE_BIN=$3; check fixed
+''', 'startup', str(project), str(other), str(link), str(second), str(missing), str(self.mise)])
+        active = f'refresh-mise: active | executable: {self.mise} (from activation) | 1 1 1 same'
+        degraded = 'refresh-mise: degraded | executable: unknown (from none) | 0 1 1 same'
+        self.assertEqual(result.stdout.splitlines(), [
+            f'start: 0 {active}',
+            f'other: 1 {degraded}', f'  mise was activated with {self.mise}, which is not the file in DOTFILES_MISE_BIN={other}',
+            f'retarget: 1 {degraded}', f'  mise was activated with {self.mise}, which is not the file in DOTFILES_MISE_BIN={link}',
+            f'same: 0 {active}',
+            f'invalid: 1 {degraded}', f'  DOTFILES_MISE_BIN={missing} is not a trusted absolute executable',
+            f'fixed: 0 {active}',
+        ], result.stderr)
+        # Only the activation and discovery ran mise; prompts started nothing.
+        self.assertEqual(len(self.mise_calls('activate')), 1)
 
     def test_mise_discovers_active_installations_and_standard_directories(self):
         self.mise_fixture()
