@@ -169,12 +169,12 @@ call s:add('peterhoeg/vim-qml')
 
 call s:add('Konfekt/FastFold')
 call s:add('vivien/vim-linux-coding-style')
-if v:version >= 700 && !g:dotvim_platform.raspbian && !g:dotvim_platform.synology
+if v:version >= 700 && !g:dotvim_platform.synology
 	call s:add('psf/black')
 endif
 call s:add('maksimr/vim-jsbeautify')
 call s:add('z0mbix/vim-shfmt')
-if v:version >= 704 && !g:dotvim_platform.raspbian && !g:dotvim_platform.synology
+if v:version >= 704 && !g:dotvim_platform.synology
 	call s:add('SirVer/ultisnips')
 endif
 call s:add('honza/vim-snippets')

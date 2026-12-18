@@ -61,6 +61,14 @@ itself and to change `PATH` and `fpath`. tmux uses an identified server
 with a disposable socket. Run tmux tests where Unix-domain sockets are
 available. The tests fail if they cannot create the socket.
 
+Vim regressions start the host's Vim against both the installed files and the
+checkout. The platform tests redirect probes in the temporary installed copy
+and check Linux 64-bit, Linux 32-bit, Unix, DSM, macOS and Windows selections
+with and without a legacy Raspberry Pi marker. The offline Dein fixture
+records Black and UltiSnips declarations with the actual Vim version and with
+versions 699, 700, 703 and 704 supplied to their two conditions. These
+simulations cover platform precedence and declaration eligibility.
+
 Zsh startup tests source the installed files with `zsh -f` and an explicit
 `PATH`, so host startup files and tools do not change the result. The
 installed `.zshrc` reads the platform from a simulated `OSTYPE`, macOS unless a
