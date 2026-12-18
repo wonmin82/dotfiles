@@ -1043,19 +1043,38 @@ Both commands derive the state from the same facts of the shell:
 | `failed` | Activation failed, no trusted executable exists for a new activation, or the last query of the active tools failed, also when the verified installations were kept |
 | `inactive` | mise was deactivated |
 
-A requested completion that could not be added is one that `compaudit`
-rejects with its directory, a file that everyone can write, that cannot be
-read or that leads out of its installation, an unsupported declaration or a
-directory with helper files, a function name that is already taken while
-nothing else completes the command, a failed `autoload` or `compdef`, or a
-missing `compdef`. `mise-status` lists them under `skipped`, and each refresh
-checks again, so a fixed problem clears at the next reconciliation or
+A requested package completion that could not be added is one that
+`compaudit` rejects with its directory, a file that everyone can write, that
+cannot be read or that leads out of its installation, an unsupported
+declaration or a directory with helper files, a function name that is already
+taken while nothing else completes the command, or a failed `autoload` or
+`compdef`. `mise-status` lists them under `skipped`, and each refresh checks
+again, so a fixed problem clears at the next reconciliation or
 `refresh-mise`. Settings that you turn off, tools without resources,
 completions that you, Zsh, a package manager or mise already provide, other
 file names, and commands that run through shims or outside the installation
 are no limitation. With all three features off, a missing parser or hook
-boundary is no limitation either, while an unverified executable still is. A
-pending initial discovery never hides a failure or limitation.
+boundary is no limitation either, while an unverified executable still is.
+
+The completion for mise follows the current mapping of `mise`, which
+`mise-status` shows as `mise completion`:
+
+| Value | Meaning |
+| --- | --- |
+| `dotfiles` | `mise` uses the `_mise` that dotfiles registered |
+| `existing (FUNCTION)` | `mise` uses another function, or a `_mise` that dotfiles does not own; no limitation |
+| `failed` | A generation failed and nothing else completes `mise`; a limitation |
+| `blocked` | Completions are on, but a `_mise` that dotfiles does not own exists and nothing completes `mise` with it; dotfiles keeps it, and this is a limitation |
+| `none` | Nothing completes `mise`, for example with completions off |
+
+A function that dotfiles owns does not make your mapping its own: after
+`compdef _other mise` the value is `existing (_other)`. A failed generation
+stays recorded while your mapping serves `mise`, so the same file is not run
+again when you remove the mapping; another file or `refresh-mise --force`
+tries again. A missing `compdef` while completions are on, a `blocked`
+completion for mise and an unverified executable are read from the shell
+itself, so they count already while the initial discovery is pending, which
+never hides a failure or limitation.
 `refresh-mise` prints the state and returns 0 when it is `active`, 1 otherwise
 with the reasons, and 2 for invalid arguments. It selects the executable again
 from the activation and checks `DOTFILES_MISE_BIN`. It never installs or

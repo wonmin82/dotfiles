@@ -778,6 +778,32 @@ function __dotfiles_mise_complete()
 	return 1
 }
 
+# function: __dotfiles_mise_self_state
+# Set REPLY to the completion for mise that applies now. The current mapping
+# comes first: existing (FUNCTION) when mise uses a function that is not the
+# _mise that this shell owns, failed after a failed generation, dotfiles for
+# the owned _mise, blocked when completions are wanted but another _mise exists
+# and nothing completes mise with it, and none otherwise. A recorded failure therefore limits nothing
+# while another completion serves mise, and it stays recorded.
+function __dotfiles_mise_self_state()
+{
+	local mapped=${_comps[mise]-}
+	local -i owned=0
+	[[ -n $_dotfiles_mise[self] && ${functions[_mise]-} == "$_dotfiles_mise[self]" ]] && owned=1
+	if [[ -n $mapped ]] && { [[ $mapped != _mise ]] || (( ! owned )); }; then
+		REPLY="existing ($mapped)"
+	elif (( _dotfiles_mise[self_failed] )); then
+		REPLY=failed
+	elif [[ -n $mapped ]]; then
+		REPLY=dotfiles
+	elif (( $+functions[_mise] && ! owned )) && [[ -n $_dotfiles_mise[exe] ]] &&
+			! __dotfiles_mise_off DOTFILES_MISE_COMPLETIONS; then
+		REPLY=blocked
+	else
+		REPLY=none
+	fi
+}
+
 # function: __dotfiles_mise_natives_known
 # Succeed when mise has updated this shell before the reconciliation, so its
 # native completions, such as those of packslip tools, are already registered.
@@ -797,9 +823,8 @@ function __dotfiles_mise_completions()
 	local -a fields
 	local -A want
 	local -i requested=0 registrable=$(( $+functions[compdef] && $+_comps ))
+	# __dotfiles_mise_reasons reports a missing compdef while completions are on.
 	__dotfiles_mise_off DOTFILES_MISE_COMPLETIONS || [[ -z $_dotfiles_mise[exe] ]] || requested=1
-	(( registrable || ! requested )) ||
-		__dotfiles_mise_limit 'the completions, because compinit did not define compdef'
 	if (( ! requested )); then
 		__dotfiles_mise_self off
 	elif (( $1 )); then
@@ -878,7 +903,7 @@ function __dotfiles_mise_signature()
 # completion limits only while completions are on.
 function __dotfiles_mise_reasons()
 {
-	local record
+	local REPLY record
 	local -a fields
 	reply=()
 	[[ -n $_dotfiles_mise[exe] ]] || reply+=("$_dotfiles_mise[note]")
@@ -898,8 +923,16 @@ function __dotfiles_mise_reasons()
 			reply+=("mise lists $fields[2] $fields[3] as active, but the shell does not run it from PATH or through mise shims, so its resources are not used")
 	done
 	if ! __dotfiles_mise_off DOTFILES_MISE_COMPLETIONS; then
-		(( ! _dotfiles_mise[self_failed] )) ||
-			reply+=('mise completion zsh failed or printed unusable output, so mise has no completion')
+		# These hold also while the initial discovery is pending.
+		if [[ -n $_dotfiles_mise[exe] ]]; then
+			(( $+functions[compdef] && $+_comps )) ||
+				reply+=('compinit did not define compdef, so dotfiles cannot add completions')
+			__dotfiles_mise_self_state
+			case $REPLY in
+				(failed) reply+=('mise completion zsh failed or printed unusable output, so mise has no completion') ;;
+				(blocked) reply+=('another _mise function exists, but nothing completes mise with it, so mise has no completion') ;;
+			esac
+		fi
 		__dotfiles_mise_natives_known ||
 			reply+=('native mise completions cannot be confirmed first, so package completions are off')
 		(( ${+functions_source} )) ||
@@ -1265,15 +1298,8 @@ if (( ! $+functions[mise-status] && ! $+aliases[mise-status] &&
 			print -r -- "$name entries added: $#reply"
 			(( ! $#reply )) || print -rl -- "  "${^reply}
 		done
-		value=none
-		if (( _dotfiles_mise[self_failed] )); then
-			value=failed
-		elif [[ -n $_dotfiles_mise[self] && ${functions[_mise]-} == "$_dotfiles_mise[self]" ]]; then
-			value=dotfiles
-		elif [[ -n ${_comps[mise]-} ]]; then
-			value="existing ($_comps[mise])"
-		fi
-		print -r -- "mise completion: $value"
+		__dotfiles_mise_self_state
+		print -r -- "mise completion: $REPLY"
 		print -r -- "package completions added: $#_dotfiles_mise_comps"
 		for name in ${(ok)_dotfiles_mise_comps}; do
 			print -r -- "  $name: ${_dotfiles_mise_comps[$name]/$'\t'/ from }"

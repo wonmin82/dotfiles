@@ -3490,7 +3490,8 @@ activate "$3"; complete C
         user.mkdir()
         (user / '_mise').write_text('#compdef mise\nREPLY=user-mise\n')
         for setup, mapping, expected in (
-            ('_mise() { REPLY=user-function; }\n', '', ['A: user-function none', 'B: user-function none']),
+            # R63: your _mise stays, but nothing completes mise with it, which is a limitation.
+            ('_mise() { REPLY=user-function; }\n', '', ['A: user-function blocked', 'B: user-function blocked']),
             (f'fpath+=({shlex.quote(str(user))})\n', '', ['A: user-mise existing (_mise)', 'B: user-mise existing (_mise)']),
             ('', '_mise custom-mise', ['A: mise-ok dotfiles', 'B: mise-b dotfiles', 'custom-mise: _mise']),
             ('', '_other mise', ['A: mise-ok dotfiles', 'B: none existing (_other)', 'mise: _other']),
@@ -3924,7 +3925,8 @@ DOTFILES_MISE_COMPLETIONS=on; refresh-mise --force >/dev/null; show on
 '''])
         self.assertEqual(result.stdout.splitlines(), [
             'failed: none _mise 1 failed', 'forced: _mise _mise 1 dotfiles', 'off: none _mise 1 none',
-            'on: none _mise 1 none'])
+            # R63: the shared _mise that dotfiles no longer owns keeps mise without completion.
+            'on: none _mise 1 blocked'])
         # DR03: the function and the mapping have separate owners. A mapping
         # that you registered again after dotfiles released its own, a mapping
         # to another function and a function that you replaced stay, also when
@@ -3959,7 +3961,8 @@ eval "$2"; activate "$1"; show executable
         calls = len(self.mise_calls('completion'))
         for setup, expected in (
             (f'fpath+=({shlex.quote(str(user))})\n', 'user-mise _mise existing (_mise)'),
-            ('_mise() { REPLY=user-function; }\n', 'user-function none none'),
+            # R63: a _mise of yours without a mapping leaves mise without completion.
+            ('_mise() { REPLY=user-function; }\n', 'user-function none blocked'),
         ):
             with self.subTest(setup=setup):
                 (self.home / '.zshenv.path').write_text(setup)
@@ -4060,7 +4063,8 @@ compdef _files zig; refresh-mise --force >/dev/null; state precedence
             'compdef: degraded 2 the completion for mise, because compdef failed,'
             'the zig completion, because compdef failed',
             'fixed: active 0 ',
-            'missing: degraded 1 the completions, because compinit did not define compdef',
+            # R65: a missing compdef is read from the shell, not recorded at a refresh.
+            'missing: degraded 0 ',
             'off: active 0 ', 'on: active 0 ', 'precedence: active 0 '], result.stderr)
 
         # A missing parser or hook boundary matters only while a feature is on,
@@ -4122,6 +4126,85 @@ expected=$(mise-status); path=(); hash -r
 [[ $(mise-status) == "$expected" ]] && print -r -- same
 '''])
         self.assertEqual(result.stdout, 'same\n')
+
+    def test_mise_completion_status_follows_the_current_mapping(self):
+        self.mise_fixture()
+        status = PROMPT + r'''
+show() { print -r -- "$1: $(mise-status | sed -n 's/^mise integration: //p;s/^mise completion: //p' | tr '\n' '|')${_comps[mise]-none} $(calls completion)"; }
+'''
+        # R63: your _mise without a mapping for mise is kept and blocks the
+        # completion for mise; with a mapping of yours it is no limitation.
+        (self.home / '.zshenv.path').write_text('_mise() { REPLY=user-function; }\n')
+        result = self.run_command([self.zsh, '-dic', status + '''
+body=$functions[_mise]
+check() { show "$1"; [[ $functions[_mise] == "$body" ]] || print -r -- "$1 changed"; }
+check alone
+compdef _mise mise; refresh-mise >/dev/null; print -r -- "refresh $?"; check mapped
+compdef _files mise; refresh-mise >/dev/null; check other
+compdef -d mise; DOTFILES_MISE_COMPLETIONS=off; refresh-mise >/dev/null; check off
+DOTFILES_MISE_COMPLETIONS=on; unfunction _mise; refresh-mise >/dev/null; print -r -- "refresh $?"; show resolved
+'''])
+        self.assertEqual(result.stdout.splitlines(), [
+            'alone: degraded|blocked|none 0', 'refresh 0', 'mapped: active|existing (_mise)|_mise 0',
+            'other: active|existing (_files)|_files 0', 'off: active|none|none 0', 'refresh 0',
+            'resolved: active|dotfiles|_mise 0'], result.stderr)
+        (self.home / '.zshenv.path').unlink()
+
+        # R64: after a failed generation, a mapping of yours serves mise, so the
+        # failure limits nothing, but the same file is not run again.
+        self.env['TEST_MISE_COMPLETION'] = 'fail'
+        self.mise_log.unlink()
+        result = self.run_command([self.zsh, '-dic', status + '''
+_mise 2>/dev/null; show failed
+compdef _files mise; refresh-mise >/dev/null; print -r -- "refresh $?"; show user
+prompt; refresh-mise >/dev/null; show repeated
+compdef _other mise; show remapped
+compdef -d mise; refresh-mise >/dev/null 2>&1; print -r -- "refresh $?"; show removed
+TEST_MISE_COMPLETION=ok; refresh-mise --force >/dev/null; _mise; show forced
+# The owned _mise stays, but the mapping that you set is what mise uses.
+compdef _other mise; show yours
+refresh-mise >/dev/null; show refreshed
+'''])
+        self.assertEqual(result.stdout.splitlines(), [
+            'failed: degraded|failed|none 1', 'refresh 0', 'user: active|existing (_files)|_files 1',
+            'repeated: active|existing (_files)|_files 1', 'remapped: active|existing (_other)|_other 1',
+            'refresh 1', 'removed: degraded|failed|none 1', 'forced: active|dotfiles|_mise 2',
+            'yours: active|existing (_other)|_other 2', 'refreshed: active|existing (_other)|_other 2'], result.stderr)
+        del self.env['TEST_MISE_COMPLETION']
+
+    def test_mise_pending_discovery_shows_real_limits(self):
+        # R65: while the initial discovery waits for the first prompt, limits
+        # that the shell already shows count, and nothing runs for the check.
+        self.mise_fixture('legacy')
+        script = PROMPT + '''
+snapshot() { typeset -p _dotfiles_mise _dotfiles_mise_notes _dotfiles_mise_installs; print -r -- $MANPATH $INFOPATH; }
+show() {
+    local before=$(snapshot) calls=$(wc -l < "$TEST_MISE_LOG")
+    print -r -- "$1: $(mise-status | sed -n 's/^mise integration: //p;s/^last discovery: //p' | tr '\\n' '|')"
+    [[ $before == "$(snapshot)" && $calls == "$(wc -l < "$TEST_MISE_LOG")" ]] || print -r -- "$1 changed"
+}
+show startup; prompt; show prompt
+'''
+        for name, setup, settings, expected in (
+            ('healthy', '', {}, ['startup: active (initial discovery pending)|pending|', 'prompt: active|empty|']),
+            ('no compdef', 'compinit() { return 27; }\n', {},
+             ['startup: degraded|pending|', 'prompt: degraded|empty|']),
+            ('no compdef, completions off', 'compinit() { return 27; }\n', {'DOTFILES_MISE_COMPLETIONS': 'off'},
+             ['startup: active (initial discovery pending)|pending|', 'prompt: active|empty|']),
+        ):
+            with self.subTest(name=name):
+                (self.home / '.zshenv.path').write_text(setup)
+                self.env.pop('DOTFILES_MISE_COMPLETIONS', None)
+                self.env.update(settings)
+                self.mise_log.unlink(missing_ok=True)
+                result = self.run_command([self.zsh, '-dic', script])
+                self.assertEqual(result.stdout.splitlines(), expected, result.stderr)
+                self.assertEqual(len(self.mise_calls('ls')), 1)
+                if setup and not settings:
+                    self.assertIn('compinit did not define compdef', self.run_command(
+                        [self.zsh, '-dic', 'mise-status']).stdout)
+        self.env.pop('DOTFILES_MISE_COMPLETIONS', None)
+        (self.home / '.zshenv.path').unlink()
 
     def test_mise_drops_deleted_resources_without_repeated_queries(self):
         self.mise_fixture()
