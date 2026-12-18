@@ -3494,7 +3494,8 @@ activate "$3"; complete C
             ('_mise() { REPLY=user-function; }\n', '', ['A: user-function blocked', 'B: user-function blocked']),
             (f'fpath+=({shlex.quote(str(user))})\n', '', ['A: user-mise existing (_mise)', 'B: user-mise existing (_mise)']),
             ('', '_mise custom-mise', ['A: mise-ok dotfiles', 'B: mise-b dotfiles', 'custom-mise: _mise']),
-            ('', '_other mise', ['A: mise-ok dotfiles', 'B: none existing (_other)', 'mise: _other']),
+            ('_other() { REPLY=other; }\n', '_other mise', ['A: mise-ok dotfiles', 'B: none existing (_other)',
+                                                           'mise: _other']),
         ):
             with self.subTest(setup=setup, mapping=mapping):
                 (self.home / '.zshenv.path').write_text(setup)
@@ -4023,7 +4024,7 @@ DOTFILES_MISE_COMPLETIONS=off; refresh-mise >/dev/null; show off
             f'remapped: _mise _mise 1 {bootstrap} failed', f'off: _mise _mise 1 {bootstrap} existing (_mise)'])
         del self.env['TEST_MISE_COMPLETION']
         for setup, expected in (
-            ('compdef _other mise', 'executable: _other none 0  existing (_other)'),
+            ('_other() { :; }; compdef _other mise', 'executable: _other none 0  existing (_other)'),
             ("functions[_mise]='REPLY=replaced'", 'executable: _mise none 1 REPLY=replaced existing (_mise)'),
         ):
             with self.subTest(setup=setup):
@@ -4061,7 +4062,7 @@ print -r -- "${_comps[mise]-none} ${+functions[_mise]}"
         self.assertEqual(result.stdout.splitlines(), ['replaced _mise existing (_mise)', '_mise 1'])
         # Another mapping for mise stays, and the unused _mise goes.
         result = self.run_command([self.zsh, '-dic', '''
-compdef _other mise; DOTFILES_MISE_COMPLETIONS=off; refresh-mise >/dev/null
+_other() { :; }; compdef _other mise; DOTFILES_MISE_COMPLETIONS=off; refresh-mise >/dev/null
 print -r -- "${_comps[mise]-none} ${+functions[_mise]}"
 '''])
         self.assertEqual(result.stdout, '_other 0\n')
@@ -4235,6 +4236,7 @@ DOTFILES_MISE_COMPLETIONS=on; unfunction _mise; refresh-mise >/dev/null; print -
         self.env['TEST_MISE_COMPLETION'] = 'fail'
         self.mise_log.unlink()
         result = self.run_command([self.zsh, '-dic', status + '''
+_other() { :; }
 _mise 2>/dev/null; show failed
 compdef _files mise; refresh-mise >/dev/null; print -r -- "refresh $?"; show user
 prompt; refresh-mise >/dev/null; show repeated
@@ -4251,6 +4253,55 @@ refresh-mise >/dev/null; show refreshed
             'refresh 1', 'removed: degraded|failed|none 1', 'forced: active|dotfiles|_mise 2',
             'yours: active|existing (_other)|_other 2', 'refreshed: active|existing (_other)|_other 2'], result.stderr)
         del self.env['TEST_MISE_COMPLETION']
+
+    def test_mise_completion_mapping_must_name_a_function(self):
+        # R69: a mapping counts only while it names a function that the shell
+        # defines or autoloads. Such a mapping is left alone either way.
+        self.mise_fixture()
+        user = self.work / 'user completions'
+        user.mkdir()
+        (user / '_userauto').write_text('REPLY=user-auto\n')
+        (self.home / '.zshenv.path').write_text(f'fpath=({shlex.quote(str(user))} $fpath)\n')
+        script = PROMPT + r'''
+autoload -Uz _userauto
+snapshot() { typeset -p _comps _dotfiles_mise _dotfiles_mise_notes; print -r -- ${(k)functions} $functions[_userauto]; }
+show() {
+    local before=$(snapshot) calls=$(wc -l < "$TEST_MISE_LOG")
+    print -r -- "$1: $(mise-status | sed -n 's/^mise integration: //p;s/^mise completion: //p' | tr '\n' '|')${_comps[mise]-none}"
+    [[ $before == "$(snapshot)" && $calls == "$(wc -l < "$TEST_MISE_LOG")" ]] || print -r -- "$1 changed"
+}
+_userm() { REPLY=user; }; _gone() { REPLY=gone; }
+compdef _userm mise; refresh-mise >/dev/null; show defined
+compdef _userauto mise; refresh-mise >/dev/null; show autoloaded
+[[ $functions[_userauto] == *'autoload -XU'* ]] && print -r -- 'still not loaded'
+compdef _missing_for_review_xyz mise; refresh-mise >/dev/null 2>&1; print -r -- "refresh $?"; show missing
+mise-status | grep -F '_missing_for_review_xyz, which is not defined'
+compdef _gone mise; unfunction _gone; show removed
+_missing_for_review_xyz() { REPLY=fixed; }; compdef _missing_for_review_xyz mise; refresh-mise >/dev/null; show fixed
+compdef _gone mise; DOTFILES_MISE_COMPLETIONS=off; refresh-mise >/dev/null; show off
+expected=$(mise-status); path=(); hash -r; [[ $(mise-status) == "$expected" ]] && print -r -- 'no commands'
+'''
+        result = self.run_command([self.zsh, '-dic', script])
+        self.assertEqual(result.stdout.splitlines(), [
+            'defined: active|existing (_userm)|_userm', 'autoloaded: active|existing (_userauto)|_userauto',
+            'still not loaded', 'refresh 1', 'missing: degraded|invalid (_missing_for_review_xyz)|_missing_for_review_xyz',
+            '  mise is mapped to _missing_for_review_xyz, which is not defined, so mise has no completion',
+            'removed: degraded|invalid (_gone)|_gone', 'fixed: active|existing (_missing_for_review_xyz)|_missing_for_review_xyz',
+            'off: active|invalid (_gone)|_gone', 'no commands'], result.stderr)
+
+        # After a failed generation, an invalid mapping does not hide the
+        # failure, while a valid one serves mise.
+        self.env['TEST_MISE_COMPLETION'] = 'fail'
+        result = self.run_command([self.zsh, '-dic', script.split('_userm() {')[0] + r'''
+_mise 2>/dev/null
+compdef _missing_for_review_xyz mise; refresh-mise >/dev/null 2>&1; show invalid
+_userm() { REPLY=user; }; compdef _userm mise; refresh-mise >/dev/null; show valid
+'''])
+        self.assertEqual(result.stdout.splitlines(), [
+            'invalid: degraded|invalid (_missing_for_review_xyz)|_missing_for_review_xyz',
+            'valid: active|existing (_userm)|_userm'], result.stderr)
+        del self.env['TEST_MISE_COMPLETION']
+        (self.home / '.zshenv.path').unlink()
 
     def test_mise_owned_completion_is_mapped_again(self):
         # R68: function and mapping are separate facts. When the owned _mise is

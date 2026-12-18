@@ -811,8 +811,10 @@ function __dotfiles_mise_complete()
 
 # function: __dotfiles_mise_self_state
 # Set REPLY to the completion for mise that applies now. The current mapping
-# comes first: existing (FUNCTION) when mise uses a function that is not the
-# _mise that this shell owns, failed after a failed generation, dotfiles for
+# comes first: invalid (FUNCTION) when mise uses a function that this shell
+# neither defines nor autoloads, existing (FUNCTION) when it uses another
+# function or a _mise that this shell does not own, failed after a failed
+# generation, dotfiles for
 # the owned _mise, and none otherwise. While completions are wanted and
 # nothing maps mise, it is unmapped for an owned _mise that lost its mapping,
 # which the next reconciliation maps again, and blocked when a _mise that this
@@ -823,7 +825,10 @@ function __dotfiles_mise_self_state()
 	local mapped=${_comps[mise]-}
 	local -i owned=0
 	[[ -n $_dotfiles_mise[self] && ${functions[_mise]-} == "$_dotfiles_mise[self]" ]] && owned=1
-	if [[ -n $mapped ]] && { [[ $mapped != _mise ]] || (( ! owned )); }; then
+	# An autoloaded function counts without being loaded.
+	if [[ -n $mapped ]] && (( ! $+functions[$mapped] )); then
+		REPLY="invalid ($mapped)"
+	elif [[ -n $mapped ]] && { [[ $mapped != _mise ]] || (( ! owned )); }; then
 		REPLY="existing ($mapped)"
 	elif (( _dotfiles_mise[self_failed] )); then
 		REPLY=failed
@@ -965,6 +970,7 @@ function __dotfiles_mise_reasons()
 				reply+=('compinit did not define compdef, so dotfiles cannot add completions')
 			__dotfiles_mise_self_state
 			case $REPLY in
+				(invalid*) reply+=("mise is mapped to ${${REPLY#invalid \(}%\)}, which is not defined, so mise has no completion") ;;
 				(failed) reply+=('mise completion zsh failed or printed unusable output, so mise has no completion') ;;
 				(blocked) reply+=('another _mise function exists, but nothing completes mise with it, so mise has no completion') ;;
 				(unmapped) reply+=('the _mise of dotfiles is not mapped to mise; the next reconciliation or refresh-mise maps it again') ;;
