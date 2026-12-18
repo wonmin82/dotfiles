@@ -123,6 +123,9 @@ same path. Other tests remove
 missing, removed and autoloaded functions, remove a mapping of the user while
 dotfiles still owns `_mise`, make the executable fail its check before the
 first Tab, and use empty, open and unreadable completion directories.
+Package completion checks cover defined, autoloaded and missing user mapping
+targets, stale owned functions, and mappings outside the active direct-PATH
+completion candidates.
 Process completion presses Tab in a private tmux server with `ps` fixtures in
 the BSD, procps and BusyBox formats and without `ps`. Two shells in a private
 tmux server share commands through a temporary history file.

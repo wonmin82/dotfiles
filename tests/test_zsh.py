@@ -4073,6 +4073,79 @@ print -r -- "eps: $_comps[eps] ${functions[_eps]//[[:space:]]} solo: ${+_comps[s
         ])
         self.assertFalse((self.home / 'pwned').exists())
 
+    def test_mise_package_completion_mapping_must_name_a_function(self):
+        self.mise_fixture()
+        self.mise_parser(log=True)
+        direct = self.mise_install('demo', '1.0', 'demo', 'shadowed')
+        (direct / 'share/zsh/site-functions/_zz_duplicate').write_text('#compdef demo\nREPLY=duplicate\n')
+        shimmed = self.mise_install('shimmed', '1.0')
+        shims = self.mise_root / 'shims'
+        shims.mkdir()
+        (shims / 'shimmed').symlink_to(self.mise)
+        (shims / 'shadowed').symlink_to(self.mock_command('shadowed', ':'))
+        project = self.mise_project(self.work / 'project', extra_path=(shims, direct / 'bin'), data={
+            'demo': [self.mise_entry(direct)], 'shimmed': [self.mise_entry(shimmed)]})
+        user = self.work / 'user completions'
+        user.mkdir()
+        (user / '_user_auto').write_text('REPLY=user-auto\n')
+        (self.home / '.zshenv.path').write_text(f'fpath=({shlex.quote(str(user))} $fpath)\n')
+        result = self.run_command([self.zsh, '-dic', PROMPT + r'''
+show() {
+    local state=$(mise-status | sed -n 's/^mise integration: //p')
+    print -r -- "$1: $state ${_comps[demo]-none} ${+_dotfiles_mise_comps[demo]}"
+}
+compdef _missing_shim shimmed; compdef _missing_unrelated unrelated; compdef _missing_shadowed shadowed
+cd "$1"; prompt; _demo; show automatic
+print -r -- "$REPLY $_comps[shimmed] $_comps[unrelated] $_comps[shadowed]"
+compdef _demo shared-demo
+_user_demo() { REPLY=user; }; compdef _user_demo demo
+refresh-mise >/dev/null; show defined
+_demo; print -r -- "shared: $_comps[shared-demo] $REPLY"
+unfunction _user_demo; refresh-mise >/dev/null 2>&1; show removed-function
+mise-status | grep -F 'demo is mapped to _user_demo, which is not defined'
+autoload -Uz _user_auto; compdef _user_auto demo
+refresh-mise >/dev/null; show autoloaded
+[[ $functions[_user_auto] == *'autoload -XU'* ]] && print -r -- 'still not loaded'
+compdef _missing_package demo
+refresh-mise >/dev/null 2>&1; print -r -- "refresh $?"; show missing
+mise-status | grep -F 'demo is mapped to _missing_package, which is not defined'
+
+# Status uses the recorded reconciliation. Neither it nor an unchanged
+# prompt should rescan candidates or run a supplemental process.
+snapshot() { typeset -p _comps _dotfiles_mise _dotfiles_mise_comps _dotfiles_mise_notes; }
+typeset -A saved_checks
+for check in identity trusted scan static audit; do
+    saved_checks[$check]=$functions[__dotfiles_mise_$check]
+    functions[__dotfiles_mise_$check]='print -r -- unexpected >> "$TEST_MISE_LOG"; return 1'
+done
+before=$(snapshot)
+print -r -- '-- quiet start' >> "$TEST_MISE_LOG"
+mise-status >| "$HOME/status-before"
+PATH= mise-status >| "$HOME/status-no-path"
+[[ $before == "$(snapshot)" && $(<$HOME/status-before) == "$(<$HOME/status-no-path)" ]] && print -r -- 'read-only'
+prompt; prompt
+print -r -- '-- quiet end' >> "$TEST_MISE_LOG"
+for check in ${(k)saved_checks}; do functions[__dotfiles_mise_$check]=$saved_checks[$check]; done
+
+_missing_package() { REPLY=fixed; }; refresh-mise >/dev/null; show fixed
+unfunction _missing_package
+DOTFILES_MISE_COMPLETIONS=off; refresh-mise >/dev/null; show off
+DOTFILES_MISE_COMPLETIONS=on; compdef -d demo; refresh-mise >/dev/null; show unmapped
+unfunction _demo; refresh-mise >/dev/null; _demo; show reloaded
+print -r -- "shared: $_comps[shared-demo] $REPLY"
+''', 'startup', str(project)])
+        self.assertEqual(result.stdout.splitlines(), [
+            'automatic: active _demo 1', 'demo-1.0 _missing_shim _missing_unrelated _missing_shadowed',
+            'defined: active _user_demo 0', 'shared: _demo demo-1.0', 'removed-function: degraded _user_demo 0',
+            '  demo is mapped to _user_demo, which is not defined, so its package completion was skipped',
+            'autoloaded: active _user_auto 0', 'still not loaded', 'refresh 1', 'missing: degraded _missing_package 0',
+            '  demo is mapped to _missing_package, which is not defined, so its package completion was skipped',
+            'read-only', 'fixed: active _missing_package 0', 'off: active _missing_package 0',
+            'unmapped: active _demo 1', 'reloaded: active _demo 1', 'shared: _demo demo-1.0',
+        ], result.stderr)
+        quiet = self.mise_log.read_text().split('-- quiet start\n')[1].split('-- quiet end\n')[0]
+        self.assertEqual(quiet.splitlines(), ['mise <hook-env>'] * 2)
+
     def test_mise_own_completion_is_generated_on_first_use(self):
         self.mise_fixture()
         script = '''

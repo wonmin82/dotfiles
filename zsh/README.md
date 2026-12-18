@@ -939,6 +939,11 @@ it comes from Zsh, a package manager, mise or you.
   come first. A command that runs through a mise shim gets no package
   completion, and the completion directories of such an installation are not
   read, while its manual and Info directories are still added.
+  An existing mapping to a defined or autoloaded function takes precedence.
+  If an eligible package command is mapped to a missing function, dotfiles
+  leaves the mapping in place and reports the command and function under
+  `skipped`. The integration is `degraded` while completions are enabled.
+  Fix or remove the mapping, then run `refresh-mise` to reconcile it.
 
 `fpath`, `compinit` and the completion dump stay unchanged. When the active
 version changes, a feature is turned off, the executable changes or mise
@@ -1069,7 +1074,7 @@ audited nor a limitation, whatever its permissions; only the names are read
 for that. `mise-status` lists them under `skipped`, and each refresh checks
 again, so a fixed problem clears at the next reconciliation or
 `refresh-mise`. Settings that you turn off, tools without resources,
-completions that you, Zsh, a package manager or mise already provide, other
+valid completions that you, Zsh, a package manager or mise already provide, other
 file names, and commands that run through shims or outside the installation
 are no limitation. With all three features off, a missing parser or hook
 boundary is no limitation either, while an unverified executable still is.

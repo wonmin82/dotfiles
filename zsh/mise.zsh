@@ -592,6 +592,14 @@ function __dotfiles_mise_release()
 	(( ! $3 || ! $+_comps || ${#${(k)_comps[(R)${(b)2}]}} )) || unfunction "$2" 2>/dev/null
 }
 
+# function: __dotfiles_mise_missing_completion
+# $1: mapped function, if any
+# Succeed for a mapping whose function is neither defined nor autoloaded.
+function __dotfiles_mise_missing_completion()
+{
+	[[ -n $1 ]] && (( ! $+functions[$1] ))
+}
+
 # function: __dotfiles_mise_owned
 # $1: command
 # Succeed while a package completion's mapping and function are still the
@@ -621,10 +629,11 @@ function __dotfiles_mise_unregister()
 # the caller's want array, first installation first. A file must be a readable
 # regular file in an audited directory, inside its installation and not
 # writable by everyone, whose first line is #compdef with plain command names.
-# Each command must run an executable of the same installation and must have
-# no completion yet. A directory with #autoload helpers is skipped. Skipped
-# directories and files with a completion name are limitations; other names,
-# empty files and commands that others complete or that run elsewhere are not.
+# Each command must run an executable of the same installation. Existing
+# mappings are handled after stale owned completions have been released. A
+# directory with #autoload helpers is skipped. Skipped directories and files
+# with a completion name are limitations; other names, empty files and
+# commands that run elsewhere are not.
 # A directory that lists no file with a completion name offers nothing, so it
 # is neither audited nor a limitation, but one that cannot be listed is.
 function __dotfiles_mise_static()
@@ -679,9 +688,8 @@ function __dotfiles_mise_static()
 		for file in "${files[@]}"; do
 			IFS= read -r line < "$file"
 			for command in ${=line#\#compdef}; do
-				# Earlier installations and existing completions come first.
+				# Keep the first applicable candidate for each command.
 				(( ! ${+want[$command]} )) || continue
-				[[ -z ${_comps[$command]-} ]] || (( ${+_dotfiles_mise_comps[$command]} )) || continue
 				[[ -n ${commands[$command]-} ]] && __dotfiles_mise_inside "$commands[$command]" "$real" || continue
 				want[$command]=${file:t}$'\t'$file
 			done
@@ -833,8 +841,7 @@ function __dotfiles_mise_self_state()
 	local mapped=${_comps[mise]-}
 	local -i owned=0
 	[[ -n $_dotfiles_mise[self] && ${functions[_mise]-} == "$_dotfiles_mise[self]" ]] && owned=1
-	# An autoloaded function counts without being loaded.
-	if [[ -n $mapped ]] && (( ! $+functions[$mapped] )); then
+	if __dotfiles_mise_missing_completion "$mapped"; then
 		REPLY="invalid ($mapped)"
 	elif [[ -n $mapped ]] && { [[ $mapped != _mise ]] || (( ! owned )); }; then
 		REPLY="existing ($mapped)"
@@ -870,7 +877,7 @@ function __dotfiles_mise_natives_known()
 # again is not released first, while stale completions still go.
 function __dotfiles_mise_completions()
 {
-	local command
+	local command mapped
 	local -a fields
 	local -A want
 	local -i requested=0 registrable=$(( $+functions[compdef] && $+_comps ))
@@ -897,10 +904,16 @@ function __dotfiles_mise_completions()
 			__dotfiles_mise_unregister "$command"
 		fi
 	done
-	(( registrable )) || return 0
 	for command in ${(ok)want}; do
+		mapped=${_comps[$command]-}
+		if [[ -n $mapped ]]; then
+			if __dotfiles_mise_missing_completion "$mapped"; then
+				__dotfiles_mise_limit "$command is mapped to $mapped, which is not defined, so its package completion was skipped"
+			fi
+			continue
+		fi
+		(( registrable )) || continue
 		fields=("${(@ps:\t:)want[$command]}")
-		[[ -z ${_comps[$command]-} ]] || continue
 		# Leave a function of the same name from elsewhere alone.
 		if (( $+functions[$fields[1]] )) && [[ ${functions_source[$fields[1]]-} != "$fields[2]" ]]; then
 			__dotfiles_mise_limit "the $command completion, because $fields[1] already exists"
