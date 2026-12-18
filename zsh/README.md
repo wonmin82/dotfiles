@@ -767,11 +767,19 @@ a copy that reports the same version does not; dotfiles never asks for a
 version. When the function names no single absolute executable, the
 executable is not trusted, or `DOTFILES_MISE_BIN` names another file, mise
 keeps working, dotfiles adds no manual pages, Info files or completions,
-prints one diagnostic and reports the shell as degraded. The next prompt
-selects again when the `mise` function changes. `refresh-mise` always selects
-again from the activation, also after dotfiles activated mise, and checks the
-current `DOTFILES_MISE_BIN` and its links, so a changed setting is reported
-there and a corrected one recovers. Neither activates mise again.
+prints one diagnostic and reports the shell as degraded. Dotfiles still
+places its hooks around mise's, so it notices when the `mise` function
+changes, but while no executable is verified it runs no mise query, JSON
+parser or completion generation, starts no process at a prompt and keeps no
+resource from an earlier executable; its own entries and completions are
+removed, and yours and mise's stay. A new activation selects and checks the
+executable again at the next prompt, and only one that passes reconciles the
+resources, once. A failed check keeps the restricted state without another
+diagnostic. Changing only `DOTFILES_MISE_BIN` is not watched: `refresh-mise`
+always selects again from the activation, also after dotfiles activated mise,
+and checks the current `DOTFILES_MISE_BIN` and its links, so a changed
+setting is reported there and a corrected one recovers. `--force` does not
+skip these checks. Neither activates mise again.
 
 Dotfiles runs only executables that untrusted users cannot change or redirect:
 mise and the JSON parser below. Trusted are root and you, and for group write

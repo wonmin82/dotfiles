@@ -340,7 +340,7 @@ function __dotfiles_mise_discover()
 	local -i index rank invalid=0
 	local -a fields resolved ranked
 	_dotfiles_mise_installs=()
-	__dotfiles_mise_parser
+	[[ -z $_dotfiles_mise[exe] ]] || __dotfiles_mise_parser
 	if [[ -z $_dotfiles_mise[exe] || $_dotfiles_mise[parser] != /* ]]; then
 		_dotfiles_mise[discovery]=unavailable
 		return 1
@@ -899,6 +899,10 @@ function __dotfiles_mise_refresh()
 	if __dotfiles_mise_off DOTFILES_MISE_MANPATH && __dotfiles_mise_off DOTFILES_MISE_INFOPATH &&
 			__dotfiles_mise_off DOTFILES_MISE_COMPLETIONS; then
 		_dotfiles_mise[discovery]=disabled _dotfiles_mise_installs=() _dotfiles_mise[good]=''
+	elif [[ -z $_dotfiles_mise[exe] ]]; then
+		# Without a verified executable nothing runs, and nothing that an
+		# earlier one found applies. The cleanup below removes its resources.
+		_dotfiles_mise[discovery]=unavailable _dotfiles_mise_installs=() _dotfiles_mise[good]=''
 	elif __dotfiles_mise_discover; then
 		__dotfiles_mise_signature base
 		_dotfiles_mise[good]=$REPLY$'\0'$identity
@@ -963,12 +967,13 @@ function __dotfiles_mise_before()
 }
 
 # function: __dotfiles_mise_after
-# Runs immediately after each mise hook. Select the executable again after
-# mise was activated anew, and discover again only when PATH, MISE_ENV, a
-# setting or the relevant directory changed, or when an installation, a
+# Runs immediately after each mise hook. Select and check the executable again
+# after mise was activated anew, and discover again only when PATH, MISE_ENV,
+# a setting or the relevant directory changed, or when an installation, a
 # resource directory or a completion file in use disappeared. A refresh
 # records what still exists, so the same failure is not queried again at the
-# next prompt. An unchanged prompt starts no process.
+# next prompt. While no executable is verified, only a new activation counts,
+# and nothing runs. An unchanged prompt starts no process.
 function __dotfiles_mise_after()
 {
 	emulate -L zsh
@@ -986,6 +991,7 @@ function __dotfiles_mise_after()
 		__dotfiles_mise_refresh 0 prompt
 		return 0
 	fi
+	[[ -n $_dotfiles_mise[exe] ]] || return 0
 	__dotfiles_mise_signature
 	if [[ $REPLY != "$_dotfiles_mise[signature]" ]]; then
 		__dotfiles_mise_refresh 0 prompt
@@ -1083,7 +1089,9 @@ function __dotfiles_mise_activate()
 
 # function: __dotfiles_mise_start
 # Place the update hooks and reconcile the resources after activation. When
-# mise has not updated this shell itself yet, the first prompt does it.
+# mise has not updated this shell itself yet, the first prompt does it. When
+# the executable of an earlier activation cannot be verified, the hooks still
+# observe a new activation, but nothing runs until one is verified.
 function __dotfiles_mise_start()
 {
 	emulate -L zsh
@@ -1233,6 +1241,6 @@ fi
 # environment during activation.
 __dotfiles_mise_path_restore MANPATH
 __dotfiles_mise_path_restore INFOPATH
-if __dotfiles_mise_activate && [[ -n $_dotfiles_mise[exe] ]]; then
+if __dotfiles_mise_activate; then
 	__dotfiles_mise_start
 fi

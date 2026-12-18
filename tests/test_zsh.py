@@ -3033,6 +3033,80 @@ refresh-mise >/dev/null 2>&1; print -r -- "refresh $? ${(j: :)${(@M)precmd_funct
         # No version was ever asked.
         self.assertEqual(self.mise_calls('--version'), [])
 
+    def test_mise_unverified_activation_is_observed_until_verified(self):
+        self.mise_fixture()
+        self.mise_parser(log=True)
+        project = self.mise_project(self.work / 'project', self.mise_install('zig', '1.0'))
+        other = self.mise_copy(self.work / 'other mise/mise')
+        link = self.work / 'link/mise'
+        link.parent.mkdir()
+        link.symlink_to(self.mise)
+        # mise is active before .zshrc, but DOTFILES_MISE_BIN names another file.
+        (self.home / '.zshenv.path').write_text(
+            '[[ ! -o interactive ]] || eval "$(MISE_ACTIVATE_SHIMS=false mise activate zsh)"\n')
+        self.env.update(DOTFILES_MISE_BIN=str(other), TEST_MISE_PATH=str(self.mise))
+        result = self.run_command([self.zsh, '-dic', PROMPT + r'''
+mark() { print -r -- "-- $1" >> "$TEST_MISE_LOG"; }
+show() { print -r -- "$1: $(mise-status | sed -n 's/^mise integration: //p') ${(j: :)${(@M)precmd_functions:#*mise*}} ${+__DOTFILES_MISE_MANPATH} ${_comps[mise]-none} ${_comps[zig]-none}"; }
+activate() { eval "$(MISE_ACTIVATE_SHIMS=false "$1" activate zsh)"; }
+mark startup
+cd "$1"; prompt; prompt; show restricted
+mark prompts
+# A new activation is checked again and still does not match.
+activate "$2"; prompt; show reactivated
+mark reactivated
+# --force cannot run the unverified file either.
+refresh-mise --force >/dev/null 2>&1; print -r -- "force $?"
+mark force
+# A corrected setting alone changes nothing until refresh-mise checks it.
+DOTFILES_MISE_BIN=$TEST_MISE_PATH; prompt; show corrected
+mark corrected
+refresh-mise >/dev/null 2>&1; print -r -- "refresh $?"; show recovered
+mark recovered
+prompt; prompt
+mark unchanged
+# An activation of another file returns to the restricted state.
+activate "$3"; prompt; show mismatch
+mark mismatch
+prompt; prompt
+mark repeated
+''', 'startup', str(project), str(link), str(other)])
+        hooks = '__dotfiles_mise_before _mise_hook_precmd __dotfiles_mise_after'
+        self.assertEqual(result.stdout.splitlines(), [
+            f'restricted: degraded {hooks} 0 none none',
+            f'reactivated: degraded {hooks} 0 none none',
+            'force 1',
+            f'corrected: degraded {hooks} 0 none none',
+            'refresh 0', f'recovered: active {hooks} 1 _mise _zig',
+            f'mismatch: degraded {hooks} 0 none none',
+        ])
+        sections = {name: body.splitlines() for body, name in re.findall(r'(.*?)-- (\w+)\n', self.mise_log.read_text(), re.S)}
+        discovery = ['mise <ls> <--current> <--installed> <--json>', 'parser']
+        for name, lines in sections.items():
+            with self.subTest(section=name):
+                expected = discovery if name == 'recovered' else []
+                self.assertEqual([line for line in lines if line in discovery or 'completion' in line], expected)
+        self.assertEqual(sections['unchanged'], ['mise <hook-env>'] * 2)
+        self.assertEqual(sections['repeated'], ['mise <hook-env>'] * 2)
+        message = f'which is not the file in DOTFILES_MISE_BIN={other}'
+        self.assertEqual(result.stderr.count(message), 1, result.stderr)
+
+        # An earlier activation of an untrusted file recovers at the next prompt
+        # after an activation of a trusted one, with a single discovery.
+        unsafe = self.mise_copy(self.work / 'unsafe/mise')
+        unsafe.parent.chmod(0o777)
+        (self.home / '.zshenv.path').write_text(
+            f'[[ ! -o interactive ]] || eval "$(MISE_ACTIVATE_SHIMS=false {shlex.quote(str(unsafe))} activate zsh)"\n')
+        del self.env['DOTFILES_MISE_BIN']
+        self.mise_log.unlink()
+        result = self.run_command([self.zsh, '-dic', PROMPT + '''
+show() { print -r -- "$1: $(mise-status | sed -n 's/^mise integration: //p') $(calls ls) ${_comps[zig]-none}"; }
+cd "$1"; prompt; show untrusted
+eval "$(MISE_ACTIVATE_SHIMS=false command mise activate zsh)"; prompt; prompt; show trusted
+''', 'startup', str(project)])
+        self.assertEqual(result.stdout.splitlines(), ['untrusted: degraded 0 none', 'trusted: active 1 _zig'])
+        (self.home / '.zshenv.path').unlink()
+
     def test_mise_refresh_checks_the_explicit_executable_again(self):
         self.mise_fixture()
         project = self.mise_project(self.work / 'project', self.mise_install('zig', '1.0'))
