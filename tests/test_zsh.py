@@ -4252,6 +4252,55 @@ refresh-mise >/dev/null; show refreshed
             'yours: active|existing (_other)|_other 2', 'refreshed: active|existing (_other)|_other 2'], result.stderr)
         del self.env['TEST_MISE_COMPLETION']
 
+    def test_mise_owned_completion_is_mapped_again(self):
+        # R68: function and mapping are separate facts. When the owned _mise is
+        # still valid but nothing maps mise, the next refresh maps it again
+        # without generating, and your mappings and functions stay.
+        self.mise_fixture()
+        status = PROMPT + r'''
+show() { print -r -- "$1: $(mise-status | sed -n 's/^mise integration: //p;s/^mise completion: //p' | tr '\n' '|')${_comps[mise]-none} ${_comps[custom-mise]-none} $(calls completion)"; }
+'''
+        for name, before in (('lazy', ''), ('generated', '_mise 2>/dev/null; ')):
+            with self.subTest(owned=name):
+                self.mise_log.unlink(missing_ok=True)
+                result = self.run_command([self.zsh, '-dic', status + before + '''
+body=$functions[_mise]
+compdef _files mise; refresh-mise >/dev/null; show yours
+compdef -d mise; show removed
+refresh-mise >/dev/null; print -r -- "refresh $?"; show restored
+[[ $functions[_mise] == "$body" ]] && print -r -- 'same function'
+compdef -d mise; DOTFILES_MISE_INFOPATH=yes; prompt; show prompt
+'''])
+                generated = '1' if name == 'generated' else '0'
+                self.assertEqual(result.stdout.splitlines(), [
+                    f'yours: active|existing (_files)|_files none {generated}',
+                    f'removed: degraded|unmapped|none none {generated}', 'refresh 0',
+                    f'restored: active|dotfiles|_mise none {generated}', 'same function',
+                    f'prompt: active|dotfiles|_mise none {generated}'], result.stderr)
+
+        # A _mise of yours, also one that another command uses, is never mapped
+        # for mise, and a failed generation is not retried by a refresh.
+        (self.home / '.zshenv.path').write_text('_mise() { REPLY=user-function; }\n')
+        self.mise_log.unlink()
+        result = self.run_command([self.zsh, '-dic', status + '''
+compdef _mise custom-mise; refresh-mise >/dev/null 2>&1; show yours
+'''])
+        self.assertEqual(result.stdout.splitlines(), ['yours: degraded|blocked|none _mise 0'])
+        (self.home / '.zshenv.path').unlink()
+        self.env['TEST_MISE_COMPLETION'] = 'fail'
+        self.mise_log.unlink()
+        result = self.run_command([self.zsh, '-dic', status + '''
+compdef _mise custom-mise; _mise 2>/dev/null
+compdef -d mise; refresh-mise >/dev/null 2>&1; show failed
+TEST_MISE_COMPLETION=ok; refresh-mise --force >/dev/null; _mise; show forced
+DOTFILES_MISE_COMPLETIONS=off; refresh-mise >/dev/null; show off
+DOTFILES_MISE_COMPLETIONS=on; refresh-mise >/dev/null 2>&1; show on
+'''])
+        self.assertEqual(result.stdout.splitlines(), [
+            'failed: degraded|failed|none _mise 1', 'forced: active|dotfiles|_mise _mise 2',
+            'off: active|none|none _mise 2', 'on: degraded|blocked|none _mise 2'], result.stderr)
+        del self.env['TEST_MISE_COMPLETION']
+
     def test_mise_pending_discovery_shows_real_limits(self):
         # R65: while the initial discovery waits for the first prompt, limits
         # that the shell already shows count, and nothing runs for the check.

@@ -690,7 +690,9 @@ function __dotfiles_mise_static()
 # identity of the executable file, which the caller's identity holds: after
 # the selection changed to another file, or the file changed, on registers
 # _mise again like force, while another link to the same unchanged file
-# changes nothing. Otherwise a failed generation is not retried until force.
+# changes nothing. Otherwise a failed generation is not retried until force,
+# and an owned _mise that lost its mapping, as after you removed a mapping of
+# yours, is mapped again without generating anything.
 function __dotfiles_mise_self()
 {
 	local mode=$1
@@ -700,6 +702,14 @@ function __dotfiles_mise_self()
 	[[ ${_comps[mise]-} == _mise ]] || _dotfiles_mise[self_map]=0
 	[[ $mode != on || $identity == "$_dotfiles_mise[self_id]" ]] || mode=force
 	if [[ $mode == on ]]; then
+		if (( owned && ! _dotfiles_mise[self_failed] && $+functions[compdef] && $+_comps )) &&
+				[[ -z ${_comps[mise]-} ]]; then
+			if compdef _mise mise && [[ ${_comps[mise]-} == _mise ]]; then
+				_dotfiles_mise[self_map]=1
+			else
+				__dotfiles_mise_limit 'the completion for mise, because compdef failed'
+			fi
+		fi
 		(( ! owned && ! _dotfiles_mise[self_failed] )) || return 0
 	else
 		__dotfiles_mise_release mise _mise $owned $_dotfiles_mise[self_map]
@@ -803,10 +813,11 @@ function __dotfiles_mise_complete()
 # Set REPLY to the completion for mise that applies now. The current mapping
 # comes first: existing (FUNCTION) when mise uses a function that is not the
 # _mise that this shell owns, failed after a failed generation, dotfiles for
-# the owned _mise, blocked when completions are wanted but another _mise
-# exists and nothing completes mise with it, and none otherwise. A recorded
-# failure therefore limits nothing while another completion serves mise, and
-# it stays recorded.
+# the owned _mise, and none otherwise. While completions are wanted and
+# nothing maps mise, it is unmapped for an owned _mise that lost its mapping,
+# which the next reconciliation maps again, and blocked when a _mise that this
+# shell does not own exists. A recorded failure therefore limits nothing while
+# another completion serves mise, and it stays recorded.
 function __dotfiles_mise_self_state()
 {
 	local mapped=${_comps[mise]-}
@@ -818,8 +829,11 @@ function __dotfiles_mise_self_state()
 		REPLY=failed
 	elif [[ -n $mapped ]]; then
 		REPLY=dotfiles
-	elif (( $+functions[_mise] && ! owned )) && [[ -n $_dotfiles_mise[exe] ]] &&
-			! __dotfiles_mise_off DOTFILES_MISE_COMPLETIONS; then
+	elif [[ -z $_dotfiles_mise[exe] ]] || __dotfiles_mise_off DOTFILES_MISE_COMPLETIONS; then
+		REPLY=none
+	elif (( owned )); then
+		REPLY=unmapped
+	elif (( $+functions[_mise] )); then
 		REPLY=blocked
 	else
 		REPLY=none
@@ -953,6 +967,7 @@ function __dotfiles_mise_reasons()
 			case $REPLY in
 				(failed) reply+=('mise completion zsh failed or printed unusable output, so mise has no completion') ;;
 				(blocked) reply+=('another _mise function exists, but nothing completes mise with it, so mise has no completion') ;;
+				(unmapped) reply+=('the _mise of dotfiles is not mapped to mise; the next reconciliation or refresh-mise maps it again') ;;
 			esac
 		fi
 		__dotfiles_mise_natives_known ||

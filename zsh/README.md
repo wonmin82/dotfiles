@@ -1073,10 +1073,15 @@ The completion for mise follows the current mapping of `mise`, which
 | `existing (FUNCTION)` | `mise` uses another function, or a `_mise` that dotfiles does not own; no limitation |
 | `failed` | A generation failed and nothing else completes `mise`; a limitation |
 | `blocked` | Completions are on, but a `_mise` that dotfiles does not own exists and nothing completes `mise` with it; dotfiles keeps it, and this is a limitation |
+| `unmapped` | Completions are on and the `_mise` of dotfiles is still valid, but nothing maps `mise`, as after you removed a mapping of yours; a limitation until the next reconciliation or `refresh-mise` maps it again without generating anything |
 | `none` | Nothing completes `mise`, for example with completions off |
 
 A function that dotfiles owns does not make your mapping its own: after
-`compdef _other mise` the value is `existing (_other)`. A failed generation
+`compdef _other mise` the value is `existing (_other)`. The function and the
+mapping are separate facts: when you remove your mapping again, dotfiles maps
+its own `_mise` at the next reconciliation or `refresh-mise`, but only after
+a successful `compdef` does it count the mapping as its own, and a failed
+generation is never mapped again this way. A failed generation
 stays recorded while your mapping serves `mise`, so the same file is not run
 again when you remove the mapping; another file or `refresh-mise --force`
 tries again. A missing `compdef` while completions are on, a `blocked`
