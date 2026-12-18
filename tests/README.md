@@ -116,8 +116,10 @@ and also start shells whose `compinit` fails, so that `compdef` is really
 missing. A failed executable identity is simulated by replacing the identity
 function in the test shell, separately from real trust failures through file
 permissions and an untrusted file at the same path. Other tests remove
-`compdef` after startup, and use empty, open and unreadable completion
-directories.
+`compdef` after startup, also before `refresh-mise --force`, map `mise` to
+missing, removed and autoloaded functions, remove a mapping of the user while
+dotfiles still owns `_mise`, make the executable fail its check before the
+first Tab, and use empty, open and unreadable completion directories.
 Process completion presses Tab in a private tmux server with `ps` fixtures in
 the BSD, procps and BusyBox formats and without `ps`. Two shells in a private
 tmux server share commands through a temporary history file.
