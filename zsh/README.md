@@ -948,11 +948,14 @@ Dotfiles places one hook immediately before and one immediately after each
 mise prompt and directory hook, `_mise_hook_precmd` and `_mise_hook_chpwd` in
 mise 2026.1 and later and `_mise_hook` in earlier releases. It never runs a
 mise hook itself, so mise updates the environment once. Dotfiles queries the
-active tools again only when `PATH`, `MISE_ENV` or a setting changes, when the
-directory changes after a failed query, while an installation runs through
-mise shims, or while mise's shims directory is on `PATH` and no active
-installation is, or when an installation, a resource directory or a completion
-file in use disappears. The shims directory is the one that mise derives from
+active tools again only when `PATH`, `MISE_ENV` or a setting changes, when an
+installation, a resource directory or a completion file in use disappears, or
+when the directory changes after a failed query, while an installation runs
+through mise shims, or while mise's shims directory is on `PATH`, also next to
+installations that run from `PATH`. A shim can start another tool in any
+directory, so with the shims directory on `PATH` each directory change costs
+one query even when the tools stay the same. Without it, a directory change
+that leaves `PATH` unchanged queries nothing. The shims directory is the one that mise derives from
 `MISE_SHIMS_DIR`, `MISE_DATA_DIR` or `XDG_DATA_HOME` (by default
 `~/.local/share/mise/shims`), or its system shims directory from
 `MISE_SYSTEM_DATA_DIR` (by default `/usr/local/share/mise/shims`). A directory
@@ -1023,7 +1026,7 @@ how many installations were kept.
 | No trusted `jq` or `python3` in a standard directory, or a mise without the JSON listing | No discovery. Activation and the completion for mise still work |
 | A mise executable that untrusted users can change or redirect | Not used, and mise is not activated by dotfiles |
 | Links without `zsh/stat` | A path through a link cannot be checked, so it is not used |
-| Shims | Manual and Info directories are added when every command of a tool that the shell finds is a mise shim. A directory change queries mise again while such a tool or mise's shims directory is on `PATH`; with shims elsewhere and no active tool, run `refresh-mise`. Such commands get no package completion |
+| Shims | Manual and Info directories are added when every command of a tool that the shell finds is a mise shim. A directory change queries mise once while such a tool or mise's shims directory is on `PATH`, also when other tools run from `PATH`; with shims in another directory and no tool that runs through them yet, run `refresh-mise`. Such commands get no package completion |
 | Zsh before 5.4 | No package completions, because ownership needs `functions_source` |
 
 To check the state, run `mise-status`. To remove the additions from one shell,

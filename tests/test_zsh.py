@@ -3863,15 +3863,21 @@ prompt; show same; refresh-mise >/dev/null; show refreshed
 
         # With mise's shims directory on PATH, the directory counts also where
         # no tool is active, so the shell can start there or pass through such
-        # a directory. Where an installation runs from PATH, as with
-        # activation, a directory change within the same tools queries
-        # nothing. Your own entries stay.
+        # a directory, and next to installations that run from PATH: a
+        # directory change queries once, also within the same tools, and finds
+        # a tool that starts to run through the shims there. Without the shims
+        # on PATH, a directory change within the same tools queries nothing.
+        # Your own entries stay.
         self.env['MISE_DATA_DIR'] = str(self.mise_root)
         (self.home / '.zshenv.path').write_text('MANPATH=/user/man:\n')
         empty = self.mise_project(self.work / 'empty', extra_path=(shims,), data={})
         one = self.mise_project(self.work / 'one', extra_path=(shims,), data={'zig': [entry(old)]})
         active = self.mise_project(self.work / 'active', extra_path=(old / 'bin', shims), data={'zig': [entry(old)]})
         self.mise_project(active / 'sub', extra_path=(old / 'bin', shims), data={'zig': [entry(old)]})
+        # The same PATH, but fd now runs through its shim.
+        self.mise_project(active / 'fd', extra_path=(old / 'bin', shims), data={'zig': [entry(old)], 'fd': [entry(fd)]})
+        direct = self.mise_project(self.work / 'direct', extra_path=(old / 'bin',), data={'zig': [entry(old)]})
+        self.mise_project(direct / 'sub', extra_path=(old / 'bin',), data={'zig': [entry(old)]})
         self.mise_log.unlink()
         result = self.run_command([self.zsh, '-dic', PROMPT + '''
 show() { print -r -- "$1: $MANPATH $INFOPATH $(calls ls)"; }
@@ -3881,17 +3887,26 @@ cd "$2"; prompt; show one
 cd "$1"; prompt; show left
 cd "$3"; prompt; show two
 cd "$4"; prompt; show active
-cd sub; prompt; show sub
+cd sub; prompt; prompt; show sub
+cd ../fd; prompt; show fd
+cd ..; prompt; prompt; show without
+cd "$5"; prompt; show direct
+cd sub; prompt; prompt; show direct-sub
 cd "$1"; prompt; show back
-''', 'startup', *map(str, (empty, one, two, active))])
+''', 'startup', *map(str, (empty, one, two, active, direct))])
+        zig1 = f'/user/man:zig/1.0/share/man: {info}:zig/1.0/share/info:'
         self.assertEqual(result.stdout.replace(f'{self.mise_root}/installs/', '').splitlines(), [
             f'empty: /user/man: {info}: 2', f'unchanged: /user/man: {info}: 2',
-            f'one: /user/man:zig/1.0/share/man: {info}:zig/1.0/share/info: 3',
+            f'one: {zig1} 3',
             f'left: /user/man: {info}: 4',
             f'two: /user/man:zig/2.0/share/man: {info}:zig/2.0/share/info: 5',
-            f'active: /user/man:zig/1.0/share/man: {info}:zig/1.0/share/info: 6',
-            f'sub: /user/man:zig/1.0/share/man: {info}:zig/1.0/share/info: 6',
-            f'back: /user/man: {info}: 7',
+            f'active: {zig1} 6',
+            f'sub: {zig1} 7',
+            f'fd: /user/man:zig/1.0/share/man:fd/1.0/share/man: {info}:zig/1.0/share/info:fd/1.0/share/info: 8',
+            f'without: {zig1} 9',
+            f'direct: {zig1} 10',
+            f'direct-sub: {zig1} 10',
+            f'back: /user/man: {info}: 11',
         ])
         (self.home / '.zshenv.path').unlink()
 
