@@ -718,8 +718,13 @@ function __dotfiles_mise_self()
 	_dotfiles_mise[self]='' _dotfiles_mise[self_id]=''
 	[[ $mode == off ]] || _dotfiles_mise[self_id]=$identity
 	[[ $mode != off && -z ${_comps[mise]-} ]] || return 0
-	# Without compdef nothing new is registered; the caller reports it.
-	(( $+functions[compdef] && $+_comps )) || return 0
+	# Without compdef nothing new is registered; the caller reports it. An
+	# owned _mise that another mapping still uses stays this shell's, with no
+	# file identity, so that a reconciliation with compdef replaces it.
+	if (( ! ( $+functions[compdef] && $+_comps ) )); then
+		(( ! owned || ! $+functions[_mise] )) || _dotfiles_mise[self]=$functions[_mise] _dotfiles_mise[self_id]=''
+		return 0
+	fi
 	# Another _mise stays; an owned one that another mapping uses is replaced.
 	(( ! $+functions[_mise] || owned )) || return 0
 	functions[_mise]='__dotfiles_mise_complete "$@"'
@@ -858,17 +863,20 @@ function __dotfiles_mise_natives_known()
 # Reconcile the completion for mise, which needs no discovery, and the package
 # completions of the last verified discovery. Registering needs compdef, but
 # what this shell owns and no longer wants is released also without it.
+# Without compdef, force is a normal reconciliation: what can be registered
+# again is not released first, while stale completions still go.
 function __dotfiles_mise_completions()
 {
 	local command
 	local -a fields
 	local -A want
 	local -i requested=0 registrable=$(( $+functions[compdef] && $+_comps ))
+	local -i force=$(( $1 && registrable ))
 	# __dotfiles_mise_reasons reports a missing compdef while completions are on.
 	__dotfiles_mise_off DOTFILES_MISE_COMPLETIONS || [[ -z $_dotfiles_mise[exe] ]] || requested=1
 	if (( ! requested )); then
 		__dotfiles_mise_self off
-	elif (( $1 )); then
+	elif (( force )); then
 		__dotfiles_mise_self force
 	else
 		__dotfiles_mise_self on
@@ -879,7 +887,7 @@ function __dotfiles_mise_completions()
 		__dotfiles_mise_static
 	fi
 	for command in ${(k)_dotfiles_mise_comps}; do
-		if (( ! $1 )) && [[ ${want[$command]-} == "$_dotfiles_mise_comps[$command]" ]] &&
+		if (( ! force )) && [[ ${want[$command]-} == "$_dotfiles_mise_comps[$command]" ]] &&
 				__dotfiles_mise_owned "$command"; then
 			unset "want[$command]"
 		else
@@ -1287,7 +1295,11 @@ if (( ! $+functions[refresh-mise] && ! $+aliases[refresh-mise] &&
 		_dotfiles_mise[parser]=unknown
 		__dotfiles_mise_path_restore MANPATH
 		__dotfiles_mise_path_restore INFOPATH
-		__dotfiles_mise_refresh "$force" "refresh-mise${${force:#0}:+ --force}"
+		local label="refresh-mise${${force:#0}:+ --force}"
+		# Without compdef, --force registers nothing again, which the result says.
+		(( ! force || ( $+functions[compdef] && $+_comps ) )) ||
+			label+=' without compdef, so nothing was registered again'
+		__dotfiles_mise_refresh "$force" "$label"
 		__dotfiles_mise_owned_paths MANPATH
 		man=("${reply[@]}")
 		__dotfiles_mise_owned_paths INFOPATH

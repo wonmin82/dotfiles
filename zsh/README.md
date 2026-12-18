@@ -958,7 +958,15 @@ completions are on, but it still releases what it owns and no longer wants,
 such as after a failed query in another environment or with completions
 turned off: it removes the mapping's `_comps` entry as `compdef -d` does and
 unloads an unused function. Without `_comps` it cannot check a mapping and
-removes nothing. While completions are off or no executable is verified,
+removes nothing. Without `compdef`, `refresh-mise --force` cannot register
+anything again, so it works like `refresh-mise`: the completion for mise of
+the same executable and the package completions of the current or kept
+discovery stay, while those of another executable, another environment,
+turned-off completions or an unverified executable go. It returns 1, and
+`mise-status` shows that nothing was registered again. A `_mise` that another
+command still uses stays and is replaced at the first reconciliation with
+`compdef`. Once `compdef` is back, `refresh-mise --force` registers again as
+usual. While completions are off or no executable is verified,
 `_mise` generates nothing, also for another command that still uses it.
 
 mise registers the completions of packslip tools itself, in its own hook.

@@ -3828,6 +3828,49 @@ print -r -- "self: $_dotfiles_mise[self_map] ${_comps[custom-mise]-none} $(calls
                     f'self: 0 {"_mise" if shared else "none"} 0'], result.stderr)
         (self.home / '.zshenv.path').unlink()
 
+    def test_mise_force_without_compdef_keeps_valid_completions(self):
+        # R70: without compdef, refresh-mise --force cannot register anything
+        # again, so it keeps the completions that still pass their checks and
+        # removes only stale ones. With compdef back, --force works as before.
+        self.mise_fixture()
+        project = self.mise_project(self.work / 'project', self.mise_install('zig', '1.0'))
+        (project / '.fixture-native-comp').write_text('native-tool')
+        other = self.mise_copy(self.work / 'other mise/mise')
+        helpers = PROMPT + r'''
+show() { print -r -- "$1: $(mise-status | sed -n 's/^mise integration: //p;s/^last discovery: //p;s/^mise completion: //p' | tr '\n' '|')${_comps[mise]-none} ${${functions[_mise]-none}//[[:space:]]/} ${_comps[zig]-none} ${${functions[_zig]-none}//[[:space:]]/} ${_comps[custom-mise]-none} ${_comps[user-cmd]-none} ${_comps[native-tool]-none} $(calls completion)"; }
+activate() { eval "$(MISE_ACTIVATE_SHIMS=false "$1" activate zsh)"; prompt; }
+compdef _files user-cmd; compdef _mise custom-mise
+cd "$1"; prompt; _zig; '''
+        bootstrap = '__dotfiles_mise_complete"$@"'
+        for name, before, body, generated in (
+            ('lazy', '', bootstrap, 0), ('generated', '_mise; ', 'REPLY=mise-ok', 1),
+        ):
+            with self.subTest(mise=name):
+                self.mise_log.unlink(missing_ok=True)
+                result = self.run_command([self.zsh, '-dic', helpers + before + r'''show start
+functions[test_compdef]=$functions[compdef]; unfunction compdef
+refresh-mise --force >/dev/null 2>&1; print -r -- "force $?"; show kept
+mise-status | sed -n 's/^last refresh: //p'
+# The same environment and executable keep their completions after a failed query.
+touch .fixture-fail; refresh-mise --force >/dev/null 2>&1; show failed
+command rm .fixture-fail
+# Another executable: its completion for mise cannot be kept, a shared _mise stays.
+activate "$2"; show changed
+functions[compdef]=$functions[test_compdef]; refresh-mise --force >/dev/null; print -r -- "force $?"; show restored
+''', 'startup', str(project), str(other)])
+                kept = f'_mise {body} _zig REPLY=zig-1.0 _mise _files _native_native-tool {generated}'
+                self.assertEqual(result.stdout.splitlines(), [
+                    f'start: active|valid|dotfiles|{kept}',
+                    'force 1', f'kept: degraded|valid|dotfiles|{kept}',
+                    'refresh-mise --force without compdef, so nothing was registered again: valid',
+                    f'failed: failed|failed|dotfiles|{kept}',
+                    # The shared _mise stays, for no file, until compdef can replace it.
+                    f'changed: degraded|valid|unmapped|none {body} _zig REPLY=zig-1.0 _mise _files _native_native-tool '
+                    f'{generated}',
+                    'force 0',
+                    f'restored: active|valid|dotfiles|_mise {bootstrap} _zig builtinautoload-XU _mise _files '
+                    f'_native_native-tool {generated}'], result.stderr)
+
     def test_mise_native_completions_take_precedence(self):
         self.mise_fixture()
         old, new = self.mise_install('zig', '1.0'), self.mise_install('zig', '2.0')
