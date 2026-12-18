@@ -789,7 +789,14 @@ resource from an earlier executable; its own entries and completions are
 removed, and yours and mise's stay. A new activation selects and checks the
 executable again at the next prompt, and only one that passes reconciles the
 resources, once. A failed check keeps the restricted state without another
-diagnostic. Changing only `DOTFILES_MISE_BIN` is not watched: `refresh-mise`
+diagnostic. The same restricted state follows when an executable that was
+already selected no longer passes the trust check or cannot be identified at a
+reconciliation or `refresh-mise`, for example after its permissions changed or
+an untrusted file replaced it at the same path. A path alone is no verified
+executable: no query, parser or completion generation runs, the resources of
+the earlier queries are removed, and the state is `degraded`, not `failed`,
+because no query ran. Unchanged prompts check nothing until a new activation
+or `refresh-mise` verifies the executable again. Changing only `DOTFILES_MISE_BIN` is not watched: `refresh-mise`
 always selects again from the activation, also after dotfiles activated mise,
 and checks the current `DOTFILES_MISE_BIN` and its links, so a changed
 setting is reported there and a corrected one recovers. `--force` does not

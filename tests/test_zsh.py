@@ -3607,11 +3607,95 @@ print -r -- "deactivated: ${_dotfiles_mise[good]:-none}"
             'other: /user/man: none _files 6 failed refresh-mise: failed',
             f'recorded: {zig_man} _zig _files 7 active refresh-mise: valid',
             f'recorded-kept: {zig_man} _zig _files 8 failed refresh-mise: failed, kept 1 of 1 verified installations',
-            'untrusted: /user/man: none _files 9 failed prompt: failed',
+            # Since R61 this is a failed verification, not a failed query.
+            'untrusted: /user/man: none _files 9 degraded prompt: unavailable',
             'unverified: /user/man: none _files 9 degraded refresh-mise: unavailable',
             f'trusted: {zig_man} _zig _files 10 active refresh-mise: valid',
             'deactivated: none',
         ], result.stderr)
+        (self.home / '.zshenv.path').unlink()
+
+    def test_mise_unverifiable_executable_stops_reconciliation(self):
+        # R61: an executable whose trust or identity check fails at a
+        # reconciliation is no verified executable, even though its path stays.
+        self.mise_fixture()
+        self.mise_parser(log=True)
+        project = self.mise_project(self.work / 'project', self.mise_install('zig', '1.0'))
+        (project / '.fixture-native-comp').write_text('native-tool')
+        (self.home / '.zshenv.path').write_text('MANPATH=/user/man:\n')
+        untrusted = self.mise_copy(self.work / 'copies/untrusted')
+        untrusted.write_text(untrusted.read_text().replace(
+            'supplemental() {', 'printf "%s\\n" untrusted-ran >> "$TEST_MISE_LOG"\nsupplemental() {', 1))
+        trusted = self.mise_copy(self.work / 'copies/trusted')
+        self.env.update(TEST_MISE_PATH=str(self.mise), TEST_COPIES=str(self.work / 'copies'))
+        helpers = PROMPT + r'''
+mark() { print -r -- "-- $1" >> "$TEST_MISE_LOG"; }
+show() { print -r -- "$1: $(mise-status | sed -n 's/^mise integration: //p;s/^last discovery: //p' | tr '\n' ' ')${MANPATH//$TEST_MISE_ROOT\/installs\//} ${_comps[zig]-none} ${_comps[mise]-none} ${+functions[_mise]} ${_comps[user-cmd]-none} ${_comps[native-tool]-none} ${_dotfiles_mise[good]:+evidence}"; }
+replace() { command cp -- "$TEST_COPIES/$1" "$TEST_MISE_PATH.new" && command chmod "$2" "$TEST_MISE_PATH.new" &&
+    command mv -f -- "$TEST_MISE_PATH.new" "$TEST_MISE_PATH"; }
+compdef _files user-cmd
+cd "$1"; prompt; show start
+'''
+        discovery = ['mise <ls> <--current> <--installed> <--json>', 'parser']
+
+        def sections():
+            found = re.findall(r'(.*?)-- (\w+)\n', self.mise_log.read_text(), re.S)
+            return {name: [line for line in body.splitlines() if line != 'mise <hook-env>'] for body, name in found}
+
+        healthy = 'active valid /user/man:zig/1.0/share/man: _zig _mise 1 _files _native_native-tool evidence'
+        restricted = 'degraded unavailable /user/man: none none 0 _files _native_native-tool '
+        # A simulated identity failure: the file still passes the trust check.
+        result = self.run_command([self.zsh, '-dic', helpers + r'''
+functions[test_identity]=$functions[__dotfiles_mise_identity]
+__dotfiles_mise_identity() { print -r -- identity >> "$TEST_MISE_LOG"; REPLY=; return 1; }
+mark start
+DOTFILES_MISE_INFOPATH=yes; prompt; show simulated
+mark simulated
+prompt; prompt; show repeated
+mark repeated
+refresh-mise --force >/dev/null 2>&1; print -r -- "force $?"
+mark force
+functions[__dotfiles_mise_identity]=$functions[test_identity]
+prompt; show unchanged
+mark unchanged
+refresh-mise >/dev/null; print -r -- "refresh $?"; show recovered
+mark recovered
+''', 'startup', str(project)])
+        self.assertEqual(result.stdout.splitlines(), [
+            f'start: {healthy}', f'simulated: {restricted}', f'repeated: {restricted}', 'force 1',
+            f'unchanged: {restricted}', 'refresh 0', f'recovered: {healthy}'], result.stderr)
+        found = sections()
+        self.assertEqual(found['simulated'], ['identity'])
+        self.assertEqual(found['repeated'], [])
+        self.assertEqual(found['force'], ['identity'])
+        self.assertEqual(found['unchanged'], [])
+        self.assertEqual(found['recovered'], discovery)
+        self.assertEqual(result.stderr.count('can no longer be verified as a trusted file'), 1, result.stderr)
+
+        # A real trust failure, and an untrusted file at the same path, never run.
+        self.mise_log.unlink()
+        result = self.run_command([self.zsh, '-dic', helpers + r'''
+mark start
+command chmod o+w "$TEST_MISE_PATH"; DOTFILES_MISE_INFOPATH=yes; prompt; show writable
+prompt; prompt
+mark writable
+command chmod o-w "$TEST_MISE_PATH"; refresh-mise >/dev/null; show fixed
+mark fixed
+replace untrusted 777; DOTFILES_MISE_INFOPATH=no; prompt; show replaced
+refresh-mise --force >/dev/null 2>&1; _mise 2>/dev/null; prompt
+mark replaced
+replace trusted 755; refresh-mise >/dev/null; show recovered
+mark recovered
+''', 'startup', str(project)])
+        self.assertEqual(result.stdout.splitlines(), [
+            f'start: {healthy}', f'writable: {restricted}', f'fixed: {healthy}', f'replaced: {restricted}',
+            f'recovered: {healthy}'], result.stderr)
+        found = sections()
+        self.assertEqual(found['writable'], [])
+        self.assertEqual(found['fixed'], discovery)
+        self.assertEqual(found['replaced'], [])
+        self.assertEqual(found['recovered'], discovery)
+        self.assertNotIn('untrusted-ran', self.mise_log.read_text())
         (self.home / '.zshenv.path').unlink()
 
     def test_mise_native_completions_take_precedence(self):

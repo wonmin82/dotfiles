@@ -719,7 +719,8 @@ function __dotfiles_mise_self()
 # no _mise behind failed, whatever it returned, while a completion that finds
 # no candidates or returns nonzero did not. The result belongs to the
 # identity of the trusted file that runs now, which can differ from the one at
-# registration; a file that cannot be verified does not run. A failure
+# registration; a file that cannot be verified does not run, and nothing
+# runs while completions are off or no executable is verified. A failure
 # releases the mapping that this shell made, keeps a _mise that another
 # mapping uses, and stops further attempts until refresh-mise --force or
 # another or a changed executable file.
@@ -727,6 +728,9 @@ function __dotfiles_mise_complete()
 {
 	local script identity='' bootstrap=${functions[_mise]-} loaded
 	local -i ret owned=0
+	# Nothing is generated while the feature is off or no executable is
+	# verified, also for another command that still uses this function.
+	! __dotfiles_mise_off DOTFILES_MISE_COMPLETIONS && [[ -n $_dotfiles_mise[exe] ]] || return 1
 	(( ! _dotfiles_mise[self_failed] )) || return 1
 	# Until the script succeeds, count it as failed, so that a script that
 	# runs the bootstrap again does not generate again.
@@ -939,12 +943,25 @@ function __dotfiles_mise_refresh()
 	# executable file that this refresh runs.
 	__dotfiles_mise_signature base
 	signature=$REPLY
-	! __dotfiles_mise_identity "$_dotfiles_mise[exe]" || identity=$REPLY
+	if [[ -n $_dotfiles_mise[exe] ]]; then
+		if __dotfiles_mise_identity "$_dotfiles_mise[exe]"; then
+			identity=$REPLY
+		else
+			# A selected path alone is no verified executable. Treat it like a
+			# failed selection until a new activation or refresh-mise selects
+			# and checks one again.
+			_dotfiles_mise[note]="the mise executable $_dotfiles_mise[exe] can no longer be verified as a trusted file"
+			__dotfiles_mise_warn identity "$_dotfiles_mise[note], so dotfiles removes its mise resources and runs nothing. Fix it and run refresh-mise."
+			_dotfiles_mise[exe]='' _dotfiles_mise[source]=none
+		fi
+	fi
 	if __dotfiles_mise_all_off; then
 		_dotfiles_mise[discovery]=disabled _dotfiles_mise_installs=() _dotfiles_mise[good]=''
 	elif [[ -z $_dotfiles_mise[exe] ]]; then
 		# Without a verified executable nothing runs, and nothing that an
 		# earlier one found applies. The cleanup below removes its resources.
+		# This is no failed query, and the evidence of the last successful one
+		# is dropped, not replaced.
 		_dotfiles_mise[discovery]=unavailable _dotfiles_mise_installs=() _dotfiles_mise[good]=''
 	elif __dotfiles_mise_discover; then
 		__dotfiles_mise_signature base
