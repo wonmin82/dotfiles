@@ -111,7 +111,13 @@ skipped when mise, `man` or tmux is missing, and its `info` check is skipped
 without GNU `info`. The fixture's own completion registration stands in for
 mise's, so native completions are verified only with the fixture.
 The `mise-status` checks change recorded facts in the test shell to show
-that one classifier orders inactive, failed, degraded and pending discovery.
+that one classifier orders inactive, failed, degraded and pending discovery,
+and also start shells whose `compinit` fails, so that `compdef` is really
+missing. A failed executable identity is simulated by replacing the identity
+function in the test shell, separately from real trust failures through file
+permissions and an untrusted file at the same path. Other tests remove
+`compdef` after startup, and use empty, open and unreadable completion
+directories.
 Process completion presses Tab in a private tmux server with `ps` fixtures in
 the BSD, procps and BusyBox formats and without `ps`. Two shells in a private
 tmux server share commands through a temporary history file.
