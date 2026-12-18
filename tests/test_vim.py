@@ -1,6 +1,15 @@
 import re
+import sys
 
 from support import IsolatedTest, ROOT
+
+
+PLATFORM_ASSERTIONS = '''
+call assert_equal(['linux32', 'linux64', 'macos', 'synology', 'unix', 'win32', 'win64'],
+      \\ sort(keys(g:local_platform)))
+call assert_equal([0, 0, 0, 0, 0, 0, 1], sort(values(g:local_platform)))
+call assert_equal(g:local_platform, g:dotvim_platform)
+'''
 
 
 class VimRegression(IsolatedTest):
@@ -8,8 +17,18 @@ class VimRegression(IsolatedTest):
         super().setUp()
         self.vim = self.require_command('vim')
         self.run_installer('vim', '--force')
+        if sys.platform == 'darwin':
+            (self.bin / 'sw_vers').symlink_to('/usr/bin/sw_vers')
         self.local = self.home / '.vimrc.local'
-        self.local.write_text("let g:local_profile_seen = 'local'\nlet g:dotvim_auto_install_plugins = 0\n")
+        self.local.write_text('''\
+let g:local_profile_seen = 'local'
+let g:local_platform = copy(g:dotvim_platform)
+let g:dotvim_auto_install_plugins = 0
+''')
+        self.mock_command('git', '''\
+printf '%s\\n' "$@" >> "$HOME/git-calls"
+exit 99
+''')
 
     def run_vim(self, commands, *, vimrc=None):
         fixture = self.fixtures / 'assertions.vim'
@@ -22,6 +41,8 @@ qall!
 ''')
         error_file = self.fixtures / 'errors'
         trace = self.fixtures / 'vim-log'
+        error_file.unlink(missing_ok=True)
+        trace.unlink(missing_ok=True)
         self.env['ASSERTIONS'] = str(error_file)
         try:
             self.run_command([
@@ -29,34 +50,50 @@ qall!
                 '-u', str(vimrc or self.home / '.vimrc'), f'-V1{trace}', '-S', str(fixture),
             ])
         except AssertionError as error:
-            diagnostics = '\n'.join(path.read_text() for path in (error_file, trace) if path.exists())
+            diagnostics = '\n'.join(
+                path.read_text(errors='replace') for path in (error_file, trace) if path.exists()
+            )
             self.fail(f'{error}\n{diagnostics}')
+        self.assertFalse((self.home / 'git-calls').exists(), 'Vim invoked Git during offline startup')
 
     def test_local_files_and_missing_coc_after_force(self):
-        coc = self.home / '.vim/coc-settings.json'
-        coc.write_text('{"owned_by_me":true}\n')
+        user_files = {
+            self.local: self.local.read_text(),
+            self.home / '.vim/coc-settings.json': '{"owned_by_me":true}\n',
+            self.home / '.vim/coc.vim': '" User Coc mappings\n',
+        }
+        for directory in ('bundle', 'cache', 'UltiSnips', 'black', 'session', 'undo', 'swap', 'backup'):
+            user_files[self.home / '.vim_data' / directory / 'user-file'] = 'user data\n'
+        user_files[self.home / '.vim_data/viminfo'] = '# User viminfo\n'
+        for path, contents in user_files.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents)
         self.run_installer('vim', '--force')
-        self.assertEqual(coc.read_text(), '{"owned_by_me":true}\n')
-        self.run_vim('''
+        self.run_vim(PLATFORM_ASSERTIONS + '''
 call assert_equal('local', g:local_profile_seen)
 call assert_equal(expand('~/.vim/dotvim'), g:dotvim_root)
 call assert_equal(0, g:dotvim_coc_enabled)
 call assert_equal(2, exists(':ClangFormat'))
 call assert_equal(expand('~/.vim_data/session'), $SESSIONPATH)
 ''')
+        for path, contents in user_files.items():
+            self.assertEqual(path.read_text(), contents, path)
 
     def test_checkout_vimrc_loads_the_checkout_runtime(self):
         loader = self.work / 'checkout vimrc'
         loader.symlink_to(ROOT / 'vim/.vimrc')
         self.env['EXPECTED_RUNTIME'] = str(ROOT / 'vim/runtime')
-        self.run_vim('''
+        self.run_vim(PLATFORM_ASSERTIONS + '''
 call assert_equal($EXPECTED_RUNTIME, g:dotvim_root)
 call assert_equal('local', g:local_profile_seen)
+if executable('sw_vers')
+  call assert_equal(1, g:dotvim_platform.macos)
+endif
 call assert_equal(2, exists(':ClangFormat'))
 call assert_equal('g@', dotvim#format#start_operator())
 ''', vimrc=loader)
 
-    def test_available_plugin_manager_loads_without_fetching_plugins(self):
+    def use_dein_fixture(self):
         autoload = self.home / '.vim_data/bundle/dein.vim/autoload'
         autoload.mkdir(parents=True)
         (autoload / 'dein.vim').write_text('''
@@ -70,12 +107,130 @@ endfunction
 function! dein#end()
   let g:fixture_dein_loaded = 1
 endfunction
+function! dein#check_install()
+  call assert_report('unexpected Dein install check')
+  return 0
+endfunction
+function! dein#install()
+  call assert_report('unexpected Dein install')
+  return 0
+endfunction
+function! dein#update()
+  call assert_report('unexpected Dein update')
+endfunction
 ''')
+
+    def test_available_plugin_manager_loads_without_fetching_plugins(self):
+        self.use_dein_fixture()
         self.run_vim('''
 call assert_equal(1, g:fixture_dein_loaded)
 call assert_true(index(g:fixture_bundles, 'xolox/vim-session') >= 0)
 call assert_true(index(g:fixture_bundles, 'neoclide/coc.nvim') < 0)
 call assert_equal(2, exists(':DotVimInstall'))
+''')
+
+    def use_platform_fixtures(self):
+        paths = self.home / '.vim/dotvim/config/paths.vim'
+        source = paths.read_text()
+        self.env['PLATFORM_FIXTURES'] = str(self.fixtures)
+        for probe, replacement in (
+            ("has('win32')", "($FIXTURE_PLATFORM =~# '^win')"),
+            ("has('win64')", "($FIXTURE_PLATFORM ==# 'win64')"),
+            ("has('mac')", "($FIXTURE_PLATFORM ==# 'macos' || $FIXTURE_PLATFORM =~# '^win')"),
+            ("has('macunix')", '0'),
+            ("has('gui_macvim')", '0'),
+            ("'/proc'", "$PLATFORM_FIXTURES . '/proc'"),
+            ("'/etc/synouser.conf'", "$PLATFORM_FIXTURES . '/synouser.conf'"),
+            ("'/lib*/ld-linux*64.so.2'", "$PLATFORM_FIXTURES . '/lib*/ld-linux*64.so.2'"),
+            ("'/lib*/ld-linux*.so.2'", "$PLATFORM_FIXTURES . '/lib*/ld-linux*.so.2'"),
+        ):
+            self.assertIn(probe, source)
+            source = source.replace(probe, replacement)
+        # Redirect the removed probe too when running against the old runtime.
+        source = source.replace("'/etc/rpi-issue'", "$PLATFORM_FIXTURES . '/rpi-issue'")
+        paths.write_text(source)
+        (self.fixtures / 'proc').mkdir()
+        (self.fixtures / 'lib').mkdir()
+
+    def test_platform_selection_ignores_legacy_rpi_marker(self):
+        self.use_platform_fixtures()
+        self.use_dein_fixture()
+        loader32 = self.fixtures / 'lib/ld-linux.so.2'
+        loader64 = self.fixtures / 'lib/ld-linux-x86-64.so.2'
+        dsm = self.fixtures / 'synouser.conf'
+        rpi = self.fixtures / 'rpi-issue'
+        cases = [
+            ('unix', ()),
+            ('linux32', (loader32,)),
+            ('linux64', (loader32, loader64)),
+            ('synology', (loader32, loader64, dsm)),
+            ('macos', (loader32, loader64, dsm)),
+            ('win32', (loader32, loader64, dsm)),
+            ('win64', (loader32, loader64, dsm)),
+        ]
+        for platform, markers in cases:
+            for marker in (loader32, loader64, dsm):
+                marker.unlink(missing_ok=True)
+            for marker in markers:
+                marker.touch()
+            for legacy_marker in (False, True):
+                with self.subTest(platform=platform, legacy_marker=legacy_marker):
+                    if legacy_marker:
+                        rpi.touch()
+                    else:
+                        rpi.unlink(missing_ok=True)
+                    self.env['FIXTURE_PLATFORM'] = platform
+                    self.run_vim(PLATFORM_ASSERTIONS + '''
+call assert_equal([$FIXTURE_PLATFORM], keys(filter(copy(g:dotvim_platform), 'v:val == 1')))
+call assert_equal(1, g:fixture_dein_loaded)
+call assert_equal(v:version >= 700 && $FIXTURE_PLATFORM !=# 'synology',
+      \\ index(g:fixture_bundles, 'psf/black') >= 0)
+call assert_equal(v:version >= 704 && $FIXTURE_PLATFORM !=# 'synology',
+      \\ index(g:fixture_bundles, 'SirVer/ultisnips') >= 0)
+call assert_equal($FIXTURE_PLATFORM !=# 'synology',
+      \\ index(g:fixture_bundles, 'Shougo/vimproc.vim') >= 0)
+call assert_true(index(g:fixture_bundles, 'honza/vim-snippets') >= 0)
+call assert_match('MakeTagsAndCscope()', maparg('<leader>tg', 'n'))
+call assert_match('CleaningTagsAndCscope()', maparg('<leader>te', 'n'))
+''')
+
+    def test_black_and_ultisnips_vim_version_boundaries(self):
+        self.use_platform_fixtures()
+        self.use_dein_fixture()
+        self.env['FIXTURE_PLATFORM'] = ''
+        (self.fixtures / 'rpi-issue').touch()
+        plugins = self.home / '.vim/dotvim/config/plugins.vim'
+        source = plugins.read_text()
+        # Supply a version only to the conditions for these two declarations.
+        for repo in ('psf/black', 'SirVer/ultisnips'):
+            condition = rf"(if )v:version([^\n]*\n\s*call s:add\('{repo}'\))"
+            source, count = re.subn(condition, r"\g<1>str2nr($VIM_FIXTURE_VERSION)\2", source)
+            self.assertEqual(count, 1, repo)
+        plugins.write_text(source)
+        dsm = self.fixtures / 'synouser.conf'
+        for synology in (False, True):
+            if synology:
+                dsm.touch()
+            for version, black, ultisnips in (
+                (699, 0, 0), (700, 1, 0), (703, 1, 0), (704, 1, 1),
+            ):
+                with self.subTest(synology=synology, version=version):
+                    self.env['VIM_FIXTURE_VERSION'] = str(version)
+                    self.run_vim(f'''
+call assert_equal({int(synology)}, g:dotvim_platform.synology)
+call assert_equal({0 if synology else black}, index(g:fixture_bundles, 'psf/black') >= 0)
+call assert_equal({0 if synology else ultisnips}, index(g:fixture_bundles, 'SirVer/ultisnips') >= 0)
+''')
+
+    def test_disabling_plugins_skips_dein_and_declarations(self):
+        self.use_dein_fixture()
+        with self.local.open('a') as local:
+            local.write('let g:dotvim_disable_plugins = 1\n')
+        self.run_vim('''
+call assert_false(exists('g:fixture_bundles'))
+call assert_false(exists('g:fixture_dein_loaded'))
+call assert_equal(0, exists(':DotVimInstall'))
+call assert_equal(0, g:dotvim_coc_enabled)
 ''')
 
     def test_formatter_selects_profile_and_project_config_and_survives_failure(self):

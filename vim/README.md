@@ -61,6 +61,50 @@ vimrc, or review the project file before opting out of the sandbox in your
 personal vimrc with `let g:localvimrc_sandbox = 0`. Project files still require
 confirmation.
 
+### Migrating from the Raspbian platform flag
+
+Vim no longer has a dedicated Raspbian classification. Raspberry Pi OS follows
+the existing Linux 64-bit or 32-bit loader checks and falls back to Unix when
+neither matches. Vim ignores the legacy `/etc/rpi-issue` marker. The Synology
+DSM check still uses `/etc/synouser.conf` and takes precedence over Linux/Unix,
+including when the legacy marker is present.
+
+Black and UltiSnips are now eligible on the generic path under their existing
+Vim version gates (7.0+ and 7.4+, respectively). Both remain excluded on DSM.
+With automatic installation enabled, Dein can download these newly eligible
+bundles through its usual missing-plugin workflow. For offline startup, set
+`let g:dotvim_auto_install_plugins = 0` in `~/.vimrc.local`. With Dein present,
+`:DotVimInstall` installs missing bundles on demand. Actual plugin use depends
+on the installed Vim, Python and plugin versions and their runtime dependencies.
+Raspberry Pi OS uses the generic path with no native compatibility guarantee.
+
+Review local snippets that directly read `g:dotvim_platform.raspbian` before
+upgrading. The key has been removed. Drop the old predicate if the generic
+behavior fits, check the existing Linux/Unix keys for generic behavior, or use
+your own local policy for Raspberry Pi-specific settings. A dictionary `get()`
+with a default avoids a missing-key error and cannot identify Raspberry Pi OS.
+
+The existing explicit `<leader>tg` and `<leader>te` mappings now follow the
+generic tags/cscope path on Raspberry Pi OS. They call `MakeTagsAndCscope()`
+and `CleaningTagsAndCscope()`, respectively. Generation uses the existing
+`make`, `ctags` and `cscope` workflow and needs the relevant tools and write
+permissions. Explicit cleanup can remove tags and cscope database files.
+These mappings run on request.
+
+To upgrade an installed configuration, preview the managed file changes and
+then apply them from the checkout.
+
+```sh
+./install-vim-config.sh --force --dry-run
+./install-vim-config.sh --force
+```
+
+For rollback, restore the previous managed Vim revision using the same
+installer policy or restore the previous managed files from the upgrade backup.
+Personal `~/.vimrc.local`, `~/.vim/coc-settings.json`, and `~/.vim/coc.vim`
+stay in place, along with bundles, caches, UltiSnips snippets, Black virtualenvs,
+sessions, viminfo, undo, swap, and Vim backups in `~/.vim_data`.
+
 ## Search, navigation and sessions
 
 Install fzf and ripgrep separately to enable the modern search paths. With
