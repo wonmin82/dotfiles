@@ -110,6 +110,8 @@ real earlier activation, and Tab completion in a private tmux server. It is
 skipped when mise, `man` or tmux is missing, and its `info` check is skipped
 without GNU `info`. The fixture's own completion registration stands in for
 mise's, so native completions are verified only with the fixture.
+The `mise-status` checks change recorded facts in the test shell to show
+that one classifier orders inactive, failed, degraded and pending discovery.
 Process completion presses Tab in a private tmux server with `ps` fixtures in
 the BSD, procps and BusyBox formats and without `ps`. Two shells in a private
 tmux server share commands through a temporary history file.

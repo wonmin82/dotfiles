@@ -909,8 +909,8 @@ it comes from Zsh, a package manager, mise or you.
   Pattern, key binding and service declarations are skipped, and so is a
   directory with `#autoload` helper files. Earlier installations on `PATH`
   come first. A command that runs through a mise shim gets no package
-  completion, while the manual and Info directories of its installation are
-  still added.
+  completion, and the completion directories of such an installation are not
+  read, while its manual and Info directories are still added.
 
 `fpath`, `compinit` and the completion dump stay unchanged. When the active
 version changes, a feature is turned off, the executable changes or mise
@@ -1010,12 +1010,24 @@ Both commands derive the state from the same facts of the shell:
 
 | State | Meaning |
 | --- | --- |
-| `active` | mise is active and every enabled feature works |
-| `degraded` | mise is active, but a limitation applies, such as an unverified executable, no hook boundary, no parser, an installation that the shell does not run, a failed completion for mise or skipped package completions |
-| `failed` | Activation failed, no trusted executable exists, or the last query of the active tools failed |
+| `active` | mise is active and every enabled feature works. Until the first prompt of a shell whose activation did not select the initial tools, `mise-status` shows `active (initial discovery pending)` |
+| `degraded` | mise is active, but a limitation applies: an unverified executable, no hook boundary or parser while a feature is on, an installation that could not be verified or that the shell does not run, a failed completion for mise, or a requested completion that could not be added |
+| `failed` | Activation failed, no trusted executable exists for a new activation, or the last query of the active tools failed, also when the verified installations were kept |
 | `inactive` | mise was deactivated |
 
-Settings that you turn off and tools without resources are no limitation.
+A requested completion that could not be added is one that `compaudit`
+rejects with its directory, a file that everyone can write, that cannot be
+read or that leads out of its installation, an unsupported declaration or a
+directory with helper files, a function name that is already taken while
+nothing else completes the command, a failed `autoload` or `compdef`, or a
+missing `compdef`. `mise-status` lists them under `skipped`, and each refresh
+checks again, so a fixed problem clears at the next reconciliation or
+`refresh-mise`. Settings that you turn off, tools without resources,
+completions that you, Zsh, a package manager or mise already provide, other
+file names, and commands that run through shims or outside the installation
+are no limitation. With all three features off, a missing parser or hook
+boundary is no limitation either, while an unverified executable still is. A
+pending initial discovery never hides a failure or limitation.
 `refresh-mise` prints the state and returns 0 when it is `active`, 1 otherwise
 with the reasons, and 2 for invalid arguments. It selects the executable again
 from the activation and checks `DOTFILES_MISE_BIN`. It never installs or

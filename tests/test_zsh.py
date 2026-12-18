@@ -2789,12 +2789,13 @@ print -r -- "before: $(calls ls) ${+functions[__dotfiles_python_environment]}"
 prompt; prompt
 print -r -- "after: $(calls ls) $_dotfiles_mise[discovery]"
 '''])
+        # Until then, the healthy integration reports its pending discovery.
         self.assertEqual(result.stdout.splitlines(), [
             '__dotfiles_mise_before _mise_hook __dotfiles_mise_after | '
             '__dotfiles_mise_before _mise_hook __dotfiles_mise_after | 0',
-            'mise integration: active', f'executable: {self.mise} (from PATH)',
+            'mise integration: active (initial discovery pending)', f'executable: {self.mise} (from PATH)',
             'activation: dotfiles, initial environment: deferred, MISE_ACTIVATE_SHIMS=false',
-            'update boundary: verified', 'last discovery: not run', 'before: 0 1', 'after: 1 empty'])
+            'update boundary: verified', 'last discovery: pending', 'before: 0 1', 'after: 1 empty'])
 
         # Without a recognized hook, only startup and refresh-mise update the resources.
         self.env['TEST_MISE_LAYOUT'] = 'nohooks'
@@ -2940,9 +2941,11 @@ show; prompt; show
         (self.home / '.zshenv.path').write_text(activate.format('mise'))
         self.env['TEST_MISE_VERSION'] = 'fail'
         result = self.run_command([self.zsh, '-dic', status])
-        before = ['mise integration: active', f'executable: {self.mise} (from activation)',
+        before = [f'executable: {self.mise} (from activation)',
                   'activation: existing, initial environment: unknown, MISE_ACTIVATE_SHIMS=unset']
-        self.assertEqual(result.stdout.splitlines(), [*before, 'last discovery: not run', *before, 'last discovery: empty'])
+        self.assertEqual(result.stdout.splitlines(), [
+            'mise integration: active (initial discovery pending)', *before, 'last discovery: pending',
+            'mise integration: active', *before, 'last discovery: empty'])
         self.assertEqual((len(self.mise_calls('activate')), result.stderr), (1, ''))
         del self.env['TEST_MISE_VERSION']
 
@@ -3703,6 +3706,9 @@ print -r -- "eps: $_comps[eps] ${functions[_eps]//[[:space:]]} solo: ${+_comps[s
             '  unsupported completion declaration in bad/1.0/share/zsh/site-functions/_bad4',
             '  unsupported completion declaration in bad/1.0/share/zsh/site-functions/_bad5',
             '  insecure completion directory worldw/1.0/share/zsh/site-functions',
+            # Files that are skipped for security are reported too.
+            '  insecure, unreadable or outside completion file writable/1.0/share/zsh/site-functions/_writable',
+            '  insecure, unreadable or outside completion file outside/1.0/share/zsh/site-functions/_outside',
             '  helper/1.0/share/zsh/site-functions, which needs completion helpers',
             '  the gamma completion, because _gamma already exists',
             'loaded zig-0.1.0',
@@ -3849,6 +3855,136 @@ DOTFILES_MISE_COMPLETIONS=true; refresh-mise >/dev/null; print -r -- "$_comps[mi
 DOTFILES_MISE_COMPLETIONS=0; refresh-mise >/dev/null 2>&1; print -r -- "${_comps[mise]-none} ${+functions[_mise]}"
 '''])
         self.assertEqual(result.stdout.splitlines(), ['none', '_mise', 'none 0'])
+
+    def test_mise_status_reports_real_limits_and_pending_discovery(self):
+        self.mise_fixture()
+        healthy = self.mise_project(self.work / 'healthy', self.mise_install('zig', '1.0'))
+        open_dir = self.mise_install('zig', '2.0')
+        (open_dir / 'share/zsh/site-functions').chmod(0o777)
+        insecure = self.mise_project(self.work / 'insecure', open_dir)
+        bad = self.mise_install('bad', '1.0', completion=False)
+        (bad / 'share/zsh/site-functions').mkdir(parents=True)
+        (bad / 'share/zsh/site-functions/_bad').write_text("#compdef -p 'bad*'\n")
+        unsupported = self.mise_project(self.work / 'unsupported', bad)
+        helper = self.mise_install('helper', '1.0')
+        (helper / 'share/zsh/site-functions/_helper_util').write_text('#autoload\n')
+        helpers = self.mise_project(self.work / 'helpers', helper)
+        plain = self.mise_project(self.work / 'plain', self.mise_install('plain', '1.0', completion=False))
+        # A tool that runs through a shim gets no package completion, so its
+        # insecure completion directory is not read.
+        shims = self.mise_root / 'shims'
+        shims.mkdir()
+        (shims / 'shimmed').symlink_to(self.mise)
+        shimmed = self.mise_install('shimmed', '1.0')
+        (shimmed / 'share/zsh/site-functions').chmod(0o777)
+        through = self.mise_project(self.work / 'through shims', extra_path=(shims,),
+                                    data={'shimmed': [self.mise_entry(shimmed)]})
+        state = PROMPT + '''
+state() { print -r -- "$1: $(mise-status | sed -n 's/^mise integration: //p') $_dotfiles_mise[limits] ${(j:,:)${(@)_dotfiles_mise_notes//$TEST_MISE_ROOT\\/installs\\//}}"; }
+'''
+        result = self.run_command([self.zsh, '-dic', state + '''
+for name in healthy insecure unsupported helpers plain through; do cd "$1"; shift; prompt; state $name; done
+command chmod 755 "$TEST_MISE_ROOT/installs/zig/2.0/share/zsh/site-functions"; cd ../insecure; prompt
+refresh-mise >/dev/null; state fixed
+''', 'startup', *map(str, (healthy, insecure, unsupported, helpers, plain, through))])
+        self.assertEqual(result.stdout.splitlines(), [
+            'healthy: active 0 ',
+            'insecure: degraded 1 insecure completion directory zig/2.0/share/zsh/site-functions',
+            'unsupported: degraded 1 unsupported completion declaration in bad/1.0/share/zsh/site-functions/_bad',
+            'helpers: degraded 1 helper/1.0/share/zsh/site-functions, which needs completion helpers',
+            'plain: active 0 ', 'through: active 0 ', 'fixed: active 0 '], result.stderr)
+
+        # A function-name conflict without another completion, a failed
+        # autoload or compdef, and a missing compdef limit what was requested.
+        # Your own mapping, turned-off completions and the fix are no limit.
+        result = self.run_command([self.zsh, '-dic', state + '''
+cd "$1"; prompt; state start
+compdef -d zig; _zig() { REPLY=user; }; refresh-mise --force >/dev/null 2>&1; state conflict
+unfunction _zig; refresh-mise >/dev/null; state fixed
+autoload() { [[ ${@[-1]} == */_zig ]] && return 1; builtin autoload "$@"; }
+refresh-mise --force >/dev/null 2>&1; state autoload
+unfunction autoload; refresh-mise >/dev/null; state fixed
+functions[test_compdef]=$functions[compdef]
+compdef() { [[ $1 == (_zig|_mise) ]] && return 1; test_compdef "$@"; }
+refresh-mise --force >/dev/null 2>&1; state compdef
+functions[compdef]=$functions[test_compdef]; refresh-mise --force >/dev/null; state fixed
+unfunction compdef; refresh-mise >/dev/null 2>&1; state missing
+DOTFILES_MISE_COMPLETIONS=off; prompt; state off
+functions[compdef]=$functions[test_compdef]; DOTFILES_MISE_COMPLETIONS=on; prompt; state on
+compdef _files zig; refresh-mise --force >/dev/null; state precedence
+''', 'startup', str(healthy)])
+        self.assertEqual(result.stdout.splitlines(), [
+            'start: active 0 ',
+            'conflict: degraded 1 the zig completion, because _zig already exists',
+            'fixed: active 0 ',
+            f'autoload: degraded 1 the zig completion, because {self.mise_root}/installs/zig/1.0/share/zsh/'
+            'site-functions/_zig could not be autoloaded'.replace(f'{self.mise_root}/installs/', ''),
+            'fixed: active 0 ',
+            'compdef: degraded 2 the completion for mise, because compdef failed,'
+            'the zig completion, because compdef failed',
+            'fixed: active 0 ',
+            'missing: degraded 1 the completions, because compinit did not define compdef',
+            'off: active 0 ', 'on: active 0 ', 'precedence: active 0 '], result.stderr)
+
+        # A missing parser or hook boundary matters only while a feature is on,
+        # but an unverified executable stays a limitation.
+        (self.home / '.local/bin/python3').unlink()
+        result = self.run_command([self.zsh, '-dic', state + '''
+cd "$1"; prompt; state parser
+DOTFILES_MISE_MANPATH=off DOTFILES_MISE_INFOPATH=off DOTFILES_MISE_COMPLETIONS=off; prompt; state off
+''', 'startup', str(healthy)])
+        self.assertEqual(result.stdout.splitlines(), ['parser: degraded 0 ', 'off: active 0 '])
+        self.mise_parser(log=True)
+        self.env['TEST_MISE_LAYOUT'] = 'nohooks'
+        result = self.run_command([self.zsh, '-dic', state + '''
+state hooks
+DOTFILES_MISE_MANPATH=off DOTFILES_MISE_INFOPATH=off DOTFILES_MISE_COMPLETIONS=off; refresh-mise >/dev/null; state off
+'''])
+        self.assertEqual(result.stdout.splitlines(), ['hooks: degraded 0 ', 'off: active 0 '])
+        (self.home / '.zshenv.path').write_text(
+            '[[ ! -o interactive ]] || eval "$(MISE_ACTIVATE_SHIMS=false mise activate zsh)"\n'
+            'DOTFILES_MISE_MANPATH=off DOTFILES_MISE_INFOPATH=off DOTFILES_MISE_COMPLETIONS=off\n')
+        self.env['DOTFILES_MISE_BIN'] = str(self.mise_copy(self.work / 'other/mise'))
+        self.env['TEST_MISE_LAYOUT'] = 'modern'
+        result = self.run_command([self.zsh, '-dic', state + 'prompt; state unverified'])
+        self.assertEqual(result.stdout.splitlines(), ['unverified: degraded 0 '])
+        del self.env['DOTFILES_MISE_BIN']
+        (self.home / '.zshenv.path').unlink()
+
+        # DR09: the initial pending discovery shows only for an otherwise
+        # healthy integration. One classifier decides, and mise-status starts
+        # no process and changes nothing.
+        self.env['TEST_MISE_LAYOUT'] = 'legacy'
+        self.mise_log.unlink()
+        result = self.run_command([self.zsh, '-dic', state + '''
+snapshot() { typeset -p _dotfiles_mise _dotfiles_mise_notes _dotfiles_mise_installs; print -r -- $MANPATH $INFOPATH; }
+check() {
+    local before=$(snapshot) calls=$(wc -l < "$TEST_MISE_LOG")
+    print -r -- "$1: $(mise-status | sed -n 's/^mise integration: //p;s/^last discovery: //p' | tr '\\n' ' ')"
+    [[ $before == "$(snapshot)" && $calls == "$(wc -l < "$TEST_MISE_LOG")" ]] || print -r -- "$1 changed"
+}
+check healthy
+_dotfiles_mise[limits]=1; check limited; _dotfiles_mise[limits]=0
+_dotfiles_mise[self_failed]=1; check completion; _dotfiles_mise[self_failed]=0
+exe=$_dotfiles_mise[exe]; _dotfiles_mise[exe]='' _dotfiles_mise[note]=unverified; check identity; _dotfiles_mise[exe]=$exe
+_dotfiles_mise[boundary]=unavailable; check boundary; _dotfiles_mise[boundary]=verified
+_dotfiles_mise[activation]=failed; check failed; _dotfiles_mise[activation]=dotfiles
+_dotfiles_mise[activation]=inactive; check inactive; _dotfiles_mise[activation]=dotfiles
+check restored
+prompt; check discovered
+'''])
+        self.assertEqual(result.stdout.splitlines(), [
+            'healthy: active (initial discovery pending) pending ', 'limited: degraded pending ',
+            'completion: degraded pending ', 'identity: degraded pending ', 'boundary: degraded pending ',
+            'failed: failed pending ', 'inactive: inactive pending ',
+            'restored: active (initial discovery pending) pending ', 'discovered: active empty '], result.stderr)
+        self.assertEqual(self.mise_calls('ls'), ['mise <ls> <--current> <--installed> <--json>'])
+        # mise-status runs only builtins, also without PATH.
+        result = self.run_command([self.zsh, '-dic', '''
+expected=$(mise-status); path=(); hash -r
+[[ $(mise-status) == "$expected" ]] && print -r -- same
+'''])
+        self.assertEqual(result.stdout, 'same\n')
 
     def test_mise_drops_deleted_resources_without_repeated_queries(self):
         self.mise_fixture()

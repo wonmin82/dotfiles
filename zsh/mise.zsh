@@ -24,10 +24,14 @@
 #     registered, independently of who owns the _mise function.
 #   self_failed: 1 after mise completion zsh failed, until refresh-mise --force
 #     or another or a changed executable file.
+#   limits: the requested completions that the last refresh could not add,
+#     which _dotfiles_mise_notes describes.
+#   discovery: not run, pending until the first prompt, valid, empty, partial,
+#     failed, unavailable or disabled.
 typeset -gA _dotfiles_mise=(
 	exe '' source none note '' activation none initial unknown boundary unknown
 	wrapper '' parser unknown discovery 'not run' signature '' good ''
-	result 'not run' self '' self_id '' self_map 0 self_failed 0
+	result 'not run' self '' self_id '' self_map 0 self_failed 0 limits 0
 )
 # Active installations in PATH precedence:
 # "rank<TAB>tool<TAB>version<TAB>path<TAB>real path<TAB>how". how is PATH for an
@@ -83,6 +87,24 @@ sys.stdout.buffer.write("".join(line + "\n" for line in lines).encode("utf-8"))'
 function __dotfiles_mise_off()
 {
 	[[ ${(L)${(P)1}} == (false|0|no|off) ]]
+}
+
+# function: __dotfiles_mise_all_off
+# Succeed when all three features are turned off.
+function __dotfiles_mise_all_off()
+{
+	__dotfiles_mise_off DOTFILES_MISE_MANPATH && __dotfiles_mise_off DOTFILES_MISE_INFOPATH &&
+		__dotfiles_mise_off DOTFILES_MISE_COMPLETIONS
+}
+
+# function: __dotfiles_mise_limit
+# $1: what was skipped
+# Record a requested completion that could not be added. mise-status lists it,
+# and the state is degraded until a refresh no longer finds it.
+function __dotfiles_mise_limit()
+{
+	_dotfiles_mise_notes+=("$1")
+	_dotfiles_mise[limits]=$(( _dotfiles_mise[limits] + 1 ))
 }
 
 # function: __dotfiles_mise_warn
@@ -431,7 +453,8 @@ function __dotfiles_mise_scan()
 				case $kind in
 					(man) _dotfiles_mise_man+=("$directory") ;;
 					(info) _dotfiles_mise_info+=("$directory") ;;
-					(site) _dotfiles_mise_sites+=("$directory"$'\t'"$fields[5]") ;;
+					# Commands that run through shims get no package completion.
+					(site) [[ $fields[6] != PATH ]] || _dotfiles_mise_sites+=("$directory"$'\t'"$fields[5]") ;;
 				esac
 			done
 		done
@@ -589,23 +612,29 @@ function __dotfiles_mise_unregister()
 # regular file in an audited directory, inside its installation and not
 # writable by everyone, whose first line is #compdef with plain command names.
 # Each command must run an executable of the same installation and must have
-# no completion yet. A directory with #autoload helpers is skipped.
+# no completion yet. A directory with #autoload helpers is skipped. Skipped
+# directories and files with a completion name are limitations; other names,
+# empty files and commands that others complete or that run elsewhere are not.
 function __dotfiles_mise_static()
 {
 	local record directory real file line command
 	local -i helpers valid
-	local -a fields names files
+	local -a fields names files match
 	for record in "${_dotfiles_mise_sites[@]}"; do
 		fields=("${(@ps:\t:)record}")
 		directory=$fields[1] real=$fields[2]
 		if ! __dotfiles_mise_audit "${directory:A}"; then
-			_dotfiles_mise_notes+=("insecure completion directory $directory")
+			__dotfiles_mise_limit "insecure completion directory $directory"
 			continue
 		fi
 		helpers=0 files=()
-		for file in "$directory"/_*(N-.f:o-w:); do
-			[[ ${file:t} == _[A-Za-z0-9_][A-Za-z0-9_.+-]# && -r $file ]] &&
-				__dotfiles_mise_inside "$file" "$real" || continue
+		for file in "$directory"/_*(N-.); do
+			[[ ${file:t} == _[A-Za-z0-9_][A-Za-z0-9_.+-]# ]] || continue
+			match=($file(N-.f:o+w:))
+			if (( $#match )) || [[ ! -r $file ]] || ! __dotfiles_mise_inside "$file" "$real"; then
+				__dotfiles_mise_limit "insecure, unreadable or outside completion file $file"
+				continue
+			fi
 			line=''
 			IFS= read -r line < "$file" || [[ -n $line ]] || continue
 			if [[ $line == '#autoload'(|[[:space:]]*) ]]; then
@@ -620,12 +649,12 @@ function __dotfiles_mise_static()
 				if (( valid )); then
 					files+=("$file")
 				else
-					_dotfiles_mise_notes+=("unsupported completion declaration in $file")
+					__dotfiles_mise_limit "unsupported completion declaration in $file"
 				fi
 			fi
 		done
 		if (( helpers && $#files )); then
-			_dotfiles_mise_notes+=("$directory, which needs completion helpers")
+			__dotfiles_mise_limit "$directory, which needs completion helpers"
 			continue
 		fi
 		for file in "${files[@]}"; do
@@ -676,7 +705,7 @@ function __dotfiles_mise_self()
 	else
 		# The registration failed: keep no bootstrap that nothing uses.
 		(( ${#${(k)_comps[(R)_mise]}} )) || unfunction _mise
-		_dotfiles_mise_notes+=('the completion for mise, because compdef failed')
+		__dotfiles_mise_limit 'the completion for mise, because compdef failed'
 	fi
 }
 
@@ -758,7 +787,11 @@ function __dotfiles_mise_completions()
 	local command
 	local -a fields
 	local -A want
-	(( $+functions[compdef] && $+_comps )) || return 0
+	if (( ! $+functions[compdef] || ! $+_comps )); then
+		__dotfiles_mise_off DOTFILES_MISE_COMPLETIONS || [[ -z $_dotfiles_mise[exe] ]] ||
+			__dotfiles_mise_limit 'the completions, because compinit did not define compdef'
+		return 0
+	fi
 	if __dotfiles_mise_off DOTFILES_MISE_COMPLETIONS || [[ -z $_dotfiles_mise[exe] ]]; then
 		__dotfiles_mise_self off
 	elif (( $1 )); then
@@ -784,17 +817,17 @@ function __dotfiles_mise_completions()
 		[[ -z ${_comps[$command]-} ]] || continue
 		# Leave a function of the same name from elsewhere alone.
 		if (( $+functions[$fields[1]] )) && [[ ${functions_source[$fields[1]]-} != "$fields[2]" ]]; then
-			_dotfiles_mise_notes+=("the $command completion, because $fields[1] already exists")
+			__dotfiles_mise_limit "the $command completion, because $fields[1] already exists"
 			continue
 		fi
 		if (( ! $+functions[$fields[1]] )) && ! autoload -Uz -- "$fields[2]"; then
-			_dotfiles_mise_notes+=("the $command completion, because $fields[2] could not be autoloaded")
+			__dotfiles_mise_limit "the $command completion, because $fields[2] could not be autoloaded"
 			continue
 		fi
 		if compdef "$fields[1]" "$command" && [[ ${_comps[$command]-} == "$fields[1]" ]]; then
 			_dotfiles_mise_comps[$command]=$want[$command]
 		else
-			_dotfiles_mise_notes+=("the $command completion, because compdef failed")
+			__dotfiles_mise_limit "the $command completion, because compdef failed"
 			# Unload the function loaded here unless a mapping uses it.
 			(( ${#${(k)_comps[(R)${(b)fields[1]}]}} )) ||
 				[[ ${functions_source[$fields[1]]-} != "$fields[2]" ]] || unfunction "$fields[1]"
@@ -829,18 +862,23 @@ function __dotfiles_mise_signature()
 }
 
 # function: __dotfiles_mise_reasons
-# Set reply to the limitations in this shell. Settings turned off and tools
-# without resources are no limitation.
+# Set reply to the limitations in this shell. Settings turned off, tools
+# without resources, the precedence of existing completions and commands that
+# run through shims are no limitation. An unverified executable always is.
+# The hook boundary and the parser matter only while a feature is on, and
+# completion limits only while completions are on.
 function __dotfiles_mise_reasons()
 {
 	local record
 	local -a fields
 	reply=()
 	[[ -n $_dotfiles_mise[exe] ]] || reply+=("$_dotfiles_mise[note]")
-	[[ $_dotfiles_mise[boundary] != unavailable ]] ||
-		reply+=('no verified mise hook was found, so only startup and refresh-mise update the resources')
-	[[ $_dotfiles_mise[parser] != unavailable ]] ||
-		reply+=('no trusted jq or python3 was found, so active tools are not discovered')
+	if ! __dotfiles_mise_all_off; then
+		[[ $_dotfiles_mise[boundary] != unavailable ]] ||
+			reply+=('no verified mise hook was found, so only startup and refresh-mise update the resources')
+		[[ $_dotfiles_mise[parser] != unavailable ]] ||
+			reply+=('no trusted jq or python3 was found, so active tools are not discovered')
+	fi
 	case $_dotfiles_mise[discovery] in
 		(partial) reply+=('some active installations could not be verified and were skipped') ;;
 		(failed) reply+=('mise ls --current --installed --json failed') ;;
@@ -857,11 +895,17 @@ function __dotfiles_mise_reasons()
 			reply+=('native mise completions cannot be confirmed first, so package completions are off')
 		(( ${+functions_source} )) ||
 			reply+=('this Zsh has no functions_source (before Zsh 5.4), so package completions are off')
+		(( ! _dotfiles_mise[limits] )) ||
+			reply+=("$_dotfiles_mise[limits] requested completions could not be added; see skipped")
 	fi
 }
 
 # function: __dotfiles_mise_state
-# Set REPLY to active, degraded, failed or inactive from the recorded facts.
+# Set REPLY to active, degraded, failed or inactive from the recorded facts:
+# inactive after deactivation, failed when activation failed, no executable
+# was found for a new activation or the last query failed, even with kept
+# resources, degraded with any other limitation, and otherwise active. A
+# pending initial discovery overrides none of them.
 function __dotfiles_mise_state()
 {
 	emulate -L zsh
@@ -890,14 +934,13 @@ function __dotfiles_mise_refresh()
 {
 	local REPLY signature identity='' kept='' record
 	local -a installs=("${_dotfiles_mise_installs[@]}")
-	_dotfiles_mise_notes=()
+	_dotfiles_mise_notes=() _dotfiles_mise[limits]=0
 	# The environment that the previous installations depend on, and the
 	# executable file that this refresh runs.
 	__dotfiles_mise_signature base
 	signature=$REPLY
 	! __dotfiles_mise_identity "$_dotfiles_mise[exe]" || identity=$REPLY
-	if __dotfiles_mise_off DOTFILES_MISE_MANPATH && __dotfiles_mise_off DOTFILES_MISE_INFOPATH &&
-			__dotfiles_mise_off DOTFILES_MISE_COMPLETIONS; then
+	if __dotfiles_mise_all_off; then
 		_dotfiles_mise[discovery]=disabled _dotfiles_mise_installs=() _dotfiles_mise[good]=''
 	elif [[ -z $_dotfiles_mise[exe] ]]; then
 		# Without a verified executable nothing runs, and nothing that an
@@ -1030,7 +1073,7 @@ function __dotfiles_mise_deactivated()
 	__dotfiles_mise_path_restore MANPATH
 	__dotfiles_mise_path_restore INFOPATH
 	_dotfiles_mise_installs=() _dotfiles_mise_man=() _dotfiles_mise_info=() _dotfiles_mise_sites=()
-	_dotfiles_mise_notes=()
+	_dotfiles_mise_notes=() _dotfiles_mise[limits]=0
 	for command in ${(k)_dotfiles_mise_comps}; do
 		__dotfiles_mise_unregister "$command"
 	done
@@ -1101,7 +1144,7 @@ function __dotfiles_mise_start()
 	[[ $_dotfiles_mise[initial] != verified ]] || _dotfiles_mise_initial_env=1
 	if [[ -n $_dotfiles_mise[exe] && $_dotfiles_mise[boundary] == verified &&
 			$_dotfiles_mise[initial] != verified ]]; then
-		_dotfiles_mise[result]='startup: waiting for the first prompt'
+		_dotfiles_mise[discovery]=pending _dotfiles_mise[result]='startup: waiting for the first prompt'
 	else
 		__dotfiles_mise_refresh 0 startup
 	fi
@@ -1177,6 +1220,8 @@ if (( ! $+functions[mise-status] && ! $+aliases[mise-status] &&
 			return 2
 		fi
 		__dotfiles_mise_state
+		# A healthy integration says that its initial discovery is still pending.
+		[[ $REPLY != active || $_dotfiles_mise[discovery] != pending ]] || REPLY+=' (initial discovery pending)'
 		print -r -- "mise integration: $REPLY"
 		print -r -- "executable: ${_dotfiles_mise[exe]:-unknown} (from $_dotfiles_mise[source])"
 		print -r -- "activation: $_dotfiles_mise[activation], initial environment: $_dotfiles_mise[initial], MISE_ACTIVATE_SHIMS=${MISE_ACTIVATE_SHIMS-unset}"
