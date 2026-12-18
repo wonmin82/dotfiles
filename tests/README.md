@@ -114,8 +114,11 @@ The `mise-status` checks change recorded facts in the test shell to show
 that one classifier orders inactive, failed, degraded and pending discovery,
 and also start shells whose `compinit` fails, so that `compdef` is really
 missing. A failed executable identity is simulated by replacing the identity
-function in the test shell, separately from real trust failures through file
-permissions and an untrusted file at the same path. Other tests remove
+function in the test shell, including a first-use failure that would pass if
+retried. A separate fixture fails the trust check immediately before discovery
+or completion generation and counts checks, queries, parser and generator
+calls. Real trust failures use file permissions and an untrusted file at the
+same path. Other tests remove
 `compdef` after startup, also before `refresh-mise --force`, map `mise` to
 missing, removed and autoloaded functions, remove a mapping of the user while
 dotfiles still owns `_mise`, make the executable fail its check before the

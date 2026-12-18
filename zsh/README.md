@@ -790,18 +790,20 @@ removed, and yours and mise's stay. A new activation selects and checks the
 executable again at the next prompt, and only one that passes reconciles the
 resources, once. A failed check keeps the restricted state without another
 diagnostic. The same restricted state follows when an executable that was
-already selected no longer passes the trust check or cannot be identified at a
-reconciliation, at `refresh-mise` or when the completion for mise is first
-used, for example after its permissions changed or an untrusted file replaced
-it at the same path. A path alone is no verified
-executable: no query, parser or completion generation runs, the resources of
-the earlier queries are removed, and the state is `degraded`, not `failed`,
-because no query ran. Unchanged prompts check nothing until a new activation
-or `refresh-mise` verifies the executable again. Changing only `DOTFILES_MISE_BIN` is not watched: `refresh-mise`
-always selects again from the activation, also after dotfiles activated mise,
-and checks the current `DOTFILES_MISE_BIN` and its links, so a changed
-setting is reported there and a corrected one recovers. `--force` does not
-skip these checks. Neither activates mise again.
+already selected fails its identity check during reconciliation or first
+completion use, or fails the trust check immediately before a supplemental
+command. Dotfiles records the failed check and stops that request immediately
+without rechecking the executable or running a query, parser or generator.
+It clears the executable selection and the last successful discovery record
+and releases its own resources, including the completion for mise. With mise
+still active, `mise-status` reports `degraded`, an unknown executable and
+unavailable discovery (`disabled` when all three features are off). Your
+own completions still take precedence, and a function shared with another
+command stays. Unchanged prompts check nothing until `refresh-mise` or a new
+activation verifies the executable again. Changing only `DOTFILES_MISE_BIN`
+requires `refresh-mise`. It selects from the activation, checks the current
+setting and its links, and recovers when they agree. `--force` also requires
+these checks. Neither activates mise again.
 
 Dotfiles runs only executables that untrusted users cannot change or redirect:
 mise and the JSON parser below. Trusted are root and you, and for group write
@@ -1117,20 +1119,21 @@ their output captured, so mise neither installs, downloads, prompts nor
 trusts a project for them. These settings do not apply to your own mise
 commands or to the activation, and they are not a network sandbox.
 
-A query can fail, for example in a directory whose mise configuration is
-untrusted, and dotfiles then prints one diagnostic per shell. If `PATH`,
+A query run by a verified executable can fail, for example in a directory
+whose mise configuration is untrusted. Dotfiles then prints one diagnostic
+per shell. If `PATH`,
 `MISE_ENV`, the settings and, where the directory counts as described above,
 the directory are as at the last successful query, and the executable passes
 the trust check and has the identity of the file that ran that query, the
 installations that it verified and that still exist stay, with the resource
-directories and completion files that still exist. The same path is not
-enough. After another or a changed executable, one that cannot be verified,
-or another environment, nothing of the earlier query stays: dotfiles removes
-the manual and Info entries and package completions that it added, while your
-own entries, mise's own registrations and the completion for mise, which
-follows its own rule above, stay. A failed query never replaces the record of
-the last successful one, and deactivation or turning all features off clears
-it. The same failure is not queried again at later prompts. A
+directories and completion files that still exist. If the query fails with a
+different executable identity or environment, dotfiles removes the manual
+and Info entries and package completions that it added. Your own entries and
+mise's registrations stay, and the completion for mise follows its own rule
+above. An executable verification failure clears the discovery record and
+releases all dotfiles-owned resources as described above. A failed query
+keeps the record of the last successful one. Deactivation or turning all
+features off clears it. The same failure is not queried again at later prompts. A
 change of `PATH`, `MISE_ENV`, a setting or the directory, or `refresh-mise`,
 queries again, and `refresh-mise --force` also registers the kept completions
 again. The state is `failed` until a query succeeds, and `mise-status` shows

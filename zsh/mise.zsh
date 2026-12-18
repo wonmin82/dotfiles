@@ -158,6 +158,8 @@ function __dotfiles_mise_trusted()
 		fi
 		# Go on to the next name that is no link. Directories above entry
 		# and / are checked already.
+		# Some systems accept FILE/../NAME in the initial file test.
+		[[ -z $rest || -d $entry ]] || return 1
 		while :; do
 			rest=${rest##/#}
 			[[ -n $rest ]] || break 2
@@ -269,14 +271,18 @@ function __dotfiles_mise_select()
 # with confirmations off. stdin is not a terminal and stdout is captured, so
 # mise neither prompts nor trusts a project. The checked file runs under the
 # selected name, because mise acts as a shim under a name other than mise or
-# mise-*. Set
-# REPLY to the output and return the command's status.
+# mise-*. Set REPLY to the output and return the command's status. If the
+# executable fails the trust check, set the caller's unverified reason and
+# return without running it. No process exit status sets that reason.
 function __dotfiles_mise_run()
 {
 	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true MISE_YES=false
 	local exe=$1
 	shift
-	__dotfiles_mise_trusted "$exe" || return 1
+	if ! __dotfiles_mise_trusted "$exe"; then
+		unverified="the mise executable $exe can no longer be verified as a trusted file before running mise $*"
+		return 1
+	fi
 	REPLY=$(ARGV0=$exe command "$REPLY" "$@" </dev/null 2>/dev/null)
 }
 
@@ -355,7 +361,9 @@ function __dotfiles_mise_shimmed()
 # the discovery state to valid, empty, partial, failed or unavailable. The
 # JSON order is not the PATH order, so each installation is ranked by the
 # first PATH entry inside it, which also covers nested bin directories, or
-# else by the mise shims that run its commands.
+# else by the mise shims that run its commands. If the executable fails its
+# trust check, pass the unverified reason through to refresh without setting
+# a discovery result.
 function __dotfiles_mise_discover()
 {
 	local REPLY json output record entry root real how
@@ -368,7 +376,7 @@ function __dotfiles_mise_discover()
 		return 1
 	fi
 	if ! __dotfiles_mise_run "$_dotfiles_mise[exe]" ls --current --installed --json; then
-		_dotfiles_mise[discovery]=failed
+		[[ -n $unverified ]] || _dotfiles_mise[discovery]=failed
 		return 1
 	fi
 	json=$REPLY
@@ -748,41 +756,36 @@ function __dotfiles_mise_self()
 # no candidates or returns nonzero did not. The result belongs to the
 # identity of the trusted file that runs now, which can differ from the one at
 # registration, and nothing runs while completions are off or no executable is
-# verified. A file that fails its check at first use is no failed generation:
-# the reconciliation then restricts the shell as for any unverified
-# executable. A failed generation releases the mapping that this shell made,
+# verified. A failed executable check restricts the shell immediately. A
+# failed generation releases the mapping that this shell made,
 # keeps a _mise that another mapping uses, and stops further attempts until
 # refresh-mise --force or another or a changed executable file.
 function __dotfiles_mise_complete()
 {
-	local script identity='' bootstrap=${functions[_mise]-} loaded
-	local -i ret owned=0
+	local script identity='' bootstrap=${functions[_mise]-} loaded unverified=''
+	local -i ret=0 owned=0
 	# Nothing is generated while the feature is off or no executable is
 	# verified, also for another command that still uses this function.
 	! __dotfiles_mise_off DOTFILES_MISE_COMPLETIONS && [[ -n $_dotfiles_mise[exe] ]] || return 1
 	(( ! _dotfiles_mise[self_failed] )) || return 1
 	# The script runs later in the caller's scope, without this REPLY.
 	if ! () { local REPLY; __dotfiles_mise_identity "$_dotfiles_mise[exe]" && identity=$REPLY; }; then
-		# The reconciliation checks the file again, clears the selection and
-		# removes the resources of the earlier queries, as at a prompt.
-		() {
-			emulate -L zsh
-			setopt extended_glob
-			local -i _dotfiles_mise_busy=1
-			__dotfiles_mise_path_restore MANPATH
-			__dotfiles_mise_path_restore INFOPATH
-			__dotfiles_mise_refresh 0 completion
-		}
+		__dotfiles_mise_unverified completion
 		return 1
 	fi
 	# Until the script succeeds, count it as failed, so that a script that
 	# runs the bootstrap again does not generate again.
 	_dotfiles_mise[self_failed]=1
-	if () {
-			local REPLY
-			__dotfiles_mise_run "$_dotfiles_mise[exe]" completion zsh || return 1
-			script=$REPLY
-		} && [[ ${script%%$'\n'*} == '#compdef mise' ]] && () {
+	() {
+		local REPLY
+		__dotfiles_mise_run "$_dotfiles_mise[exe]" completion zsh || return 1
+		script=$REPLY
+	} || ret=1
+	if [[ -n $unverified ]]; then
+		__dotfiles_mise_unverified completion "$unverified"
+		return 1
+	fi
+	if (( ! ret )) && [[ ${script%%$'\n'*} == '#compdef mise' ]] && () {
 			# Check that the script parses without running it, then define _mise
 			# from it under the same options. A failed parse defines nothing.
 			setopt local_options no_aliases
@@ -1019,42 +1022,58 @@ function __dotfiles_mise_state()
 	esac
 }
 
+# function: __dotfiles_mise_unverified
+# $1: trigger shown by mise-status, $2: optional reason for a failed check of
+# a selected executable. Drop the selection and discovery evidence, and
+# release the resources through the usual ownership checks. Keep observing
+# the activation. Only explicit refresh or a new activation can select a file.
+function __dotfiles_mise_unverified()
+{
+	emulate -L zsh
+	local -i _dotfiles_mise_busy=1
+	local REPLY
+	if [[ -n $_dotfiles_mise[exe] ]]; then
+		_dotfiles_mise[note]=${2:-"the mise executable $_dotfiles_mise[exe] can no longer be verified as a trusted file"}
+		__dotfiles_mise_warn executable "$_dotfiles_mise[note], so dotfiles removes its mise resources and runs no supplemental commands. Fix it and run refresh-mise."
+	fi
+	_dotfiles_mise[exe]='' _dotfiles_mise[source]=none _dotfiles_mise[good]=''
+	_dotfiles_mise[discovery]=unavailable _dotfiles_mise_installs=()
+	__dotfiles_mise_all_off && _dotfiles_mise[discovery]=disabled
+	_dotfiles_mise_notes=() _dotfiles_mise[limits]=0
+	__dotfiles_mise_path_restore MANPATH
+	__dotfiles_mise_path_restore INFOPATH
+	__dotfiles_mise_scan
+	__dotfiles_mise_completions 0
+	__dotfiles_mise_signature
+	_dotfiles_mise[signature]=$REPLY _dotfiles_mise[result]="$1: $_dotfiles_mise[discovery]"
+}
+
 # function: __dotfiles_mise_refresh
 # $1: 1 to register owned completions again, $2: trigger shown by mise-status
 # Discover the active installations and reconcile the resources. The caller
 # has already removed the path entries that dotfiles owns.
 function __dotfiles_mise_refresh()
 {
-	local REPLY signature identity='' kept='' record
+	local REPLY signature identity kept='' record unverified=''
 	local -a installs=("${_dotfiles_mise_installs[@]}")
 	_dotfiles_mise_notes=() _dotfiles_mise[limits]=0
 	# The environment that the previous installations depend on, and the
 	# executable file that this refresh runs.
 	__dotfiles_mise_signature base
 	signature=$REPLY
-	if [[ -n $_dotfiles_mise[exe] ]]; then
-		if __dotfiles_mise_identity "$_dotfiles_mise[exe]"; then
-			identity=$REPLY
-		else
-			# A selected path alone is no verified executable. Treat it like a
-			# failed selection until a new activation or refresh-mise selects
-			# and checks one again.
-			_dotfiles_mise[note]="the mise executable $_dotfiles_mise[exe] can no longer be verified as a trusted file"
-			__dotfiles_mise_warn identity "$_dotfiles_mise[note], so dotfiles removes its mise resources and runs nothing. Fix it and run refresh-mise."
-			_dotfiles_mise[exe]='' _dotfiles_mise[source]=none
-		fi
+	if [[ -z $_dotfiles_mise[exe] ]] || ! __dotfiles_mise_identity "$_dotfiles_mise[exe]"; then
+		__dotfiles_mise_unverified "$2"
+		return
 	fi
+	identity=$REPLY
 	if __dotfiles_mise_all_off; then
 		_dotfiles_mise[discovery]=disabled _dotfiles_mise_installs=() _dotfiles_mise[good]=''
-	elif [[ -z $_dotfiles_mise[exe] ]]; then
-		# Without a verified executable nothing runs, and nothing that an
-		# earlier one found applies. The cleanup below removes its resources.
-		# This is no failed query, and the evidence of the last successful one
-		# is dropped, not replaced.
-		_dotfiles_mise[discovery]=unavailable _dotfiles_mise_installs=() _dotfiles_mise[good]=''
 	elif __dotfiles_mise_discover; then
 		__dotfiles_mise_signature base
 		_dotfiles_mise[good]=$REPLY$'\0'$identity
+	elif [[ -n $unverified ]]; then
+		__dotfiles_mise_unverified "$2" "$unverified"
+		return
 	elif [[ $_dotfiles_mise[discovery] == failed && -n $identity &&
 			$signature$'\0'$identity == "$_dotfiles_mise[good]" ]]; then
 		# The environment and the executable file are those of the last
@@ -1210,14 +1229,22 @@ function __dotfiles_mise_activate()
 		__dotfiles_mise_select activation
 		return 0
 	fi
-	__dotfiles_mise_select || return 1
+	if ! __dotfiles_mise_select; then
+		__dotfiles_mise_unverified startup
+		return 1
+	fi
 	# mise adds the active tool directories directly unless
 	# MISE_ACTIVATE_SHIMS is set, which keeps the existing PATH order. The
 	# checked file runs under the selected name, which mise writes into the
 	# activation, so the activation follows a link that a package manager
 	# moves to a new version.
-	if ! __dotfiles_mise_trusted "$_dotfiles_mise[exe]" ||
-			! code=$(MISE_ACTIVATE_SHIMS=$shims ARGV0=$_dotfiles_mise[exe] command "$REPLY" activate zsh 2>/dev/null); then
+	if ! __dotfiles_mise_trusted "$_dotfiles_mise[exe]"; then
+		_dotfiles_mise[activation]=failed
+		__dotfiles_mise_unverified startup \
+			"the mise executable $_dotfiles_mise[exe] can no longer be verified as a trusted file before running mise activate zsh"
+		return 1
+	fi
+	if ! code=$(MISE_ACTIVATE_SHIMS=$shims ARGV0=$_dotfiles_mise[exe] command "$REPLY" activate zsh 2>/dev/null); then
 		_dotfiles_mise[activation]=failed _dotfiles_mise[result]='mise activate zsh failed'
 		__dotfiles_mise_warn activation 'mise activate zsh failed, so mise is not active in this shell. Run mise activate zsh for details.'
 		return 1

@@ -50,13 +50,13 @@ case "$*" in
         ;;
     'ls --current --installed --json')
         supplemental
-        [[ ! -e .fixture-fail ]] || exit 1
+        [[ ! -e .fixture-fail ]] || exit "${TEST_MISE_FAILURE_STATUS:-1}"
         if [[ -r .fixture-json ]]; then cat .fixture-json; else printf '{}\n'; fi
         ;;
     'completion zsh')
         supplemental
         case ${TEST_MISE_COMPLETION:-ok} in
-            fail) exit 1 ;;
+            fail) exit "${TEST_MISE_FAILURE_STATUS:-1}" ;;
             # Valid code that must not run, because the command failed.
             failcode) printf '%s\n' '#compdef mise' 'touch "$HOME/failed-code-ran"'; exit 1 ;;
             other) printf '%s\n' '#compdef other' '_mise() { REPLY=other; }' ;;
@@ -3709,10 +3709,15 @@ mark recovered
         project = self.mise_project(self.work / 'project', self.mise_install('zig', '1.0'))
         (project / '.fixture-native-comp').write_text('native-tool')
         (self.home / '.zshenv.path').write_text('MANPATH=/user/man:\n')
-        self.env['TEST_MISE_PATH'] = str(self.mise)
+        self.env.update(TEST_MISE_PATH=str(self.mise), INFOPATH='/user/info:')
         helpers = PROMPT + r'''
 mark() { print -r -- "-- $1" >> "$TEST_MISE_LOG"; }
 show() { print -r -- "$1: $(mise-status | sed -n 's/^mise integration: //p;s/^last discovery: //p;s/^mise completion: //p' | tr '\n' '|')${_dotfiles_mise[exe]:+exe} ${MANPATH//$TEST_MISE_ROOT\/installs\//} ${_comps[zig]-none} ${_comps[mise]-none} ${+functions[_mise]} ${_comps[user-cmd]-none} ${_comps[native-tool]-none} ${_dotfiles_mise[good]:+evidence}"; }
+restricted() {
+    [[ $INFOPATH == /user/info: && $_dotfiles_mise[source] == none &&
+       $_dotfiles_mise[boundary] == verified && $_dotfiles_mise[self_failed] == 0 &&
+       ${+functions[_zig]} -eq 0 ]] && print -r -- 'restricted resources'
+}
 compdef _files user-cmd
 cd "$1"; prompt; show start
 mark start
@@ -3727,43 +3732,64 @@ mark start
             return {name: [line for line in body.splitlines() if line != 'mise <hook-env>'] for body, name in found}
 
         for name, fail, fix in (
-            ('simulated', 'functions[test_identity]=$functions[__dotfiles_mise_identity]\n'
-                          '__dotfiles_mise_identity() { print -r -- identity >> "$TEST_MISE_LOG"; REPLY=; return 1; }',
-             'functions[__dotfiles_mise_identity]=$functions[test_identity]'),
+            ('transient identity', r'''
+functions[test_identity]=$functions[__dotfiles_mise_identity]
+__dotfiles_mise_identity() {
+    print -r -- identity >> "$TEST_MISE_LOG"
+    if (( ++identity_checks == 1 )); then REPLY=; return 1; fi
+    test_identity "$@"
+}
+''', 'functions[__dotfiles_mise_identity]=$functions[test_identity]'),
+            ('pre-execution trust', r'''
+functions[test_trusted]=$functions[__dotfiles_mise_trusted]
+__dotfiles_mise_trusted() {
+    if [[ $1 == "$TEST_MISE_PATH" ]]; then
+        print -r -- "trust:${funcstack[2]}" >> "$TEST_MISE_LOG"
+        if [[ $funcstack[2] == __dotfiles_mise_run ]]; then REPLY=; return 1; fi
+    fi
+    test_trusted "$@"
+}
+''', 'functions[__dotfiles_mise_trusted]=$functions[test_trusted]'),
             ('untrusted', 'command chmod o+w "$TEST_MISE_PATH"', 'command chmod o-w "$TEST_MISE_PATH"'),
         ):
             with self.subTest(failure=name):
                 self.mise_log.unlink(missing_ok=True)
                 result = self.run_command([self.zsh, '-dic', helpers + fail + r'''
-_mise; print -r -- "tab $?"; show first
+_mise; print -r -- "tab $?"; show first; restricted
 mark first
 # A mapping of yours does not hide the unverified executable.
-compdef _files mise; refresh-mise --force >/dev/null 2>&1; print -r -- "refresh $?"; show user
+compdef _files mise; show user
 mark user
 prompt; prompt; show repeated
 mark repeated
 ''' + fix + r'''
+prompt; show still
+mark still
 refresh-mise >/dev/null; print -r -- "refresh $?"; show recovered
 mark recovered
 ''', 'startup', str(project)])
                 self.assertEqual(result.stdout.splitlines(), [
-                    start, 'tab 1', 'first: ' + restricted.format('none', 'none'), 'refresh 1',
+                    start, 'tab 1', 'first: ' + restricted.format('none', 'none'), 'restricted resources',
                     'user: ' + restricted.format('existing (_files)', '_files'),
-                    'repeated: ' + restricted.format('existing (_files)', '_files'), 'refresh 0',
+                    'repeated: ' + restricted.format('existing (_files)', '_files'),
+                    'still: ' + restricted.format('existing (_files)', '_files'), 'refresh 0',
                     'recovered: active|valid|existing (_files)|exe /user/man:zig/1.0/share/man: _zig _files 0 _files '
                     '_native_native-tool evidence'], result.stderr)
                 found = sections()
-                checks = ['identity'] if name == 'simulated' else []
-                # The first Tab and the reconciliation check the file; nothing runs.
-                self.assertEqual(found['first'], checks * 2)
-                self.assertEqual(found['user'], checks)
+                checks = {'transient identity': ['identity'], 'pre-execution trust': [
+                    'trust:__dotfiles_mise_identity', 'trust:__dotfiles_mise_run']}
+                self.assertEqual(found['first'], checks.get(name, []))
+                self.assertEqual(found['user'], [])
                 self.assertEqual(found['repeated'], [])
+                self.assertEqual(found['still'], [])
                 self.assertEqual(found['recovered'], discovery)
                 self.assertEqual(result.stderr.count('can no longer be verified as a trusted file'), 1, result.stderr)
+                if name == 'pre-execution trust':
+                    self.assertIn('before running mise completion zsh', result.stderr)
 
         # A verified file whose generation fails keeps the packages and the
         # discovery; only the completion for mise has failed.
-        self.env['TEST_MISE_COMPLETION'] = 'fail'
+        self.env.update(TEST_MISE_COMPLETION='fail', TEST_MISE_FAILURE_STATUS='126')
         self.mise_log.unlink()
         result = self.run_command([self.zsh, '-dic', helpers + r'''
 _mise 2>/dev/null; print -r -- "tab $?"; show failed
@@ -3777,8 +3803,72 @@ mark failed
             'again: degraded|valid|failed|exe /user/man:zig/1.0/share/man: _zig none 0 _files _native_native-tool '
             'evidence'], result.stderr)
         self.assertEqual(sections()['failed'], ['mise <completion> <zsh>'])
-        del self.env['TEST_MISE_COMPLETION']
+        del self.env['TEST_MISE_COMPLETION'], self.env['TEST_MISE_FAILURE_STATUS']
         (self.home / '.zshenv.path').unlink()
+
+    def test_mise_discovery_trust_failure_does_not_keep_verified_resources(self):
+        self.mise_fixture()
+        self.mise_parser(log=True)
+        project = self.mise_project(self.work / 'project', self.mise_install('zig', '1.0'))
+        (project / '.fixture-native-comp').write_text('native-tool')
+        replacement = self.mise_copy(self.work / 'replacement/mise')
+        self.env.update(TEST_MISE_PATH=str(self.mise), MANPATH='/user/man:', INFOPATH='/user/info:',
+                        TEST_MISE_FAILURE_STATUS='126')
+        result = self.run_command([self.zsh, '-dic', PROMPT + r'''
+mark() { print -r -- "-- $1" >> "$TEST_MISE_LOG"; }
+show() {
+    local state=$(mise-status | sed -n 's/^mise integration: //p;s/^last discovery: //p' | tr '\n' '|')
+    print -r -- "$1: $state${_dotfiles_mise[exe]:+exe} ${_dotfiles_mise[good]:+good} ${_comps[zig]-none} ${_comps[mise]-none}"
+}
+cd "$1"; prompt; _mise; _zig
+compdef _mise shared-mise; compdef _zig shared-zig
+compdef _files user-cmd
+show start
+evidence=$_dotfiles_mise[good]
+touch .fixture-fail; refresh-mise >/dev/null 2>&1; show failed
+[[ $_dotfiles_mise[good] == "$evidence" ]] && print -r -- 'same evidence'
+command rm .fixture-fail
+functions[test_trusted]=$functions[__dotfiles_mise_trusted]
+__dotfiles_mise_trusted() {
+    if [[ $1 == "$TEST_MISE_PATH" ]]; then
+        print -r -- "trust:${funcstack[2]}" >> "$TEST_MISE_LOG"
+        if [[ $funcstack[2] == __dotfiles_mise_run ]]; then REPLY=; return 1; fi
+    fi
+    test_trusted "$@"
+}
+mark start
+refresh-mise >/dev/null; print -r -- "refresh $?"; show unverified
+[[ $MANPATH == /user/man: && $INFOPATH == /user/info: &&
+   $_comps[native-tool] == _native_native-tool && $_comps[user-cmd] == _files &&
+   $_comps[shared-mise] == _mise && $_comps[shared-zig] == _zig &&
+   -n $functions[_mise] && -n $functions[_zig] ]] && print -r -- 'user and shared resources kept'
+mark unverified
+prompt; prompt; mark repeated
+refresh-mise --force >/dev/null 2>&1; print -r -- "force $?"; show forced
+mark forced
+# Use a new activation, with a distinguishable executable, to recover.
+functions[__dotfiles_mise_trusted]=$functions[test_trusted]
+compdef -d shared-mise; unfunction _mise
+eval "$(MISE_ACTIVATE_SHIMS=false "$2" activate zsh)"
+prompt; _mise; show recovered
+mark recovered
+prompt; prompt; mark quiet
+''', 'startup', str(project), str(replacement)])
+        self.assertEqual(result.stdout.splitlines(), [
+            'start: active|valid|exe good _zig _mise', 'failed: failed|failed|exe good _zig _mise', 'same evidence',
+            'refresh 1', 'unverified: degraded|unavailable|  none none', 'user and shared resources kept',
+            'force 1', 'forced: degraded|unavailable|  none none', 'recovered: active|valid|exe good _zig _mise',
+        ], result.stderr)
+        trace = self.mise_log.read_text().replace('mise <hook-env>\n', '')
+        checks = ['trust:__dotfiles_mise_select', 'trust:__dotfiles_mise_identity', 'trust:__dotfiles_mise_run']
+        self.assertEqual(trace.split('-- start\n')[1].split('-- unverified\n')[0].splitlines(), checks)
+        self.assertIn('-- unverified\n-- repeated\n', trace)
+        self.assertEqual(trace.split('-- repeated\n')[1].split('-- forced\n')[0].splitlines(), checks)
+        self.assertEqual(trace.split('-- forced\n')[1].split('-- recovered\n')[0].splitlines(), [
+            'mise <activate> <zsh>', 'mise <ls> <--current> <--installed> <--json>', 'parser', 'mise <completion> <zsh>'])
+        self.assertTrue(trace.endswith('-- recovered\n-- quiet\n'), trace)
+        self.assertIn('before running mise ls --current --installed --json', result.stderr)
+        self.assertEqual(result.stderr.count('dotfiles: the mise executable'), 1, result.stderr)
 
     def test_mise_releases_owned_completions_without_compdef(self):
         # R62: without compdef nothing new is registered, but what dotfiles
