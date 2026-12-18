@@ -681,21 +681,23 @@ there and a corrected one recovers. Neither activates mise again.
 Dotfiles runs only executables that untrusted users cannot change or redirect:
 mise and the JSON parser below. Trusted are root and you, and for group write
 also the root group and your groups, as in a Homebrew prefix. The path must be
-absolute. Dotfiles follows it one name at a time, as the system does, through
-every link, relative or absolute, to a file or a directory, such as
-Homebrew's `bin/mise` to `../Cellar/mise/VERSION/bin/mise` or a Linux
-alternatives link. Every directory on the way and the file must belong to a
-trusted user and must not be writable by another group or by everyone, except
-a root-owned sticky directory such as `/tmp`. Every link must belong to a
-trusted user. The file must be an executable regular file. A broken link, a
-link cycle and more than 40 links fail. Reading a link needs Zsh's
-`zsh/stat` module, which standard Zsh builds include and `compinit` already
-loads. Dotfiles then runs the file that it checked, with links resolved,
-under the selected name, because mise decides by that name whether it acts as
-a shim. `mise activate zsh` therefore still writes the selected path, such as
-`/opt/homebrew/bin/mise`, into the activation, which keeps working when a
-package manager moves that link to a new version. Each run checks again, but
-a check describes one moment and does not rule out a later change or a race.
+absolute, and the system must resolve it to an executable regular file, so a
+file used as a directory, as in `mise/` or `mise/../mise`, fails. Dotfiles
+then follows it one name at a time, as the system does, through every link,
+relative or absolute, to a file or a directory, such as Homebrew's `bin/mise`
+to `../Cellar/mise/VERSION/bin/mise` or a Linux alternatives link. Every
+directory on the way and the file must belong to a trusted user and must not
+be writable by another group or by everyone, except a root-owned sticky
+directory such as `/tmp`. Every link must belong to a trusted user. The file
+must be an executable regular file. A broken link, a link cycle and more than
+40 links fail. Reading a link needs Zsh's `zsh/stat` module, which standard
+Zsh builds include and `compinit` already loads. Dotfiles then runs the file
+that it checked, with links resolved, under the selected name, because mise
+decides by that name whether it acts as a shim. `mise activate zsh` therefore
+still writes the selected path, such as `/opt/homebrew/bin/mise`, into the
+activation, which keeps working when a package manager moves that link to a
+new version. Each run checks again, but a check describes one moment and does
+not rule out a later change or a race.
 
 mise keeps tool installation, version selection, `PATH`, trust, project
 environments, shims and its own resources, such as the man pages and

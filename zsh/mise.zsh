@@ -93,13 +93,15 @@ function __dotfiles_mise_warn()
 # $1: path
 # Succeed when $1 is an absolute path to an executable regular file that only
 # trusted users can change or redirect, and set REPLY to the file with links
-# resolved. The path is followed one name at a time, as the system follows
-# it. Every directory on the way and the file need a trusted owner, no group
-# write by another group and no write by others, except a root-owned sticky
-# directory such as /tmp, and every link needs a trusted owner. Trusted are
-# root and the current user, and for group write also the root group and the
-# groups of the current user, as in a Homebrew prefix. A broken link or more
-# than 40 links fail. This checks one moment and cannot rule out later changes.
+# resolved. The system must resolve $1 to that file, so a file used as a
+# directory, as in FILE/ or FILE/../NAME, fails. The path is then followed one
+# name at a time, as the system follows it. Every directory on the way and the
+# file need a trusted owner, no group write by another group and no write by
+# others, except a root-owned sticky directory such as /tmp, and every link
+# needs a trusted owner. Trusted are root and the current user, and for group
+# write also the root group and the groups of the current user, as in a
+# Homebrew prefix. A broken link or more than 40 links fail. This checks one
+# moment and cannot rule out later changes.
 function __dotfiles_mise_trusted()
 {
 	emulate -L zsh
@@ -108,7 +110,7 @@ function __dotfiles_mise_trusted()
 	local -i links=0
 	local -a match target
 	REPLY=''
-	[[ $rest == /* ]] || return 1
+	[[ $rest == /* && -f $rest && -x $rest ]] || return 1
 	while :; do
 		# entry exists and is no link.
 		match=($entry(N^u0U))

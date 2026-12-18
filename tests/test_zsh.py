@@ -2460,14 +2460,18 @@ print -r -- "${(j: :)${(@M)precmd_functions:#__dotfiles_mise*}} ${+__DOTFILES_MI
         (middle / 'mise').symlink_to(installed)
         (middle / 'tools').symlink_to(installed.parent)
         middle.chmod(0o777)
+        # A link whose target passes through the file as if it were a directory.
         for name, target in (('via file', middle / 'mise'), ('via directory', '../middle/tools/mise'),
-                             ('broken', '../missing/mise'), ('cycle', 'loop')):
+                             ('broken', '../missing/mise'), ('cycle', 'loop'), ('through file', '../tools dir/mise/../mise')):
             (self.work / name).mkdir()
             (self.work / name / 'mise').symlink_to(target)
         (self.work / 'cycle/loop').symlink_to('mise')
+        # The system rejects a file followed by /, /. or /.. as well.
         for value in ('links/mise', str(self.work / 'missing/mise'), str(self.work / 'tools dir'), str(writable),
                       str(open_dir), str(unsafe_link), str(open_parent / 'link/mise'),
-                      *(str(self.work / name / 'mise') for name in ('via file', 'via directory', 'broken', 'cycle'))):
+                      f'{installed}/', f'{installed}/.', f'{installed}/../mise',
+                      *(str(self.work / name / 'mise') for name in ('via file', 'via directory', 'broken', 'cycle',
+                                                                    'through file'))):
             with self.subTest(value=value):
                 self.env['DOTFILES_MISE_BIN'] = value
                 self.mise_log.unlink(missing_ok=True)

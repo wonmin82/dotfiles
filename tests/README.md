@@ -78,8 +78,8 @@ function that calls the fixture executable, activation failures and a layout
 without known hooks. Copies of it are other files that report the same or
 another version, complete differently or log elsewhere, and links to it,
 through several files and directories, form Homebrew-, alternatives- and
-user-style layouts as well as broken, circular and untrusted ones. It records
-which file runs. Its hook
+user-style layouts as well as broken, circular, untrusted and file-as-directory
+ones. It records which file runs. Its hook
 selects the tools or the mise shims, links to the fixture, listed in the
 current directory, composes `MANPATH` there, restoring its recorded value first
 as mise does, and registers a completion itself where a project asks for it,
