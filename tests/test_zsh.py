@@ -1118,18 +1118,21 @@ antidote() {
             return 0
             ;;
     esac
-    local line repo subdir entry kind condition arg
+    local line repo subdir entry kind condition pre post arg
     local -a args
     while IFS= read -r line; do
         args=(${(z)line})
         repo="$ANTIDOTE_HOME/${args[1]}"
         kind=source
-        subdir= condition=
+        subdir= condition= pre= post=
+        # Like Antidote, a later annotation of the same name wins.
         for arg in "${args[@]:1}"; do
             case $arg in
                 path:*) subdir=/${arg#path:} ;;
                 kind:*) kind=${arg#kind:} ;;
                 conditional:*) condition=${arg#conditional:} ;;
+                pre:*) pre=${arg#pre:} ;;
+                post:*) post=${arg#post:} ;;
             esac
         done
         entry="${repo}${subdir}"
@@ -1166,7 +1169,9 @@ antidote() {
             return 0
         fi
         [[ $kind != clone ]] || continue
+        # Antidote 2.4 places the hooks inside the condition, around the load script.
         [[ -z $condition ]] || print -r -- "if $condition; then"
+        [[ -z $pre ]] || print -r -- "$pre"
         if [[ $kind == fpath || $entry == */lib ]]; then
             print -r -- 'fpath+=('${(q)entry}')'
         fi
@@ -1177,6 +1182,7 @@ antidote() {
                 print -r -- "source ${(q)entry}"
             fi
         fi
+        [[ -z $post ]] || print -r -- "$post"
         [[ -z $condition ]] || print -r -- fi
     done
 }
@@ -1200,16 +1206,16 @@ case $1 in
 esac
 ''')
 
-    def plugin_shell(self, code, status=0, *, platform='macos'):
+    def plugin_shell(self, code, status=0, *, platform='macos', dist=''):
         setup = '''
 fixture_path=$PATH
 source "$HOME/.zshenv"
 path=("$fixture_path")
-readonly _SYSENV_OS=$1 _SYSENV_DIST=''
+readonly _SYSENV_OS=$1 _SYSENV_DIST=$2
 source "$ZDOTDIR/.zshrc"
 startup_status=$?
 '''
-        return self.run_command([self.zsh, '-dfi', '-c', setup + code, 'maintenance', platform], code=status)
+        return self.run_command([self.zsh, '-dfi', '-c', setup + code, 'maintenance', platform, dist], code=status)
 
     def test_lscolors_uses_antidote_maintenance_and_runtime_terminfo(self):
         self.mock_antidote()
@@ -1479,6 +1485,173 @@ install-plugins && [[ $aliases[git] == false && $aliases[zsh] == false ]] &&
         self.assertNotIn('loader missing or incompatible', shell('true').stderr)
         self.assertFalse(lock.exists())
 
+    def test_old_loaders_are_rejected_until_install_plugins_on_every_platform(self):
+        self.mock_antidote()
+        declarations = self.shell_dir / 'plugin-bundles.zsh'
+        current = declarations.read_text()
+        # The declarations before the brew plugin needed a verified installation.
+        brew = ("'conditional:__dotfiles_homebrew pre:__dotfiles_homebrew_before post:__dotfiles_homebrew_after' \\\n"
+                '\t\t\t\tplugins/brew/brew.plugin.zsh')
+        self.assertEqual(current.count(brew), 1)
+        previous = current.replace(brew, "'' plugins/brew/brew.plugin.zsh")
+        trace, git_trace = self.home / 'maintenance-trace', self.home / 'git-trace'
+        for platform, dist in (('macos', ''), ('linux', ''), ('linux', 'synologydsm')):
+            with self.subTest(platform=platform, dist=dist):
+                declarations.write_text(previous)
+                self.plugin_shell('install-plugins', platform=platform, dist=dist)
+                declarations.write_text(current)
+                before = (trace.read_bytes(), git_trace.read_bytes(), self.plugin_loader.read_bytes())
+                # A new shell keeps working without the old loader's plugins and generates nothing.
+                result = self.plugin_shell('''
+(( startup_status == 0 && $+functions[compdef] && ! $+functions[git_prompt_info] )) || exit 10
+[[ -z ${_dotfiles_bundle_plugins-} && -z ${ZSH_CACHE_DIR-} ]] || exit 11
+''', platform=platform, dist=dist)
+                self.assertEqual(result.stderr.count(
+                    'plugin loader missing or incompatible. Run install-plugins'), 1, result.stderr)
+                self.assertEqual((trace.read_bytes(), git_trace.read_bytes(), self.plugin_loader.read_bytes()), before)
+                # install-plugins publishes a compatible loader from the existing checkouts, without an update.
+                self.plugin_shell('install-plugins', platform=platform, dist=dist)
+                self.assertNotIn('update', trace.read_text().splitlines())
+                self.assertEqual(git_trace.read_text().splitlines().count('clone'), 0)
+                self.assertEqual(self.plugin_shell('(( startup_status == 0 ))', platform=platform, dist=dist).stderr, '')
+        self.assertEqual(trace.read_text().splitlines().count('clone'), 1)
+
+    def test_brew_plugin_needs_the_verified_homebrew_installation(self):
+        self.mock_antidote()
+        arm = self.work / 'arm'
+        site = arm / 'share/zsh/site-functions'
+        for directory in (arm / 'bin', arm / 'sbin', site):
+            directory.mkdir(parents=True)
+        brew_trace = self.home / 'brew-trace'
+        brew = arm / 'bin/brew'
+        brew.write_text(r'''#!/bin/bash
+printf '%s\n' "$*" >> "$HOME/brew-trace"
+case $* in
+    'shellenv zsh')
+        [[ -z ${TEST_BREW_FAIL-} ]] || exit 1
+        printf 'export HOMEBREW_PREFIX=%q HOMEBREW_CELLAR=%q HOMEBREW_REPOSITORY=%q;\n' \
+            "$TEST_ARM" "$TEST_ARM/Cellar" "$TEST_ARM"
+        printf '%s\n' "fpath[1,0]=\"$TEST_ARM/share/zsh/site-functions\";" 'export FPATH;'
+        ;;
+    --prefix) printf '%s\n' "$TEST_ARM" ;;
+    *) exit 1 ;;
+esac
+''')
+        brew.chmod(0o755)
+        wrapper = self.home / '.local/bin/brew'
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(str(brew))} "$@"\n')
+        wrapper.chmod(0o755)
+        self.env['TEST_ARM'] = str(arm)
+        startup = self.shell_dir / 'homebrew.zsh'
+        startup.write_text(startup.read_text().replace('uname -m', 'print -r -- arm64'))
+
+        # Maintenance runs in a clean Zsh without Homebrew's environment, and
+        # macOS still installs the plugin. Whether it loads is decided at startup.
+        self.plugin_shell('(( ! $+_dotfiles_homebrew_prefix )) && install-plugins')
+        plugin = self.plugin_root / 'repos/ohmyzsh/ohmyzsh/plugins/brew/brew.plugin.zsh'
+
+        def completion_stage():
+            lines = self.run_command([self.zsh, '-dfc', 'source "$1"; print -r -- "$_dotfiles_bundle_completion"',
+                                      'loader', str(self.plugin_loader)]).stdout.splitlines()
+            return [index for index, line in enumerate(lines) if line.endswith('/plugins/brew/brew.plugin.zsh')], lines
+
+        sources, stage = completion_stage()
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(stage[sources[0] - 2:sources[0]] + stage[sources[0] + 1:sources[0] + 3], [
+            'if __dotfiles_homebrew; then', '__dotfiles_homebrew_before', '__dotfiles_homebrew_after', 'fi'])
+        self.plugin_shell('install-plugins', platform='linux')
+        self.assertEqual(completion_stage()[0], [])
+        self.plugin_shell('install-plugins')
+        # Like the upstream plugin, run shellenv without brew on PATH, ask brew
+        # for a missing prefix, and add sbin and completion paths.
+        plugin.write_text(r'''
+print -r -- loaded >> "$HOME/brew-plugin-trace"
+if (( ! $+commands[brew] )); then
+    if [[ -x $TEST_ARM/bin/brew ]]; then BREW_LOCATION=$TEST_ARM/bin/brew; else return; fi
+    eval "$("$BREW_LOCATION" shellenv)"
+    unset BREW_LOCATION
+fi
+if [[ -z "$HOMEBREW_PREFIX" ]]; then
+    export HOMEBREW_PREFIX="$(brew --prefix)"
+fi
+if [[ -d "$HOMEBREW_PREFIX/sbin" && ! "$PATH" == *"$HOMEBREW_PREFIX/sbin"* ]]; then
+    export PATH="$HOMEBREW_PREFIX/sbin:$PATH"
+fi
+fpath+=("$HOMEBREW_PREFIX/share/zsh/site-functions" "$TEST_ARM/share/other")
+export FPATH
+alias bi='brew install' bubo='brew update && brew outdated'
+function brews() { print -r -- brews; }
+''')
+        script = '''
+OSTYPE=darwin26.0
+PATH=$1
+source "$HOME/.zshenv"
+readonly _SYSENV_OS=$2 _SYSENV_DIST=''
+eval "$3"
+source "$ZDOTDIR/.zshrc"
+[[ ${(t)FPATH} == *-export* ]] && exported=exported || exported=local
+print -r -- "$PATH"
+print -r -- "${(j.:.)${(@M)fpath:#$TEST_ARM/*}}|$exported"
+print -r -- "${aliases[bi]-none}|${aliases[bubo]-none}|${+functions[brews]}"
+'''
+        trace = self.home / 'brew-plugin-trace'
+        override = self.home / '.zshenv.path'
+        consistent = dict(HOMEBREW_PREFIX=str(arm), HOMEBREW_CELLAR=f'{arm}/Cellar', HOMEBREW_REPOSITORY=str(arm))
+
+        def start(inherited, environment=None, text=None, setup='', platform='macos'):
+            for name in ('HOMEBREW_PREFIX', 'HOMEBREW_CELLAR', 'HOMEBREW_REPOSITORY', 'TEST_BREW_FAIL'):
+                self.env.pop(name, None)
+            self.env.update(environment or {})
+            override.unlink(missing_ok=True)
+            if text is not None:
+                override.write_text(text + '\n')
+            trace.unlink(missing_ok=True)
+            brew_trace.unlink(missing_ok=True)
+            result = self.startup_shell(script, ':'.join(inherited), platform, setup, flags='-dfic')
+            self.assertEqual(result.stderr, '')
+            path, completion, plugin = result.stdout.splitlines()[-3:]
+            calls = brew_trace.read_text().splitlines() if brew_trace.exists() else []
+            return path.split(':'), completion, plugin, trace.exists(), calls
+
+        bin_, sbin, fixture = str(arm / 'bin'), str(arm / 'sbin'), str(self.bin)
+        local, go = self.user_paths()
+        base = [bin_, sbin, fixture]
+        arranged = self.with_platform_paths([bin_, sbin, fixture, local, go])
+        loaded, off = 'brew install|brew update && brew outdated|1', 'none|none|0'
+        # name, inherited PATH, environment, override, setup, final PATH, completions, plugin, brew calls
+        cases = (
+            ('verified', base, consistent, None, '', arranged, f'{site}|local', loaded, []),
+            ('verified after shellenv', base, {}, None, '', arranged, f'{site}|local', loaded, ['shellenv zsh']),
+            ('exported FPATH', base, consistent, 'export FPATH', '', arranged, f'{site}|exported', loaded, []),
+            # The plugin does not add sbin, which your PATH leaves out.
+            ('without sbin', base, consistent, 'path=("${(@)path:#$TEST_ARM/sbin}")', '',
+             [bin_, fixture, local, go], f'{site}|local', loaded, []),
+            # Your brew wrapper comes first, so nothing is initialized.
+            ('wrapper', [local, *base], consistent, None, '',
+             self.with_platform_paths([local, bin_, sbin, fixture, go]), '|local', off, []),
+            ('failed shellenv', base, dict(TEST_BREW_FAIL='1'), None, '', arranged, '|local', off, ['shellenv zsh']),
+            # Without brew on your PATH, the plugin would run shellenv itself.
+            ('no brew on PATH', [fixture], consistent, 'path=(/override "${(@)path:#$TEST_ARM/*}")', '',
+             ['/override', fixture, local, go], '|local', off, []),
+            # The environment changes after initialization, before the plugin loads.
+            ('changed prefix', base, consistent, None, 'source "$ZDOTDIR/homebrew.zsh"; HOMEBREW_PREFIX=$HOME',
+             arranged, f'{site}|local', off, []),
+            ('wrapper after initialization', base, consistent, None,
+             'source "$ZDOTDIR/homebrew.zsh"; path=("$HOME/.local/bin" $path)',
+             [local, *arranged], f'{site}|local', off, []),
+        )
+        for name, inherited, environment, text, setup, path, completion, plugin, calls in cases:
+            with self.subTest(name=name):
+                self.assertEqual(start(inherited, environment, text, setup),
+                                 (path, completion, plugin, plugin == loaded, calls))
+
+        # Your own aliases stay where the plugin does not load. On Linux an
+        # inherited HOMEBREW_PREFIX adds no completion path.
+        self.assertEqual(start([fixture], consistent, "alias bi='print -r -- user-bi'")[1:],
+                         ('|local', 'print -r -- user-bi|none|0', False, []))
+        self.assertEqual(start(base, consistent, platform='linux')[1:], ('|local', off, False, []))
+
     def test_macos_login_restores_startup_paths_after_path_helper(self):
         local, go = self.user_paths()
         script = '''
@@ -1632,8 +1805,9 @@ print -r -- "${MANPATH-unset}|${INFOPATH-unset}"
 # Match each fpath entry, not the joined string. A child sees FPATH only when it is exported.
 [[ ${(t)FPATH} == *-export* ]] && exported=exported || exported=local
 child=$(/bin/sh -c 'printf %s "${FPATH+exported}"')
-print -r -- "${(j.:.)${(@M)fpath:#$TEST_WORK/*}}|$exported|${child:-local}"
-(( ! ${+_dotfiles_path_override} && ! ${+_dotfiles_infopath_default} && ! ${+functions[__dotfiles_homebrew_matches]} ))
+# Only a successful initialization records its installation.
+print -r -- "${(j.:.)${(@M)fpath:#$TEST_WORK/*}}|$exported|${child:-local}|${_dotfiles_homebrew_prefix-unset}"
+(( ! ${+_dotfiles_path_override} && ! ${+_dotfiles_infopath_default} && _dotfiles_homebrew_checked ))
 '''
         manual, info = f'{self.home}/.local/share/man:', f'{self.home}/.local/share/info:'
         user = f'{local}:{go}'
@@ -1662,9 +1836,12 @@ print -r -- "${(j.:.)${(@M)fpath:#$TEST_WORK/*}}|$exported|${child:-local}"
                 return f'unset|unset|unset|{selected}'
             return f'{prefix}|{prefix}/Cellar|{repositories[prefix]}|{selected}'
 
-        def completion(prefix, *extra, exported='local'):
+        def completion(prefix, *extra, exported='local', first=None):
+            # The initialized installation's completions, before extra entries unless first lists
+            # the entries before them, and the installation that initialization recorded.
             entries = [f'{prefix}/share/zsh/site-functions'] if prefix != 'unset' else []
-            return f'{":".join(entries + list(extra))}|{exported}|{exported}'
+            entries = list(first or ()) + entries + list(extra)
+            return f'{":".join(entries)}|{exported}|{exported}|{prefix}'
 
         # name, architecture, inherited PATH, environment, user override, expected PATH, prefix, brew, brew calls
         cases = (
@@ -1839,6 +2016,9 @@ print -r -- "${(j.:.)${(@M)fpath:#$TEST_WORK/*}}|$exported|${child:-local}"
              completion(arm, own, exported='exported'), [arm]),
             ('existing completions', consistent, f'fpath=("{arm}/share/zsh/site-functions" "{own}" $fpath)',
              completion(arm, own), []),
+            # Homebrew's code moves an existing entry first. It keeps its position.
+            ('existing completions after shellenv', {}, f'fpath=("{own}" "{arm}/share/zsh/site-functions" $fpath)',
+             completion(arm, first=[own]), [arm]),
         ):
             with self.subTest(name=name):
                 stderr, path, selection, documents, fpath, brew_calls = run(

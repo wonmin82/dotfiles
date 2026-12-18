@@ -54,7 +54,10 @@ Installer race tests use command fixtures and FIFOs. The test harness blocks
 real `chsh`, sudo, and network tools. Application integration tests use local,
 deterministic fixtures. Vim tests run without retrieving plugins. Zsh uses
 an offline Antidote fixture for explicit maintenance and controlled
-Homebrew and CLI fixtures for startup. tmux uses an identified server
+Homebrew and CLI fixtures for startup. The Antidote fixture renders the
+`conditional:`, `pre:` and `post:` annotations in the layout of Antidote 2.4,
+and a fixture modeled on the Oh My Zsh `brew` plugin tries to run `brew`
+itself and to change `PATH` and `fpath`. tmux uses an identified server
 with a disposable socket. Run tmux tests where Unix-domain sockets are
 available. The tests fail if they cannot create the socket.
 

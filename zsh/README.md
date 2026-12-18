@@ -184,12 +184,33 @@ generated code changed can remain partly updated.
 
 Because `FPATH` is normally not exported, every new shell adds the
 installation's `share/zsh/site-functions` to `fpath` once, before completion
-starts, also when inherited values need no command. The other installation's
-completions are not added. Homebrew's
+starts, also when inherited values need no command. Only `homebrew.zsh` adds
+Homebrew completions, and only for the installation that it initialized.
+`.zshrc` no longer adds `$HOMEBREW_PREFIX/share/zsh/site-functions` for an
+inherited `HOMEBREW_PREFIX`, so a failed or skipped initialization, an
+unknown `brew`, Linuxbrew and other systems add none; add such a directory to
+`fpath` yourself, for example in `~/.zshenv.path`. The other installation's
+completions are not added, and an entry that you placed yourself, including
+another installation's, stays. Homebrew's
 [zsh code](https://github.com/Homebrew/brew/blob/792ffcb301b226982615f96d85ddd0e1badb2343/Library/Homebrew/cmd/shellenv.sh#L62-L66)
-exports `FPATH`, so Dotfiles restores the export state that `FPATH` had
-before. It stays unexported by default and exported if you exported it, for
-example in `~/.zshenv.path`.
+moves the directory first and exports `FPATH`, so Dotfiles restores the
+`fpath` order, keeps an entry that is already present in its position and
+restores the export state that `FPATH` had before. It stays unexported by
+default and exported if you exported it, for example in `~/.zshenv.path`.
+
+The Oh My Zsh `brew` plugin provides aliases such as `bi`, `bu`, `bup`,
+`bubo` and `bcin` and the `brews` function. `install-plugins` installs it on
+macOS, but a new shell loads it only when `homebrew.zsh` initialized an
+installation in that shell and `PATH`, `HOMEBREW_PREFIX`, `HOMEBREW_CELLAR`
+and `HOMEBREW_REPOSITORY` still describe it when the plugin would load. The
+plugin then finds `brew` and its prefix and never runs `brew shellenv` or
+`brew --prefix` itself, and Dotfiles restores `PATH` and `fpath` afterwards,
+including whether they are set and exported, so the plugin cannot add an
+`sbin` that your `PATH` leaves out or another completion directory. After a
+failed or skipped initialization, with your own `brew` wrapper first, with
+another installation or when the environment changed, the aliases and
+`brews` are unavailable. Your own commands and aliases of the same names are
+not removed. Use `brew` directly in that case.
 
 With a `PATH` override, Dotfiles moves nothing. It only initializes the
 official installation whose `brew` your `PATH` already selects, and keeps your
@@ -203,10 +224,12 @@ restored. [Startup directory check](#startup-directory-check)
 ### Mixed versions
 
 Install the Zsh files together. The full behavior requires matching versions
-of `.zshenv`, `kervlo.zsh`, `.zprofile`, `homebrew.zsh` and `.zshrc`. A
-missing `kervlo.zsh` skips Kervlo. An older `.zshrc` still finds the helper it
-uses. With an older `.zshenv`, `homebrew.zsh` skips initialization. An older
-`homebrew.zsh` keeps its previous `PATH` behavior.
+of `.zshenv`, `kervlo.zsh`, `.zprofile`, `homebrew.zsh`, `plugin-bundles.zsh`
+and `.zshrc`. A missing `kervlo.zsh` skips Kervlo. An older `.zshrc` still
+finds the helper it uses. With an older `.zshenv`, `homebrew.zsh` skips
+initialization. An older `homebrew.zsh` keeps its previous `PATH` behavior
+and records no verified installation, so the Oh My Zsh `brew` plugin does not
+load.
 
 ## Prompt styles
 
@@ -348,6 +371,22 @@ installer requires a build and elevated installation.
 Normal shell startup reads the published loader and runs completion initialization
 once with Zsh's security checks. A missing or mismatched loader leaves a usable
 shell and prints installation guidance.
+
+Each loader records the declarations that generated it. On every platform,
+including Linux and DSM where some declarations do not apply, a new shell
+rejects a loader generated from other declarations, loads none of its
+plugins and prints `plugin loader missing or incompatible. Run
+install-plugins`. A changed `plugin-bundles.zsh`, as in this release, therefore
+needs `install-plugins && exec zsh` once. It regenerates the loader from the
+existing checkouts without updating them; `update-plugins` also works. Startup
+never regenerates a loader or downloads anything.
+
+Declarations separate installation from loading. The maintenance command runs
+in a clean Zsh and installs a plugin for the platform and the commands it
+finds, while the loader checks at startup whether it loads. The Oh My Zsh
+`brew` plugin is installed on macOS even when the maintenance shell has no
+Homebrew environment, and loads only for the installation that the new shell
+verified, as described in [macOS login and Homebrew](#macos-login-and-homebrew).
 
 Antidote manages `trapd00r/LS_COLORS` through `install-plugins` and `update-plugins`
 regardless of the maintenance terminal. Normal shell startup does not download

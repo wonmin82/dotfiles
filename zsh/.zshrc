@@ -156,9 +156,7 @@ fi
 ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="fg=8"
 ZSH_AUTOSUGGEST_STRATEGY=(history completion)
 ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE=80
-if [[ -n ${HOMEBREW_PREFIX-} && -d $HOMEBREW_PREFIX/share/zsh/site-functions ]]; then
-	fpath+=("$HOMEBREW_PREFIX/share/zsh/site-functions")
-fi
+# homebrew.zsh adds the completions of the Homebrew installation it initialized.
 zmodload zsh/terminfo 2>/dev/null || :
 if [[ -n ${_dotfiles_bundle_completion-} ]]; then
 	ZSH=$_dotfiles_omz_root
