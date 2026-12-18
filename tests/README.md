@@ -85,7 +85,8 @@ without known hooks. Copies of it are other files that report the same or
 another version, complete differently or log elsewhere, and links to it,
 through several files and directories, form Homebrew-, alternatives- and
 user-style layouts as well as broken, circular, untrusted and file-as-directory
-ones. It records which file runs. Its hook
+ones. It records which file runs, and tests replace it at the same path, change its
+time stamps and make it untrusted to check the executable identity. Its hook
 selects the tools or the mise shims, links to the fixture, listed in the
 current directory, composes `MANPATH` there, restoring its recorded value first
 as mise does, and registers a completion itself where a project asks for it,

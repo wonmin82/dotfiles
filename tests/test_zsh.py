@@ -3353,19 +3353,28 @@ activate() { eval "$(MISE_ACTIVATE_SHIMS=false "$1" activate zsh)"; prompt; }
             return len([line for line in log.read_text().splitlines() if line == 'mise <completion> <zsh>']) \
                 if log.exists() else 0
 
+        # A hard link, where available, names the same file. It is made before
+        # the shell starts, because a new link changes the file's change time.
+        b_hard = self.work / 'b hard/mise'
+        b_hard.parent.mkdir()
+        try:
+            os.link(b, b_hard)
+        except OSError:
+            b_hard = b_link
         # mise A completes itself; another executable after a new activation
         # registers _mise again, so the next completion comes from it. A
-        # normal refresh and another link to the same file keep it.
+        # normal refresh and other links to the same file keep it.
         result = self.run_command([self.zsh, '-dic', script + '''
 complete A
 activate "$1"; complete B
 refresh-mise >/dev/null; complete refreshed
 activate "$2"; complete link
+activate "$4"; complete hard
 activate "$3"; complete C
-''', 'startup', str(b), str(b_link), str(c)])
+''', 'startup', str(b), str(b_link), str(c), str(b_hard)])
         self.assertEqual(result.stdout.splitlines(), [
             'A: mise-ok dotfiles', 'B: mise-b dotfiles', 'refreshed: mise-b dotfiles', 'link: mise-b dotfiles',
-            'C: mise-ok dotfiles'])
+            'hard: mise-b dotfiles', 'C: mise-ok dotfiles'])
         self.assertEqual((len(self.mise_calls('completion')), generated(b_log), generated(c_log)), (1, 1, 1))
 
         # A failed generation belongs to its executable and does not stop
@@ -3397,6 +3406,113 @@ activate "$1"; complete B
 ''', 'startup', str(b), mapping])
                 self.assertEqual(result.stdout.splitlines(), expected, result.stderr)
                 self.assertEqual(generated(b_log), 1 if expected[1].startswith('B: mise-b') else 0)
+        (self.home / '.zshenv.path').unlink()
+
+    def test_mise_executable_identity_owns_completion_and_kept_resources(self):
+        self.mise_fixture()
+        copies = self.work / 'copies'
+        # Replacements of the mise on PATH: each completes or fails as named.
+        for name in ('a', 'b', 'c', 'fail'):
+            self.mise_copy(copies / name, completion=name)
+        # A copy that fails to list the tools, as an untrusted project would.
+        broken = self.mise_copy(copies / 'broken')
+        broken.write_text(broken.read_text().replace(
+            "'ls --current --installed --json')\n        supplemental\n",
+            "'ls --current --installed --json')\n        supplemental\n        exit 1\n"))
+        self.assertIn('exit 1', broken.read_text())
+        self.env.update(TEST_MISE_PATH=str(self.mise), TEST_COPIES=str(copies))
+        helpers = PROMPT + r'''
+zmodload -F zsh/stat b:zstat
+identity() { local -A st; zstat -H st -- "$TEST_MISE_PATH"; print -r -- "$st[device]:$st[inode]:$st[size]:$st[mtime]:$st[ctime]"; }
+# Install another file at the same path, as a package manager does with a rename.
+replace() { command cp -- "$TEST_COPIES/$1" "$TEST_MISE_PATH.new" && command chmod 755 "$TEST_MISE_PATH.new" &&
+    command mv -f -- "$TEST_MISE_PATH.new" "$TEST_MISE_PATH"; }
+complete() { REPLY=; _mise 2>/dev/null; print -r -- "$1: ${REPLY:-none} $(mise-status | sed -n 's/^mise completion: //p') $(calls completion) $([[ $_dotfiles_mise[self_id] == "$(identity)" ]] && print current || print other)"; }
+'''
+        # DR07: the registration belongs to the file at startup, but the first
+        # Tab runs the file that is there then, and its result belongs to that
+        # file. A prompt starts nothing and checks nothing.
+        result = self.run_command([self.zsh, '-dic', helpers + '''
+print -r -- "registered $([[ $_dotfiles_mise[self_id] == "$(identity)" ]] && print current)"
+replace b; prompt; prompt
+print -r -- "replaced $([[ $_dotfiles_mise[self_id] == "$(identity)" ]] && print current || print stale) $(calls completion)"
+complete first
+refresh-mise >/dev/null; prompt; complete refreshed
+# Another file at the same path, or a changed one, registers again.
+replace c; refresh-mise >/dev/null; complete replaced
+command touch -m -t 202001020304 "$TEST_MISE_PATH"; refresh-mise >/dev/null; complete touched
+'''])
+        self.assertEqual(result.stdout.splitlines(), [
+            'registered current', 'replaced stale 0', 'first: mise-b dotfiles 1 current',
+            'refreshed: mise-b dotfiles 1 current', 'replaced: mise-c dotfiles 2 current',
+            'touched: mise-c dotfiles 3 current'], result.stderr)
+
+        # A failed generation belongs to the file that ran. The same file is
+        # not run again, also after a refresh, while another file or --force
+        # tries again.
+        self.mise_log.unlink()
+        result = self.run_command([self.zsh, '-dic', helpers + '''
+replace fail; complete failed
+prompt; refresh-mise >/dev/null 2>&1; complete again
+refresh-mise --force >/dev/null 2>&1; complete forced
+replace a; refresh-mise >/dev/null; complete recovered
+'''])
+        self.assertEqual(result.stdout.splitlines(), [
+            'failed: none failed 1 current', 'again: none failed 1 current', 'forced: none failed 2 current',
+            'recovered: mise-a dotfiles 3 current'], result.stderr)
+
+        # D16: a failed query keeps the verified resources only while the
+        # environment and the executable file are those of the last successful
+        # query. Your own entries and completions stay throughout.
+        zig = self.mise_install('zig', '1.0')
+        project = self.mise_project(self.work / 'project', zig)
+        (self.home / '.zshenv.path').write_text('MANPATH=/user/man:\n')
+        self.mise_log.unlink()
+        script = helpers + r'''
+compdef _files user-cmd
+show() { print -r -- "$1: ${MANPATH//$TEST_MISE_ROOT\/installs\//} ${_comps[zig]-none} $_comps[user-cmd] $(calls ls) ${(j: :)${(f)"$(mise-status | sed -n 's/^mise integration: //p;s/^last refresh: //p')"}}"; }
+cd "$1"; prompt; show start
+# The same file, but the query fails: the verified installation stays.
+touch .fixture-fail; refresh-mise >/dev/null 2>&1; show kept
+prompt; prompt; show repeated
+command rm .fixture-fail; refresh-mise >/dev/null; show valid
+# Another file that fails: nothing of the earlier query stays.
+replace broken; refresh-mise >/dev/null 2>&1; show replaced
+prompt; prompt; show repeated
+# Another working file, but not the one that succeeded. It differs in size,
+# because a reused inode within the same second could not be told apart.
+replace fail; touch .fixture-fail; refresh-mise >/dev/null 2>&1; show other
+# Its own successful query makes it the evidence again.
+command rm .fixture-fail; refresh-mise >/dev/null; show recorded
+touch .fixture-fail; refresh-mise >/dev/null 2>&1; show recorded-kept
+# A file that untrusted users can change runs nothing and keeps nothing, at a
+# prompt and when refresh-mise selects the executable again.
+command rm .fixture-fail; refresh-mise >/dev/null; command chmod o+w "$TEST_MISE_PATH"
+DOTFILES_MISE_INFOPATH=yes; prompt; show untrusted
+refresh-mise >/dev/null 2>&1; show unverified
+command chmod o-w "$TEST_MISE_PATH"; refresh-mise >/dev/null; show trusted
+# Deactivation forgets the evidence.
+add-zsh-hook -d precmd _mise_hook_precmd; add-zsh-hook -d chpwd _mise_hook_chpwd
+unfunction _mise_hook _mise_hook_precmd _mise_hook_chpwd; prompt
+print -r -- "deactivated: ${_dotfiles_mise[good]:-none}"
+'''
+        result = self.run_command([self.zsh, '-dic', script, 'startup', str(project)])
+        zig_man = '/user/man:zig/1.0/share/man:'
+        self.assertEqual(result.stdout.splitlines(), [
+            f'start: {zig_man} _zig _files 2 active prompt: valid',
+            f'kept: {zig_man} _zig _files 3 failed refresh-mise: failed, kept 1 of 1 verified installations',
+            f'repeated: {zig_man} _zig _files 3 failed refresh-mise: failed, kept 1 of 1 verified installations',
+            f'valid: {zig_man} _zig _files 4 active refresh-mise: valid',
+            'replaced: /user/man: none _files 5 failed refresh-mise: failed',
+            'repeated: /user/man: none _files 5 failed refresh-mise: failed',
+            'other: /user/man: none _files 6 failed refresh-mise: failed',
+            f'recorded: {zig_man} _zig _files 7 active refresh-mise: valid',
+            f'recorded-kept: {zig_man} _zig _files 8 failed refresh-mise: failed, kept 1 of 1 verified installations',
+            'untrusted: /user/man: none _files 9 failed prompt: failed',
+            'unverified: /user/man: none _files 9 degraded refresh-mise: unavailable',
+            f'trusted: {zig_man} _zig _files 10 active refresh-mise: valid',
+            'deactivated: none',
+        ], result.stderr)
         (self.home / '.zshenv.path').unlink()
 
     def test_mise_native_completions_take_precedence(self):

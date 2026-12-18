@@ -14,14 +14,18 @@
 #     from (activation, DOTFILES_MISE_BIN or PATH), and why there is none.
 #   activation: none, dotfiles, existing, failed or inactive.
 #   wrapper: the activation's mise function when the executable was selected.
-#   self, self_exe: the text of the _mise function that this shell owns, and
-#     the executable file, with links resolved, that it belongs to.
+#   good: the base signature of the last successful discovery and the identity
+#     of the executable file that it ran, which a failed discovery must match
+#     to keep the installations that it verified.
+#   self, self_id: the text of the _mise function that this shell owns, and
+#     the identity of the executable file that its registration, generation
+#     or failed generation belongs to.
 #   self_failed: 1 after mise completion zsh failed, until refresh-mise --force
-#     or another executable.
+#     or another or a changed executable file.
 typeset -gA _dotfiles_mise=(
 	exe '' source none note '' activation none initial unknown boundary unknown
 	wrapper '' parser unknown discovery 'not run' signature '' good ''
-	result 'not run' self '' self_exe '' self_failed 0
+	result 'not run' self '' self_id '' self_failed 0
 )
 # Active installations in PATH precedence:
 # "rank<TAB>tool<TAB>version<TAB>path<TAB>real path<TAB>how". how is PATH for an
@@ -155,6 +159,23 @@ function __dotfiles_mise_trusted()
 	done
 	[[ -f $entry && -x $entry ]] || return 1
 	REPLY=$entry
+}
+
+# function: __dotfiles_mise_identity
+# $1: path
+# Succeed when __dotfiles_mise_trusted accepts the path, and set REPLY to the
+# identity of the file with links resolved: device, inode, size, modification
+# and change time. Another link to the same unchanged file has the same
+# identity. A replaced file or one whose metadata changed has another, but a
+# change within the same second that keeps the size can go unnoticed. Like
+# the trust check, it describes one moment.
+function __dotfiles_mise_identity()
+{
+	emulate -L zsh
+	local -A stat
+	__dotfiles_mise_trusted "$1" && zmodload -F zsh/stat b:zstat 2>/dev/null &&
+		zstat -H stat -- "$REPLY" 2>/dev/null || { REPLY=''; return 1; }
+	REPLY=$stat[device]:$stat[inode]:$stat[size]:$stat[mtime]:$stat[ctime]
 }
 
 # function: __dotfiles_mise_select
@@ -613,25 +634,25 @@ function __dotfiles_mise_static()
 # Complete mise unless another completion or _mise function exists. The _mise
 # function generates the completion on first use. This shell owns _mise while
 # it still has the recorded text. The completion and a failed generation
-# belong to the selected executable file: after the selection changed to
-# another file, on registers _mise again like force. Otherwise a failed
-# generation is not retried until force.
+# belong to the identity of the executable file, which the caller's identity
+# holds: after the selection changed to another file, or the file changed,
+# on registers _mise again like force, while another link to the same
+# unchanged file changes nothing. Otherwise a failed generation is not
+# retried until force.
 function __dotfiles_mise_self()
 {
-	local REPLY mode=$1 real=''
+	local mode=$1
 	local -i owned=0
 	[[ -n $_dotfiles_mise[self] && ${functions[_mise]-} == "$_dotfiles_mise[self]" ]] && owned=1
-	if [[ $mode != off ]] && __dotfiles_mise_trusted "$_dotfiles_mise[exe]"; then
-		real=$REPLY
-		[[ $mode != on || $real -ef $_dotfiles_mise[self_exe] ]] || mode=force
-	fi
+	[[ $mode != on || $identity == "$_dotfiles_mise[self_id]" ]] || mode=force
 	if [[ $mode == on ]]; then
 		(( ! owned && ! _dotfiles_mise[self_failed] )) || return 0
 	else
 		(( ! owned )) || __dotfiles_mise_release mise _mise
 		_dotfiles_mise[self_failed]=0
 	fi
-	_dotfiles_mise[self]='' _dotfiles_mise[self_exe]=$real
+	_dotfiles_mise[self]='' _dotfiles_mise[self_id]=''
+	[[ $mode == off ]] || _dotfiles_mise[self_id]=$identity
 	[[ $mode != off && -z ${_comps[mise]-} ]] || return 0
 	# Another _mise stays; an owned one that another mapping uses is replaced.
 	(( ! $+functions[_mise] || owned )) || return 0
@@ -643,17 +664,22 @@ function __dotfiles_mise_self()
 # function: __dotfiles_mise_complete
 # The first run of _mise. Run mise completion zsh, and only after it succeeds
 # with a #compdef mise script that parses, replace _mise with the script and
-# run it, as Zsh runs an autoloaded file. A failure removes the mapping that
-# this shell made, keeps a _mise that another mapping uses, and stops further
-# attempts until refresh-mise --force.
+# run it, as Zsh runs an autoloaded file. The result belongs to the identity
+# of the trusted file that runs now, which can differ from the one at
+# registration; a file that cannot be verified does not run. A failure
+# removes the mapping that this shell made, keeps a _mise that another
+# mapping uses, and stops further attempts until refresh-mise --force or
+# another or a changed executable file.
 function __dotfiles_mise_complete()
 {
-	local script
+	local script identity=''
 	local -i ret
 	(( ! _dotfiles_mise[self_failed] )) || return 1
 	if () {
 			# The script runs later in the caller's scope, without this REPLY.
 			local REPLY
+			__dotfiles_mise_identity "$_dotfiles_mise[exe]" || return 1
+			identity=$REPLY
 			__dotfiles_mise_run "$_dotfiles_mise[exe]" completion zsh || return 1
 			script=$REPLY
 		} && [[ ${script%%$'\n'*} == '#compdef mise' ]]; then
@@ -666,7 +692,7 @@ function __dotfiles_mise_complete()
 	if (( $+functions[__dotfiles_mise_parsed] )); then
 		unfunction __dotfiles_mise_parsed
 		functions[_mise]=$script
-		_dotfiles_mise[self]=$functions[_mise]
+		_dotfiles_mise[self]=$functions[_mise] _dotfiles_mise[self_id]=$identity
 		_mise "$@"
 		ret=$?
 		# The script defines its own _mise, which this shell now owns.
@@ -675,7 +701,7 @@ function __dotfiles_mise_complete()
 			return ret
 		fi
 	fi
-	_dotfiles_mise[self_failed]=1
+	_dotfiles_mise[self_failed]=1 _dotfiles_mise[self_id]=$identity
 	if [[ ${_comps[mise]-} == _mise ]] &&
 			{ (( ! $+functions[_mise] )) || [[ $functions[_mise] == "$_dotfiles_mise[self]" ]]; }; then
 		__dotfiles_mise_release mise _mise
@@ -820,21 +846,27 @@ function __dotfiles_mise_state()
 # has already removed the path entries that dotfiles owns.
 function __dotfiles_mise_refresh()
 {
-	local REPLY signature kept='' record
+	local REPLY signature identity='' kept='' record
 	local -a installs=("${_dotfiles_mise_installs[@]}")
 	_dotfiles_mise_notes=()
-	# The environment that the previous installations depend on.
+	# The environment that the previous installations depend on, and the
+	# executable file that this refresh runs.
 	__dotfiles_mise_signature base
 	signature=$REPLY
+	! __dotfiles_mise_identity "$_dotfiles_mise[exe]" || identity=$REPLY
 	if __dotfiles_mise_off DOTFILES_MISE_MANPATH && __dotfiles_mise_off DOTFILES_MISE_INFOPATH &&
 			__dotfiles_mise_off DOTFILES_MISE_COMPLETIONS; then
-		_dotfiles_mise[discovery]=disabled _dotfiles_mise_installs=()
+		_dotfiles_mise[discovery]=disabled _dotfiles_mise_installs=() _dotfiles_mise[good]=''
 	elif __dotfiles_mise_discover; then
 		__dotfiles_mise_signature base
-		_dotfiles_mise[good]=$REPLY
-	elif [[ $_dotfiles_mise[discovery] == failed && $signature == "$_dotfiles_mise[good]" ]]; then
-		# The environment is unchanged, so the verified installations that
-		# still exist apply. After a change, the earlier ones may be stale.
+		_dotfiles_mise[good]=$REPLY$'\0'$identity
+	elif [[ $_dotfiles_mise[discovery] == failed && -n $identity &&
+			$signature$'\0'$identity == "$_dotfiles_mise[good]" ]]; then
+		# The environment and the executable file are those of the last
+		# successful discovery, so the installations that it verified and that
+		# still exist apply. After a change, or with an executable that cannot
+		# be verified, the earlier ones may be stale. The evidence stays that
+		# of the successful discovery.
 		for record in "${installs[@]}"; do
 			[[ ! -d ${${(@ps:\t:)record}[4]} ]] || _dotfiles_mise_installs+=("$record")
 		done

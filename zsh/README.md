@@ -871,10 +871,20 @@ it comes from Zsh, a package manager, mise or you.
   Nothing is written to disk and `--install` is not used. A failure removes
   the mapping that dotfiles made until `refresh-mise --force` or a new shell,
   and `mise-status` reports it. The completion and a failure belong to the
-  selected executable file: when it becomes another file, as after mise was
-  activated with another executable, the next prompt or `refresh-mise`
-  registers `_mise` again as `--force` does, while another link to the same
-  file changes nothing.
+  executable file, identified by its device, inode, size, modification time
+  and change time after the trust check. When it becomes another file, as
+  after mise was activated with another executable or a package manager
+  replaced the file at the same path, or when its metadata changed, the next
+  reconciliation or `refresh-mise` registers `_mise` again as `--force`
+  does. Another symbolic or hard link to the same unchanged file changes
+  nothing. The first use checks the file again and records the result for
+  the file that actually ran, so a file replaced between registration and the
+  first Tab is not run again after a failure, and not registered again after
+  a success. A file that cannot be verified does not run. Unchanged prompts
+  check nothing. The identity describes one moment: a change within the same
+  second that keeps the size, or a reused inode, can go unnoticed, and it is
+  no protection against a race. Use `refresh-mise --force` or a new shell
+  then.
 - **Packages:** a file is registered on its own, with `autoload` by absolute
   path and `compdef`, when its directory passes the same `compaudit` checks as
   `compinit`, the file is a readable regular file inside the installation that
@@ -1004,11 +1014,18 @@ commands or to the activation, and they are not a network sandbox.
 
 A query can fail, for example in a directory whose mise configuration is
 untrusted, and dotfiles then prints one diagnostic per shell. If `PATH`,
-`MISE_ENV`, the settings and, while an installation runs through shims, the
-directory are as at the last successful query, the installations that it
-verified and that still exist stay, with the resource directories and
-completion files that still exist. Otherwise nothing of the earlier
-environment stays. The same failure is not queried again at later prompts. A
+`MISE_ENV`, the settings and, where the directory counts as described above,
+the directory are as at the last successful query, and the executable passes
+the trust check and has the identity of the file that ran that query, the
+installations that it verified and that still exist stay, with the resource
+directories and completion files that still exist. The same path is not
+enough. After another or a changed executable, one that cannot be verified,
+or another environment, nothing of the earlier query stays: dotfiles removes
+the manual and Info entries and package completions that it added, while your
+own entries, mise's own registrations and the completion for mise, which
+follows its own rule above, stay. A failed query never replaces the record of
+the last successful one, and deactivation or turning all features off clears
+it. The same failure is not queried again at later prompts. A
 change of `PATH`, `MISE_ENV`, a setting or the directory, or `refresh-mise`,
 queries again, and `refresh-mise --force` also registers the kept completions
 again. The state is `failed` until a query succeeds, and `mise-status` shows
