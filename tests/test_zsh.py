@@ -63,6 +63,23 @@ case "$*" in
             syntax) printf '%s\n' '#compdef mise' 'if then' ;;
             # A script that leaves no _mise behind.
             vanish) printf '%s\n' '#compdef mise' 'unfunction _mise' ;;
+            # Output with only the header, a script that does nothing, and one
+            # that defines the bootstrap again: none defines a real _mise.
+            empty) ;;
+            header) printf '%s\n' '#compdef mise' ;;
+            noop) printf '%s\n' '#compdef mise' ':' ;;
+            bootstrap)
+                printf '%s\n' '#compdef mise' '_mise() { __dotfiles_mise_complete "$@"; }' \
+                    'if [[ $funcstack[1] == _mise ]]; then _mise "$@"; fi'
+                ;;
+            # A completion that finds nothing, and one whose body uses a word that the user aliases.
+            nocandidates)
+                printf '%s\n' '#compdef mise' '_mise() { return 1; }' 'if [[ $funcstack[1] == _mise ]]; then _mise "$@"; fi'
+                ;;
+            words)
+                printf '%s\n' '#compdef mise' 'fixture_word() { REPLY=mise-words; }' '_mise() { fixture_word; }' \
+                    'if [[ $funcstack[1] == _mise ]]; then _mise "$@"; else compdef _mise mise; fi'
+                ;;
             *)
                 # Like the real script, it defines _mise and runs it when autoloaded.
                 printf '%s\n' '#compdef mise' "_mise() { REPLY=mise-${TEST_MISE_COMPLETION:-ok}; }" \
@@ -3596,7 +3613,7 @@ _zig; print -r -- "switched $REPLY"
 # Others change registrations after dotfiles made them.
 compdef _multi omega; compdef _files zig; functions[_eps]='REPLY=native'
 cd "$3"; prompt; owned third
-print -r -- "zig: $_comps[zig] omega: $_comps[omega] ${+functions[_multi]} alpha: ${+_comps[alpha]} beta: ${+_comps[beta]}"
+print -r -- "zig: $_comps[zig] ${+functions[_zig]} omega: $_comps[omega] ${+functions[_multi]} alpha: ${+_comps[alpha]} beta: ${+_comps[beta]}"
 print -r -- "eps: $_comps[eps] ${functions[_eps]//[[:space:]]} solo: ${+_comps[solo]} ${+functions[_solo]}"
 '''
         result = self.run_command([self.zsh, '-dic', script, 'startup', str(first), str(second), str(third)])
@@ -3618,7 +3635,8 @@ print -r -- "eps: $_comps[eps] ${functions[_eps]//[[:space:]]} solo: ${+_comps[s
             'second: alpha beta eps solo zig',
             'switched zig-0.2.0',
             'third: ',
-            'zig: _files omega: _multi 1 alpha: 0 beta: 0',
+            # Your mapping stays, and the function that dotfiles loaded and nothing uses goes.
+            'zig: _files 0 omega: _multi 1 alpha: 0 beta: 0',
             'eps: _eps REPLY=native solo: 0 0',
         ])
         self.assertFalse((self.home / 'pwned').exists())
@@ -3637,9 +3655,10 @@ print -r -- "generated: $(calls completion)"
             'generated: 1'])
 
         # A failed command, also with a valid script, output with another header
-        # or a syntax error, and a script that defines no _mise remove the
-        # completion until refresh-mise --force. Failed output never runs.
-        for mode in ('fail', 'failcode', 'other', 'syntax', 'vanish'):
+        # or a syntax error, empty or header-only output, and a script that
+        # defines no real _mise remove the completion until refresh-mise
+        # --force. Failed output never runs.
+        for mode in ('fail', 'failcode', 'other', 'syntax', 'vanish', 'empty', 'header', 'noop', 'bootstrap'):
             with self.subTest(mode=mode):
                 self.env['TEST_MISE_COMPLETION'] = mode
                 result = self.run_command([self.zsh, '-dic', PROMPT + '''
@@ -3652,6 +3671,29 @@ TEST_MISE_COMPLETION=ok; refresh-mise --force >/dev/null 2>&1; complete forced
                     'first: 1 none none failed', 'later: 127 none none failed',
                     'refresh 1 mise integration: degraded', 'forced: 0 mise-ok _mise dotfiles'])
                 self.assertFalse((self.home / 'failed-code-ran').exists())
+
+        # A completion that finds nothing, or returns nonzero, is no failure.
+        self.env['TEST_MISE_COMPLETION'] = 'nocandidates'
+        self.mise_log.unlink()
+        result = self.run_command([self.zsh, '-dic', PROMPT + '''
+complete() { REPLY=; _mise 2>/dev/null; print -r -- "$1: $? ${REPLY:-none} ${_comps[mise]-none} $(mise-status | sed -n 's/^mise completion: //p') $(calls completion)"; }
+complete first; complete second
+'''])
+        self.assertEqual(result.stdout.splitlines(), [
+            'first: 1 none _mise dotfiles 1', 'second: 1 none _mise dotfiles 1'])
+
+        # DR02: an alias for a word of the generated script changes neither the
+        # checked nor the real definition, and your aliases and options stay.
+        self.env['TEST_MISE_COMPLETION'] = 'words'
+        (self.home / '.zshenv.path').write_text("alias fixture_word='REPLY=aliased; :'\n")
+        result = self.run_command([self.zsh, '-dic', '''
+before=$(setopt; alias)
+complete=_mise; REPLY=; $complete 2>/dev/null; print -r -- "first: $? $REPLY"
+REPLY=; $complete; print -r -- "second: $? $REPLY $(mise-status | sed -n 's/^mise completion: //p')"
+[[ $before == "$(setopt; alias)" && $aliases[fixture_word] == 'REPLY=aliased; :' ]] && print -r -- kept
+'''])
+        self.assertEqual(result.stdout.splitlines(), ['first: 0 mise-words', 'second: 0 mise-words dotfiles', 'kept'])
+        (self.home / '.zshenv.path').unlink()
 
         # A _mise that another command uses stays when dotfiles releases mise,
         # after a failure, an opt-out and --force alike.
@@ -3666,7 +3708,32 @@ DOTFILES_MISE_COMPLETIONS=on; refresh-mise --force >/dev/null; show on
         self.assertEqual(result.stdout.splitlines(), [
             'failed: none _mise 1 failed', 'forced: _mise _mise 1 dotfiles', 'off: none _mise 1 none',
             'on: none _mise 1 none'])
+        # DR03: the function and the mapping have separate owners. A mapping
+        # that you registered again after dotfiles released its own, a mapping
+        # to another function and a function that you replaced stay, also when
+        # the executable changes.
+        other = self.mise_copy(self.work / 'other mise/mise', completion='other-file')
+        result = self.run_command([self.zsh, '-dic', PROMPT + '''
+show() { print -r -- "$1: ${_comps[mise]-none} ${_comps[custom-mise]-none} ${+functions[_mise]} ${functions[_mise]//[[:space:]]/} $(mise-status | sed -n 's/^mise completion: //p')"; }
+activate() { eval "$(MISE_ACTIVATE_SHIMS=false "$1" activate zsh)"; prompt; }
+compdef _mise custom-mise; _mise 2>/dev/null; compdef _mise mise; show remapped
+DOTFILES_MISE_COMPLETIONS=off; refresh-mise >/dev/null; show off
+'''])
+        bootstrap = '__dotfiles_mise_complete"$@"'
+        self.assertEqual(result.stdout.splitlines(), [
+            f'remapped: _mise _mise 1 {bootstrap} failed', f'off: _mise _mise 1 {bootstrap} existing (_mise)'])
         del self.env['TEST_MISE_COMPLETION']
+        for setup, expected in (
+            ('compdef _other mise', 'executable: _other none 0  existing (_other)'),
+            ("functions[_mise]='REPLY=replaced'", 'executable: _mise none 1 REPLY=replaced existing (_mise)'),
+        ):
+            with self.subTest(setup=setup):
+                result = self.run_command([self.zsh, '-dic', PROMPT + '''
+show() { print -r -- "$1: ${_comps[mise]-none} ${_comps[custom-mise]-none} ${+functions[_mise]} ${functions[_mise]//[[:space:]]/} $(mise-status | sed -n 's/^mise completion: //p')"; }
+activate() { eval "$(MISE_ACTIVATE_SHIMS=false "$1" activate zsh)"; prompt; }
+eval "$2"; activate "$1"; show executable
+''', 'startup', str(other), setup])
+                self.assertEqual(result.stdout.splitlines(), [expected])
 
         # Existing completions and _mise functions are kept, also on --force.
         user = self.work / 'user completions'

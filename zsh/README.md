@@ -866,8 +866,16 @@ it comes from Zsh, a package manager, mise or you.
 
 - **mise:** without an existing completion, dotfiles registers `_mise`, which
   runs `mise completion zsh` on first use. Only when the command succeeds and
-  its output declares `#compdef mise`, parses, and defines `_mise` when run
-  does it behave like an autoloaded completion file. Other output never runs.
+  its output starts with exactly `#compdef mise` and parses does it run like
+  an autoloaded completion file, and it must then replace the bootstrap with
+  the real `_mise` function. Aliases are off while the output is parsed, for
+  the check and for the definition that runs alike, so your aliases cannot
+  change it, and your aliases and options stay as they were. Output with only
+  the header, a script that does nothing or defines the bootstrap again, and
+  one that removes `_mise` count as failures. A completion that finds no
+  candidates or returns a nonzero status is no failure. Other output never
+  runs. These checks cover the format and the definition, not what the
+  script does when it runs.
   Nothing is written to disk and `--install` is not used. A failure removes
   the mapping that dotfiles made until `refresh-mise --force` or a new shell,
   and `mise-status` reports it. The completion and a failure belong to the
@@ -897,14 +905,20 @@ it comes from Zsh, a package manager, mise or you.
   still added.
 
 `fpath`, `compinit` and the completion dump stay unchanged. When the active
-version changes, a feature is turned off or mise registers the command
-itself, dotfiles removes the mappings it made and unloads their functions, so
-the new version's file loads next time, but only while the mapping and the
-function are unchanged. This applies to `_mise` as well. A function that
-another mapping still uses, such as after `compdef _mise my-mise`, stays
-loaded, and a mapping or function that someone else replaced stays as it is.
-`refresh-mise --force` registers again only what dotfiles still owns and
-applies the same checks.
+version changes, a feature is turned off, the executable changes or mise
+registers the command itself, dotfiles removes what it still owns, so the new
+version's file loads next time. The function and the mapping are owned
+separately, for `_mise` as for package completions. A function is
+dotfiles' while it is still the one that dotfiles defined or autoloaded from
+the recorded file; dotfiles unloads it unless another mapping uses it, such as
+after `compdef _mise my-mise`, also when you mapped the command to something
+else. A mapping is dotfiles' when its own `compdef` succeeded and the
+command still uses the function; dotfiles removes it while that function is
+still its own or gone, so a mapping to a function that you replaced stays. A
+mapping that you change, or register again after dotfiles released its own,
+is yours. A registration that is identical to the one dotfiles made cannot be
+told apart. `refresh-mise --force` registers again only what dotfiles still
+owns and applies the same checks.
 
 mise registers the completions of packslip tools itself, in its own hook.
 Dotfiles adds package completions only after mise has updated the shell, at

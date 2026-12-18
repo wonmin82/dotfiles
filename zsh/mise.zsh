@@ -20,12 +20,14 @@
 #   self, self_id: the text of the _mise function that this shell owns, and
 #     the identity of the executable file that its registration, generation
 #     or failed generation belongs to.
+#   self_map: 1 while the mise mapping to _mise is the one that this shell
+#     registered, independently of who owns the _mise function.
 #   self_failed: 1 after mise completion zsh failed, until refresh-mise --force
 #     or another or a changed executable file.
 typeset -gA _dotfiles_mise=(
 	exe '' source none note '' activation none initial unknown boundary unknown
 	wrapper '' parser unknown discovery 'not run' signature '' good ''
-	result 'not run' self '' self_id '' self_failed 0
+	result 'not run' self '' self_id '' self_map 0 self_failed 0
 )
 # Active installations in PATH precedence:
 # "rank<TAB>tool<TAB>version<TAB>path<TAB>real path<TAB>how". how is PATH for an
@@ -543,13 +545,18 @@ function __dotfiles_mise_audit()
 }
 
 # function: __dotfiles_mise_release
-# $1: command, $2: completion function that this shell still owns
-# Remove the command's mapping while it uses the function, and unload the
-# function unless another mapping uses it.
+# $1: command, $2: completion function, $3: 1 while this shell owns the
+# function, $4: 1 while it owns the command's mapping
+# Function and mapping ownership are checked independently. Remove the owned
+# mapping while it still uses the function and the function is the owned one
+# or gone, so a mapping to a function that someone else defined stays. Unload
+# the owned function unless another mapping uses it.
 function __dotfiles_mise_release()
 {
-	[[ ${_comps[$1]-} != "$2" ]] || compdef -d "$1"
-	(( ${#${(k)_comps[(R)${(b)2}]}} )) || unfunction "$2" 2>/dev/null
+	if (( $4 )) && [[ ${_comps[$1]-} == "$2" ]] && (( $3 || ! $+functions[$2] )); then
+		compdef -d "$1"
+	fi
+	(( ! $3 || ${#${(k)_comps[(R)${(b)2}]}} )) || unfunction "$2" 2>/dev/null
 }
 
 # function: __dotfiles_mise_owned
@@ -564,10 +571,15 @@ function __dotfiles_mise_owned()
 
 # function: __dotfiles_mise_unregister
 # $1: command
-# Release a package completion while this shell still owns it, then forget it.
+# Release what this shell still owns of a package completion: the function
+# while it still comes from the recorded file, and the mapping that it made.
+# Then forget it.
 function __dotfiles_mise_unregister()
 {
-	! __dotfiles_mise_owned "$1" || __dotfiles_mise_release "$1" "${_dotfiles_mise_comps[$1]%%$'\t'*}"
+	local -a fields=("${(@ps:\t:)_dotfiles_mise_comps[$1]}")
+	local -i owned=0
+	[[ ${functions_source[$fields[1]]-} != "$fields[2]" ]] || owned=1
+	__dotfiles_mise_release "$1" "$fields[1]" $owned 1
 	unset "_dotfiles_mise_comps[$1]"
 }
 
@@ -633,23 +645,25 @@ function __dotfiles_mise_static()
 # $1: on, off, or force to register again
 # Complete mise unless another completion or _mise function exists. The _mise
 # function generates the completion on first use. This shell owns _mise while
-# it still has the recorded text. The completion and a failed generation
-# belong to the identity of the executable file, which the caller's identity
-# holds: after the selection changed to another file, or the file changed,
-# on registers _mise again like force, while another link to the same
-# unchanged file changes nothing. Otherwise a failed generation is not
-# retried until force.
+# it still has the recorded text, and the mise mapping while self_map says it
+# registered it. The completion and a failed generation belong to the
+# identity of the executable file, which the caller's identity holds: after
+# the selection changed to another file, or the file changed, on registers
+# _mise again like force, while another link to the same unchanged file
+# changes nothing. Otherwise a failed generation is not retried until force.
 function __dotfiles_mise_self()
 {
 	local mode=$1
 	local -i owned=0
 	[[ -n $_dotfiles_mise[self] && ${functions[_mise]-} == "$_dotfiles_mise[self]" ]] && owned=1
+	# A mise mapping that someone else changed is theirs.
+	[[ ${_comps[mise]-} == _mise ]] || _dotfiles_mise[self_map]=0
 	[[ $mode != on || $identity == "$_dotfiles_mise[self_id]" ]] || mode=force
 	if [[ $mode == on ]]; then
 		(( ! owned && ! _dotfiles_mise[self_failed] )) || return 0
 	else
-		(( ! owned )) || __dotfiles_mise_release mise _mise
-		_dotfiles_mise[self_failed]=0
+		__dotfiles_mise_release mise _mise $owned $_dotfiles_mise[self_map]
+		_dotfiles_mise[self_map]=0 _dotfiles_mise[self_failed]=0
 	fi
 	_dotfiles_mise[self]='' _dotfiles_mise[self_id]=''
 	[[ $mode == off ]] || _dotfiles_mise[self_id]=$identity
@@ -657,24 +671,37 @@ function __dotfiles_mise_self()
 	# Another _mise stays; an owned one that another mapping uses is replaced.
 	(( ! $+functions[_mise] || owned )) || return 0
 	functions[_mise]='__dotfiles_mise_complete "$@"'
-	compdef _mise mise
-	_dotfiles_mise[self]=$functions[_mise]
+	if compdef _mise mise && [[ ${_comps[mise]-} == _mise ]]; then
+		_dotfiles_mise[self]=$functions[_mise] _dotfiles_mise[self_map]=1
+	else
+		# The registration failed: keep no bootstrap that nothing uses.
+		(( ${#${(k)_comps[(R)_mise]}} )) || unfunction _mise
+		_dotfiles_mise_notes+=('the completion for mise, because compdef failed')
+	fi
 }
 
 # function: __dotfiles_mise_complete
 # The first run of _mise. Run mise completion zsh, and only after it succeeds
 # with a #compdef mise script that parses, replace _mise with the script and
-# run it, as Zsh runs an autoloaded file. The result belongs to the identity
-# of the trusted file that runs now, which can differ from the one at
+# run it, as Zsh runs an autoloaded file. Aliases are off while the script is
+# parsed, for the check and for the real definition alike, and the caller's
+# aliases and options stay. The script must replace _mise with the real
+# completion function; a script that leaves the loaded text, the bootstrap or
+# no _mise behind failed, whatever it returned, while a completion that finds
+# no candidates or returns nonzero did not. The result belongs to the
+# identity of the trusted file that runs now, which can differ from the one at
 # registration; a file that cannot be verified does not run. A failure
-# removes the mapping that this shell made, keeps a _mise that another
+# releases the mapping that this shell made, keeps a _mise that another
 # mapping uses, and stops further attempts until refresh-mise --force or
 # another or a changed executable file.
 function __dotfiles_mise_complete()
 {
-	local script identity=''
-	local -i ret
+	local script identity='' bootstrap=${functions[_mise]-} loaded
+	local -i ret owned=0
 	(( ! _dotfiles_mise[self_failed] )) || return 1
+	# Until the script succeeds, count it as failed, so that a script that
+	# runs the bootstrap again does not generate again.
+	_dotfiles_mise[self_failed]=1
 	if () {
 			# The script runs later in the caller's scope, without this REPLY.
 			local REPLY
@@ -682,30 +709,35 @@ function __dotfiles_mise_complete()
 			identity=$REPLY
 			__dotfiles_mise_run "$_dotfiles_mise[exe]" completion zsh || return 1
 			script=$REPLY
-		} && [[ ${script%%$'\n'*} == '#compdef mise' ]]; then
-		# Parse the script without aliases and without running it.
-		() {
+		} && [[ ${script%%$'\n'*} == '#compdef mise' ]] && () {
+			# Check that the script parses without running it, then define _mise
+			# from it under the same options. A failed parse defines nothing.
 			setopt local_options no_aliases
+			unfunction __dotfiles_mise_parsed 2>/dev/null
 			functions[__dotfiles_mise_parsed]=$script
-		} 2>/dev/null
-	fi
-	if (( $+functions[__dotfiles_mise_parsed] )); then
-		unfunction __dotfiles_mise_parsed
-		functions[_mise]=$script
-		_dotfiles_mise[self]=$functions[_mise] _dotfiles_mise[self_id]=$identity
+			(( $+functions[__dotfiles_mise_parsed] )) || return 1
+			unfunction __dotfiles_mise_parsed
+			functions[_mise]=$script
+		} 2>/dev/null; then
+		loaded=${functions[_mise]-}
+		_dotfiles_mise[self]=$loaded _dotfiles_mise[self_id]=$identity
 		_mise "$@"
 		ret=$?
-		# The script defines its own _mise, which this shell now owns.
-		if (( $+functions[_mise] )); then
-			_dotfiles_mise[self]=$functions[_mise]
+		# The script defined the real _mise, which this shell now owns.
+		if [[ -n ${functions[_mise]-} && $functions[_mise] != "$loaded" && $functions[_mise] != "$bootstrap" ]]; then
+			_dotfiles_mise[self]=$functions[_mise] _dotfiles_mise[self_failed]=0
 			return ret
 		fi
 	fi
 	_dotfiles_mise[self_failed]=1 _dotfiles_mise[self_id]=$identity
-	if [[ ${_comps[mise]-} == _mise ]] &&
-			{ (( ! $+functions[_mise] )) || [[ $functions[_mise] == "$_dotfiles_mise[self]" ]]; }; then
-		__dotfiles_mise_release mise _mise
+	# A remaining bootstrap or loaded script is still this shell's.
+	if [[ -n ${functions[_mise]-} &&
+			( $functions[_mise] == "$_dotfiles_mise[self]" || $functions[_mise] == "$bootstrap" ) ]]; then
+		owned=1 _dotfiles_mise[self]=$functions[_mise]
 	fi
+	[[ ${_comps[mise]-} == _mise ]] || _dotfiles_mise[self_map]=0
+	__dotfiles_mise_release mise _mise $owned $_dotfiles_mise[self_map]
+	_dotfiles_mise[self_map]=0
 	return 1
 }
 
@@ -749,14 +781,24 @@ function __dotfiles_mise_completions()
 	done
 	for command in ${(ok)want}; do
 		fields=("${(@ps:\t:)want[$command]}")
+		[[ -z ${_comps[$command]-} ]] || continue
 		# Leave a function of the same name from elsewhere alone.
 		if (( $+functions[$fields[1]] )) && [[ ${functions_source[$fields[1]]-} != "$fields[2]" ]]; then
 			_dotfiles_mise_notes+=("the $command completion, because $fields[1] already exists")
 			continue
 		fi
-		[[ -z ${_comps[$command]-} ]] || continue
-		(( $+functions[$fields[1]] )) || autoload -Uz -- "$fields[2]" || continue
-		compdef "$fields[1]" "$command" && _dotfiles_mise_comps[$command]=$want[$command]
+		if (( ! $+functions[$fields[1]] )) && ! autoload -Uz -- "$fields[2]"; then
+			_dotfiles_mise_notes+=("the $command completion, because $fields[2] could not be autoloaded")
+			continue
+		fi
+		if compdef "$fields[1]" "$command" && [[ ${_comps[$command]-} == "$fields[1]" ]]; then
+			_dotfiles_mise_comps[$command]=$want[$command]
+		else
+			_dotfiles_mise_notes+=("the $command completion, because compdef failed")
+			# Unload the function loaded here unless a mapping uses it.
+			(( ${#${(k)_comps[(R)${(b)fields[1]}]}} )) ||
+				[[ ${functions_source[$fields[1]]-} != "$fields[2]" ]] || unfunction "$fields[1]"
+		fi
 	done
 }
 

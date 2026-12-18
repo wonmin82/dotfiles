@@ -92,8 +92,10 @@ current directory, composes `MANPATH` there, restoring its recorded value first
 as mise does, and registers a completion itself where a project asks for it,
 as mise does for packslip tools. It lists installations from a custom data
 directory whose path has a space, fails on request and generates its own
-completion, or fails, prints another header, invalid syntax, or a valid
-script with a failing status. It rejects supplemental queries that are not
+completion, or fails, prints another header, invalid syntax, a valid
+script with a failing status, nothing, only the header, a script that does
+nothing or defines the bootstrap again, a completion without candidates, or
+a script whose body uses a word that a test aliases. It rejects supplemental queries that are not
 offline, installation-free and confirmation-free, and logs each call, so the
 tests count the processes of each prompt, also while installations,
 directories and completion files disappear. A script in the temporary
