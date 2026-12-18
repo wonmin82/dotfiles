@@ -3441,6 +3441,40 @@ prompt; show same; refresh-mise >/dev/null; show refreshed
             f'refreshed: {man}:zig/2.0/share/man: {info}:zig/2.0/share/info: none none 7',
         ])
 
+        # With mise's shims directory on PATH, the directory counts also where
+        # no tool is active, so the shell can start there or pass through such
+        # a directory. Where an installation runs from PATH, as with
+        # activation, a directory change within the same tools queries
+        # nothing. Your own entries stay.
+        self.env['MISE_DATA_DIR'] = str(self.mise_root)
+        (self.home / '.zshenv.path').write_text('MANPATH=/user/man:\n')
+        empty = self.mise_project(self.work / 'empty', extra_path=(shims,), data={})
+        one = self.mise_project(self.work / 'one', extra_path=(shims,), data={'zig': [entry(old)]})
+        active = self.mise_project(self.work / 'active', extra_path=(old / 'bin', shims), data={'zig': [entry(old)]})
+        self.mise_project(active / 'sub', extra_path=(old / 'bin', shims), data={'zig': [entry(old)]})
+        self.mise_log.unlink()
+        result = self.run_command([self.zsh, '-dic', PROMPT + '''
+show() { print -r -- "$1: $MANPATH $INFOPATH $(calls ls)"; }
+cd "$1"; prompt; show empty
+prompt; prompt; show unchanged
+cd "$2"; prompt; show one
+cd "$1"; prompt; show left
+cd "$3"; prompt; show two
+cd "$4"; prompt; show active
+cd sub; prompt; show sub
+cd "$1"; prompt; show back
+''', 'startup', *map(str, (empty, one, two, active))])
+        self.assertEqual(result.stdout.replace(f'{self.mise_root}/installs/', '').splitlines(), [
+            f'empty: /user/man: {info}: 2', f'unchanged: /user/man: {info}: 2',
+            f'one: /user/man:zig/1.0/share/man: {info}:zig/1.0/share/info: 3',
+            f'left: /user/man: {info}: 4',
+            f'two: /user/man:zig/2.0/share/man: {info}:zig/2.0/share/info: 5',
+            f'active: /user/man:zig/1.0/share/man: {info}:zig/1.0/share/info: 6',
+            f'sub: /user/man:zig/1.0/share/man: {info}:zig/1.0/share/info: 6',
+            f'back: /user/man: {info}: 7',
+        ])
+        (self.home / '.zshenv.path').unlink()
+
     def test_mise_real_binary_acceptance(self):
         # The real mise, man and tmux, and GNU info where available. Hosted CI
         # installs them. Tools are linked into isolated mise directories, so

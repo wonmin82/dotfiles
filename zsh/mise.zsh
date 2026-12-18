@@ -735,17 +735,25 @@ function __dotfiles_mise_completions()
 # function: __dotfiles_mise_signature
 # $1: base to leave out the directory of a failed discovery
 # Set REPLY to the state that selects the resources: PATH, MISE_ENV and the
-# settings. The directory counts too while an installation runs through mise
-# shims, which select versions by directory, and after a failed discovery, so
-# that the next directory change tries again. Comparing it starts no process.
+# settings. Shims select versions by directory, so the directory counts too
+# while an installation runs through mise shims, and while mise's own or
+# system shims directory, as mise derives them, is on PATH and no installation
+# runs from PATH, as in a directory without active tools. It counts after a
+# failed discovery as well, so that the next directory change tries again.
+# Comparing it starts no process.
 function __dotfiles_mise_signature()
 {
 	local name
+	local -a shims=(
+		"${MISE_SHIMS_DIR:-${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/shims}"
+		"${MISE_SYSTEM_DATA_DIR:-/usr/local/share/mise}/shims"
+	)
 	REPLY=$PATH$'\0'${+MISE_ENV}:${MISE_ENV-}
 	for name in DOTFILES_MISE_MANPATH DOTFILES_MISE_INFOPATH DOTFILES_MISE_COMPLETIONS; do
 		REPLY+=$'\0'${+parameters[$name]}:${(P)name}
 	done
 	if (( ${#${(@M)_dotfiles_mise_installs:#*$'\t'shim}} )) ||
+			(( ! ${#${(@M)_dotfiles_mise_installs:#*$'\t'PATH}} && ${#${(@)path:*shims}} )) ||
 			[[ ${1-} != base && $_dotfiles_mise[discovery] == failed ]]; then
 		REPLY+=$'\0'$PWD
 	fi
