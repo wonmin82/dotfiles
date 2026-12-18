@@ -791,9 +791,10 @@ function __dotfiles_mise_complete()
 # Set REPLY to the completion for mise that applies now. The current mapping
 # comes first: existing (FUNCTION) when mise uses a function that is not the
 # _mise that this shell owns, failed after a failed generation, dotfiles for
-# the owned _mise, blocked when completions are wanted but another _mise exists
-# and nothing completes mise with it, and none otherwise. A recorded failure therefore limits nothing
-# while another completion serves mise, and it stays recorded.
+# the owned _mise, blocked when completions are wanted but another _mise
+# exists and nothing completes mise with it, and none otherwise. A recorded
+# failure therefore limits nothing while another completion serves mise, and
+# it stays recorded.
 function __dotfiles_mise_self_state()
 {
 	local mapped=${_comps[mise]-}
