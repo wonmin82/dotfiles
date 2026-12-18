@@ -182,7 +182,8 @@ LOADER
         for old, new in (('${OSTYPE:-$(uname -s 2>/dev/null)}', '${TEST_SYSENV_OSTYPE:-$OSTYPE}'),
                          ('/etc/os-release', f'{self.etc}/os-release'),
                          ('/etc/synoinfo.conf', f'{self.etc}/synoinfo.conf'),
-                         ('/etc/rpi-issue', f'{self.etc}/rpi-issue')):
+                         ('/etc/rpi-issue', f'{self.etc}/rpi-issue'),
+                         ('/etc/X11/rgb.txt', f'{self.etc}/X11/rgb.txt')):
             self.assertNotIn(' ', new)
             text = text.replace(old, new)
         zshrc.write_text(text)
@@ -820,6 +821,80 @@ print -r -- "$ZSH_TMUX_CONFIG"
         self.run_command([self.zsh, '-dic', """
 [[ -n ${terminfo[khome]} && ${key[Home]} == "${terminfo[khome]}" ]]
 """])
+
+    def test_completion_uses_native_process_completion_and_keeps_registrations(self):
+        self.isolate_startup()
+        ps_trace = self.home / 'ps-trace'
+        # Each mode prints the format of one ps implementation and, like BSD and
+        # BusyBox ps, rejects the GNU options that the previous styles used.
+        self.mock_command('ps', r'''
+printf '%s\n' "$*" >> "$HOME/ps-trace"
+case ${TEST_PS_MODE-procps} in
+    bsd)
+        for argument; do
+            case $argument in --*|*h*) printf '%s\n' "ps: illegal option -- $argument" >&2; exit 1 ;; esac
+        done
+        printf '%s\n' '  PID TTY           TIME CMD' ' 4242 ttys000    0:00.01 -zsh' ' 4343 ttys000    0:00.00 fixture-bsd-process'
+        ;;
+    procps)
+        printf '%s\n' '    PID TTY          TIME CMD' '   4242 pts/0    00:00:00 zsh' '   4444 pts/0    00:00:00 fixture-procps-process'
+        ;;
+    busybox)
+        (( $# == 0 )) || { printf '%s\n' 'ps: invalid option' >&2; exit 1; }
+        printf '%s\n' 'PID   USER     TIME  COMMAND' ' 4545 admin     0:00 fixture-busybox-process'
+        ;;
+esac
+''')
+        user = self.work / 'user completions'
+        user.mkdir()
+        (user / '_nproc').write_text('#compdef nproc\nREPLY=user-nproc\n')
+        rgb = self.etc / 'X11/rgb.txt'
+        rgb.parent.mkdir()
+        script = '''
+print -r -- "${_comps[ls]-none} ${_comps[nproc]-none} ${_comps[sleep]-none} ${_comps[dirname]-none}"
+zstyle -L ':completion:*:*:kill:*:processes'
+zstyle -L ':completion:*:processes-names'
+zstyle -s ':completion:*:colors' path colors && print -r -- "colors $colors" || print -r -- 'colors default'
+'''
+        for name, text, present in (('native', None, False), ('user', f'fpath=({shlex.quote(str(user))} $fpath)', True)):
+            with self.subTest(name=name):
+                override = self.home / '.zshenv.path'
+                override.unlink(missing_ok=True)
+                if text is not None:
+                    override.write_text(text + '\n')
+                if present:
+                    rgb.write_text('255 250 250\t\tsnow\n')
+                else:
+                    rgb.unlink(missing_ok=True)
+                result = self.run_command([self.zsh, '-dic', script])
+                lines = result.stdout.splitlines()
+                # Commands without a completion of their own are not mapped to _gnu_generic.
+                self.assertEqual(lines[0], f'_ls {"_nproc" if present else "none"} none none')
+                self.assertEqual(lines[1:-1], [
+                    "zstyle ':completion:*:*:kill:*:processes' list-colors '=(#b) #([0-9]#)*=0=01;31'"])
+                self.assertEqual(lines[-1], f'colors {rgb}' if present else 'colors default')
+        (self.home / '.zshenv.path').unlink()
+        # Startup runs no process or help probe for completion.
+        self.assertFalse(ps_trace.exists())
+
+        # A real Tab completes process IDs from each ps format.
+        tmux = self.tmux_server('kill')
+        self.run_command(tmux + ['new-session', '-d', '-s', 'kill', '-x', '160', '-y', '40', self.zsh, '-di'],
+                         timeout=5)
+        for mode in ('bsd', 'procps', 'busybox'):
+            with self.subTest(mode=mode):
+                self.run_command(tmux + ['send-keys', '-t', 'kill', 'C-u', f'export TEST_PS_MODE={mode}', 'Enter'])
+                self.tmux_complete(tmux, 'kill', 'kill ', f'fixture-{mode}-process')
+                self.run_command(tmux + ['send-keys', '-t', 'kill', 'C-g', 'C-u', 'clear', 'Enter'])
+        # Without ps, the shell keeps working.
+        (self.bin / 'ps').unlink()
+        self.run_command(tmux + ['send-keys', '-t', 'kill', 'C-u', 'hash -r', 'Enter'])
+        self.tmux_complete(tmux, 'kill', 'kill ', 'kill ')
+        self.run_command(tmux + ['send-keys', '-t', 'kill', 'C-g', 'C-u', 'print -r -- still-$((20+3))', 'Enter'])
+        self.tmux_wait(tmux, 'kill', 'still-23')
+        calls = ps_trace.read_text().splitlines()
+        self.assertTrue(calls)
+        self.assertFalse([call for call in calls if '--forest' in call or call.startswith('ax')], calls)
 
     def test_prompt_selection_and_idle_titles(self):
         self.isolate_startup()
@@ -3864,7 +3939,19 @@ mise-status | sed -n '/^  zig /p'; show one''').replace('cd "$2"; prompt; show t
             self.assertIn('one info This is the zig 0.1.0 fixture manual.', lines)
 
         # Tab completion in a real terminal follows the project, and mise completes itself.
-        socket_dir = Path(tempfile.mkdtemp(dir='/tmp', prefix='df-mise-'))
+        tmux = self.tmux_server('mise')
+        self.run_command(tmux + ['new-session', '-d', '-s', 'mise', '-x', '160', '-y', '40',
+                                 '-c', projects[0], self.zsh, '-di'], timeout=5)
+        self.tmux_complete(tmux, 'mise', 'zig --', 'zig --v0.1.0')
+        self.run_command(tmux + ['send-keys', '-t', 'mise', 'C-u', f'cd {shlex.quote(projects[1])}', 'Enter'])
+        self.tmux_complete(tmux, 'mise', 'zig --', 'zig --v0.2.0')
+        self.tmux_complete(tmux, 'mise', 'mise completion z', 'mise completion zsh')
+
+    def tmux_server(self, name):
+        # A private tmux server identified by its own socket and owner token.
+        # Return the tmux command that addresses it; cleanup confirms its exit.
+        self.add_command('tmux')
+        socket_dir = Path(tempfile.mkdtemp(dir='/tmp', prefix=f'df-{name}-'))
         socket, owner = socket_dir / 'socket', socket_dir.name
         tmux = [str(self.bin / 'tmux'), '-S', str(socket)]
 
@@ -3890,26 +3977,24 @@ mise-status | sed -n '/^  zig /p'; show one''').replace('cd "$2"; prompt; show t
                 self.cleanup_error(f'tmux cleanup unconfirmed at {socket}: {error}')
 
         self.addCleanup(stop_server)
-        config = self.fixtures / 'mise-tmux.conf'
+        config = self.fixtures / f'{name}-tmux.conf'
         config.write_text(f'set -s exit-empty off\nset -g @dotfiles-test-owner {owner}\n')
-        self.run_command(tmux + ['-f', str(config), 'new-session', '-d', '-s', 'mise', '-x', '160', '-y', '40',
-                                 '-c', projects[0], self.zsh, '-di'], timeout=5)
+        return tmux + ['-f', str(config)]
 
-        def complete(keys, expected):
-            self.run_command(tmux + ['send-keys', '-t', 'mise', 'C-u', keys])
-            self.run_command(tmux + ['send-keys', '-t', 'mise', 'Tab'])
-            deadline = time.monotonic() + 20
-            while True:
-                pane = self.run_command(tmux + ['capture-pane', '-p', '-t', 'mise']).stdout
-                if expected in pane:
-                    return
-                self.assertLess(time.monotonic(), deadline, f'{expected!r} not completed:\n{pane}')
-                time.sleep(0.2)
+    def tmux_wait(self, tmux, target, expected, timeout=20):
+        # Wait until the pane shows the text, and return the pane.
+        deadline = time.monotonic() + timeout
+        while True:
+            pane = self.run_command(tmux + ['capture-pane', '-p', '-t', target]).stdout
+            if expected in pane:
+                return pane
+            self.assertLess(time.monotonic(), deadline, f'{expected!r} not shown:\n{pane}')
+            time.sleep(0.2)
 
-        complete('zig --', 'zig --v0.1.0')
-        self.run_command(tmux + ['send-keys', '-t', 'mise', 'C-u', f'cd {shlex.quote(projects[1])}', 'Enter'])
-        complete('zig --', 'zig --v0.2.0')
-        complete('mise completion z', 'mise completion zsh')
+    def tmux_complete(self, tmux, target, keys, expected):
+        self.run_command(tmux + ['send-keys', '-t', target, 'C-u', keys])
+        self.run_command(tmux + ['send-keys', '-t', target, 'Tab'])
+        return self.tmux_wait(tmux, target, expected)
 
     def test_mc_sources_only_the_wrapper_of_the_selected_executable(self):
         self.isolate_startup()

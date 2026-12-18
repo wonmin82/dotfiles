@@ -338,14 +338,11 @@ zstyle ':completion:*' extra-verbose yes
 # make them a little less short, after all (mostly adds -l option to the whatis calll)
 zstyle ':completion:*:command-descriptions' command '_call_whatis -l -s 1 -r .\*; _call_whatis -l -s 6 -r .\* 2>/dev/null'
 
-# x11 colors
-zstyle ":completion:*:colors" path '/etc/X11/rgb.txt'
+# X11 colors, where the file exists. Otherwise Zsh searches its own list.
+[[ ! -r /etc/X11/rgb.txt ]] || zstyle ':completion:*:colors' path /etc/X11/rgb.txt
 
-# for sudo kill, show all processes except childs of kthreadd (ie, kernel
-# threads), which is assumed to be PID 2. otherwise, show user processes only.
-zstyle -e ':completion:*:*:kill:*:processes' command '[[ $BUFFER == sudo* ]] && reply=( "ps --forest -p 2 --ppid 2 --deselect -o pid,user,cmd" ) || reply=( ps x --forest -o pid,cmd )'
-zstyle ':completion:*:processes-names' command 'ps axho command'
-
+# Process IDs and names use Zsh's own ps commands, which work with BSD,
+# procps and restricted ps implementations.
 ## add colors to processes for kill completion
 zstyle ':completion:*:*:kill:*:processes' list-colors '=(#b) #([0-9]#)*=0=01;31'
 
@@ -377,32 +374,8 @@ zstyle ':completion:complete-history:*' completer _history
 # not really a good idea after all :|
 # zstyle ':complete-recent-args' use-histbang yes
 
-() {
-	local -a coreutils
-	coreutils=(
-		# /bin
-		cat chgrp chmod chown cp date dd df dir ln ls mkdir mknod mv readlink
-		rm rmdir vdir sleep stty sync touch uname mktemp
-		# /usr/bin
-		install hostid nice who users pinky stdbuf base64 basename chcon cksum
-		comm csplit cut dircolors dirname du env expand factor fmt fold groups
-		head id join link logname md5sum mkfifo nl nproc nohup od paste pathchk
-		pr printenv ptx runcon seq sha1sum sha224sum sha256sum sha384sum
-		sha512sum shred shuf sort split stat sum tac tail tee timeout tr
-		truncate tsort tty unexpand uniq unlink wc whoami yes arch touch
-	)
-	for i in $coreutils; do
-		# all which don't already have one
-		# at time of this writing, those are:
-		# /bin
-		# chgrp chmod chown cp date dd df ln ls mkdir rm rmdir stty sync
-		# touch uname
-		# /usr/bin
-		# nice comm cut du env groups id join logname md5sum nohup printenv
-		# sort stat unexpand uniq whoami
-		(( ! $+functions[compdef] || $+_comps[$i] )) || compdef _gnu_generic "$i"
-	done
-}
+# Commands without a completion of their own complete file names. Dotfiles
+# does not map them to _gnu_generic, which needs GNU --help output.
 #}}}
 
 # Load iTerm2 profile management after completion initialization.

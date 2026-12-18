@@ -416,6 +416,22 @@ The Oh My Zsh libraries expose their own commands. Use `install-plugins` and
 and `omz plugin load` use Oh My Zsh's separate management behavior and fall
 outside the supported workflow.
 
+### Completion on GNU and BSD systems
+
+Process completion for `kill`, `pkill`, `killall` and similar commands uses
+Zsh's own `ps` commands, which work with BSD `ps` on macOS, procps on Ubuntu
+and restricted implementations such as BusyBox on DSM. Dotfiles no longer sets
+the procps-only `--forest` and `axho` commands, so the process tree view and
+the kernel-thread filter for `sudo kill` are gone. The red process IDs in the
+`kill` list stay. Commands that have no completion of their own, such as
+`nproc`, `sleep` or `dirname`, complete file names; dotfiles no longer maps
+coreutils to `_gnu_generic`, which suggested options from GNU `--help` output.
+Completions that Zsh, Homebrew, Oh My Zsh's `gnu-utils`, mise or you provide
+are unchanged, and startup runs no `--help` or `--version` probe. X11 color
+names use `/etc/X11/rgb.txt` when it exists and otherwise Zsh's own search.
+To restore the option suggestions for a command, run for example
+`compdef _gnu_generic nproc` in the shell.
+
 ### Recover a loader, checkout, or completion dump
 
 - The managed area is `$ZSHDATADIR/antidote`. It contains the Git checkout

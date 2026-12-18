@@ -107,6 +107,8 @@ real earlier activation, and Tab completion in a private tmux server. It is
 skipped when mise, `man` or tmux is missing, and its `info` check is skipped
 without GNU `info`. The fixture's own completion registration stands in for
 mise's, so native completions are verified only with the fixture.
+Process completion presses Tab in a private tmux server with `ps` fixtures in
+the BSD, procps and BusyBox formats and without `ps`.
 These tests
 are hosted regressions. They do not cover the real Kervlo CLI, its HOME
 validation, native Homebrew, `man` lookup, Intel or Rosetta macOS, or DSM.
