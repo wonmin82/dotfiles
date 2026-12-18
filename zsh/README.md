@@ -231,6 +231,20 @@ initialization. An older `homebrew.zsh` keeps its previous `PATH` behavior
 and records no verified installation, so the Oh My Zsh `brew` plugin does not
 load.
 
+To update, preview and run the installer as usual, then run
+`install-plugins && exec zsh` once, because the plugin declarations changed
+and every platform rejects the old loader until then. Nothing else needs a
+migration: history, Atuin, hstr, mise, Homebrew and Kervlo data stay as they
+are. Review local configuration that used the removed `_SYSENV_*` variables,
+that relied on Raspbian maintenance commands, on `.zshrc` adding an inherited
+`HOMEBREW_PREFIX` completion directory, or on `_gnu_generic` option
+suggestions, as described in the sections above. To roll back, restore the
+previous managed revision with the installer, run `install-plugins && exec
+zsh` so the loader matches the restored declarations, and start new shells.
+Rolling back deletes no history, Atuin database, Antidote or Oh My Zsh
+checkout, mise tool or setting, Homebrew or Kervlo data, or your own
+completion mappings and key bindings.
+
 ## Prompt styles
 
 macOS and Linux use Liquidprompt Original Refined+ with the default theme.
@@ -1079,11 +1093,14 @@ how many installations were kept.
 | Links without `zsh/stat` | A path through a link cannot be checked, so it is not used |
 | Shims | Manual and Info directories are added when every command of a tool that the shell finds is a mise shim. A directory change queries mise once while such a tool or mise's shims directory is on `PATH`, also when other tools run from `PATH`; with shims in another directory and no tool that runs through them yet, run `refresh-mise`. Such commands get no package completion |
 | Zsh before 5.4 | No package completions, because ownership needs `functions_source` |
+| The executable of an activation fails its check | Hooks still observe the activation; nothing runs and no earlier resource is kept until a new activation passes the check at a prompt, or `refresh-mise` accepts a corrected `DOTFILES_MISE_BIN` |
+| mise replaced at the same path | The next reconciliation or `refresh-mise` sees another identity, keeps no stale resources after a failed query and registers `_mise` again. A change within the same second that keeps the size can go unnoticed; use `refresh-mise --force` or a new shell |
 
 To check the state, run `mise-status`. To remove the additions from one shell,
 set the three feature settings to `false` and press Enter. To roll back,
 restore the previous dotfiles revision, run the installer and start a new
-shell. As with other managed files, removing the manifest entry does not
+shell, and run `install-plugins` if the previous revision has other plugin
+declarations. As with other managed files, removing the manifest entry does not
 delete `~/.zsh/mise.zsh`. The previous `.zshrc` does not read it, so remove
 it after checking that nothing else uses it. No mise setting, installed tool,
 Kervlo or Homebrew state needs to change.
