@@ -1048,7 +1048,10 @@ A requested package completion that could not be added is one that
 cannot be read or that leads out of its installation, an unsupported
 declaration or a directory with helper files, a function name that is already
 taken while nothing else completes the command, or a failed `autoload` or
-`compdef`. `mise-status` lists them under `skipped`, and each refresh checks
+`compdef`, and a completion directory that cannot be listed. A directory
+that lists no file with a completion name offers nothing, so it is neither
+audited nor a limitation, whatever its permissions; only the names are read
+for that. `mise-status` lists them under `skipped`, and each refresh checks
 again, so a fixed problem clears at the next reconciliation or
 `refresh-mise`. Settings that you turn off, tools without resources,
 completions that you, Zsh, a package manager or mise already provide, other

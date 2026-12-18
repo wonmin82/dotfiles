@@ -4206,6 +4206,59 @@ show startup; prompt; show prompt
         self.env.pop('DOTFILES_MISE_COMPLETIONS', None)
         (self.home / '.zshenv.path').unlink()
 
+    def test_mise_completion_directories_without_candidates_are_no_limit(self):
+        # R66: a completion directory that lists no file with a completion name
+        # offers nothing, so its permissions are no limitation. Directories with
+        # candidates keep every check, and one that cannot be listed is a limit.
+        self.mise_fixture()
+
+        def install(name, mode=None, files=()):
+            root = self.mise_install(name, '1.0', completion=False)
+            site = root / 'share/zsh/site-functions'
+            site.mkdir(parents=True)
+            for file, text in files:
+                (site / file).write_text(text)
+            if mode is not None:
+                site.chmod(mode)
+            return root
+
+        cases = [
+            ('empty', install('empty'), 'active 0 '),
+            ('open empty', install('open', 0o777), 'active 0 '),
+            ('open other names', install('other', 0o777, [('README', 'text\n'), ('_bad name', 'x\n')]), 'active 0 '),
+            ('regular', install('regular', None, [('_regular', '#compdef regular\nREPLY=regular\n')]), 'active 0 '),
+            ('open candidate', install('candidate', 0o777, [('_candidate', '#compdef candidate\n')]),
+             'degraded 1 insecure completion directory candidate/1.0/share/zsh/site-functions'),
+        ]
+        unreadable = install('unreadable', None, [('_unreadable', '#compdef unreadable\n')])
+        (unreadable / 'share/zsh/site-functions').chmod(0o311)
+        self.addCleanup((unreadable / 'share/zsh/site-functions').chmod, 0o755)
+        if not os.access(unreadable / 'share/zsh/site-functions', os.R_OK):
+            cases.append(('unreadable', unreadable,
+                          'degraded 1 unreadable completion directory unreadable/1.0/share/zsh/site-functions'))
+        # A tool that runs through a shim gets no package completion, and its
+        # directory is not read.
+        shims = self.mise_root / 'shims'
+        shims.mkdir()
+        (shims / 'shimmed').symlink_to(self.mise)
+        shimmed = install('shimmed', 0o777, [('_shimmed', '#compdef shimmed\n')])
+        projects = []
+        for name, root, _ in cases:
+            projects.append(self.mise_project(self.work / name, root))
+        projects.append(self.mise_project(self.work / 'through shims', extra_path=(shims,),
+                                          data={'shimmed': [self.mise_entry(shimmed)]}))
+        cases.append(('through shims', shimmed, 'active 0 '))
+        script = PROMPT + r'''
+state() { print -r -- "$1: $(mise-status | sed -n 's/^mise integration: //p') $_dotfiles_mise[limits] ${(j:,:)${(@)_dotfiles_mise_notes//$TEST_MISE_ROOT\/installs\//}}"; }
+for name in "$@"; do cd "$name"; prompt; state "${name:t}"; done
+DOTFILES_MISE_COMPLETIONS=off
+for name in "$@"; do cd "$name"; prompt; state "off ${name:t}"; done
+'''
+        result = self.run_command([self.zsh, '-dic', script, 'startup', *map(str, projects)])
+        self.assertEqual(result.stdout.splitlines(),
+                         [f'{name}: {expected}' for name, _, expected in cases] +
+                         [f'off {name}: active 0 ' for name, _, _ in cases], result.stderr)
+
     def test_mise_drops_deleted_resources_without_repeated_queries(self):
         self.mise_fixture()
         zig, fd = self.mise_install('zig', '1.0'), self.mise_install('fd', '1.0', completion=False)

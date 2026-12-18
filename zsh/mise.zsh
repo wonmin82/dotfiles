@@ -617,21 +617,30 @@ function __dotfiles_mise_unregister()
 # no completion yet. A directory with #autoload helpers is skipped. Skipped
 # directories and files with a completion name are limitations; other names,
 # empty files and commands that others complete or that run elsewhere are not.
+# A directory that lists no file with a completion name offers nothing, so it
+# is neither audited nor a limitation, but one that cannot be listed is.
 function __dotfiles_mise_static()
 {
 	local record directory real file line command
 	local -i helpers valid
-	local -a fields names files match
+	local -a fields names files match candidates
 	for record in "${_dotfiles_mise_sites[@]}"; do
 		fields=("${(@ps:\t:)record}")
 		directory=$fields[1] real=$fields[2]
+		if [[ ! -r $directory || ! -x $directory ]]; then
+			__dotfiles_mise_limit "unreadable completion directory $directory"
+			continue
+		fi
+		# Only the names are read before the audit.
+		candidates=("$directory"/_*(N-.))
+		candidates=("${(@M)candidates:#*/_[A-Za-z0-9_][A-Za-z0-9_.+-]#}")
+		(( $#candidates )) || continue
 		if ! __dotfiles_mise_audit "${directory:A}"; then
 			__dotfiles_mise_limit "insecure completion directory $directory"
 			continue
 		fi
 		helpers=0 files=()
-		for file in "$directory"/_*(N-.); do
-			[[ ${file:t} == _[A-Za-z0-9_][A-Za-z0-9_.+-]# ]] || continue
+		for file in "${candidates[@]}"; do
 			match=($file(N-.f:o+w:))
 			if (( $#match )) || [[ ! -r $file ]] || ! __dotfiles_mise_inside "$file" "$real"; then
 				__dotfiles_mise_limit "insecure, unreadable or outside completion file $file"
