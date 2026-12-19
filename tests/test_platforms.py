@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import platform
 import shlex
+import shutil
 import subprocess
 import unittest
 import uuid
@@ -249,11 +250,19 @@ class NativeInstallers(IsolatedTest):
                 self.cleanup_error(f'Docker cleanup unconfirmed for {name}: {error}')
 
         self.addCleanup(remove_container)
+        cache = self.fixtures / 'completion-cache'
+        cache.mkdir()
         check_cancel()
         creating = True
         created = command('create', '--name', name, '--label', f'{label}={token}', '--pull=never',
-                          '--network=none', '-v', f'{ROOT}:/src:ro', image_tag,
-                          '/bin/bash', '/src/tests/ubuntu-system.sh')
+                          '--network=none', '-v', f'{ROOT}:/src:ro',
+                          '--mount', f'type=bind,source={cache},target=/completion-cache', image_tag,
+                          '/bin/bash', '-ec', r'''
+umask 022
+printf '%s\n' 'foreign completion dump' > /completion-cache/foreign-dump
+printf '%s\n' 'foreign compiled dump' > /completion-cache/foreign-compiled
+exec /bin/bash /src/tests/ubuntu-system.sh
+''')
         self.assertEqual(created.returncode, 0, created.stdout + created.stderr)
         identity = created.stdout.strip()
         self.assertRegex(identity, r'^[0-9a-f]{64}$')
@@ -267,6 +276,50 @@ class NativeInstallers(IsolatedTest):
         if os.environ.get('RUNNER_ARCH') == 'X64':
             self.assertRegex(container_info, r'^Ubuntu integration container: .+ \(amd64\)$')
         print(container_info, flush=True)
+        self.verify_completion_cache_ownership(cache)
+
+    def verify_completion_cache_ownership(self, cache):
+        # Docker creates only new files in the disposable mount. The host Zsh
+        # exercises its real ownership test as the regular runner user.
+        foreign = (cache / 'foreign-dump', cache / 'foreign-compiled')
+        if any(path.stat().st_uid == os.geteuid() for path in foreign):
+            print('Foreign completion cache checks unavailable: container files map to the runner UID.',
+                  flush=True)
+            return
+        zsh = shutil.which('zsh')
+        if zsh is None:
+            print('Foreign completion cache checks unavailable: Zsh is missing.', flush=True)
+            return
+        dump = cache / '.zcompdump-dotfiles.123.456'
+        compiled = cache / (dump.name + '.zwc')
+        for path in (dump, compiled):
+            path.write_text('user-owned cache fixture\n')
+        self.mock_command('cksum', "printf '%s\\n' '123 456'")
+        script = '''
+ZSHDATADIR=$1
+compinit() { print -r -- "$@"; compdef() { :; }; }
+builtin source "$2"
+'''
+        argv = [zsh, '-dfic', script, 'completion-cache', str(cache),
+                str(ROOT / 'zsh/runtime/completion/init.zsh')]
+        self.assertEqual(self.run_command(argv).stdout.splitlines(), [f'-i -d {dump}'])
+        for target, fixture in zip((dump, compiled), foreign):
+            with self.subTest(cache=target.name):
+                own = target.with_suffix(target.suffix + '.own')
+                target.rename(own)
+                fixture.rename(target)
+                try:
+                    self.assertTrue(target.is_file())
+                    self.assertFalse(target.is_symlink())
+                    self.assertNotEqual(target.stat().st_uid, os.geteuid())
+                    before = snapshot_tree(cache)
+                    self.assertEqual(self.run_command(argv).stdout.splitlines(), ['-i -D'])
+                    self.assertEqual(snapshot_tree(cache), before)
+                finally:
+                    target.rename(fixture)
+                    own.rename(target)
+        self.assertEqual(self.run_command(argv).stdout.splitlines(), [f'-i -d {dump}'])
+        print('Foreign completion dump and compiled dump each selected compinit -i -D.', flush=True)
 
 
 class HostedMacOSLock(IsolatedTest):

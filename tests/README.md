@@ -153,7 +153,10 @@ image and the local Docker socket. It creates a uniquely named and labeled
 container with networking disabled and a read-only checkout mount. The Ubuntu
 CI job preloads the image and checks the release and amd64 userspace inside
 the same container that exercises system-mode installation, ownership, and
-production locking. The container shares the host kernel. Coverage is
+production locking. The container creates two foreign-owned cache fixtures
+in a private test mount. The regular user on the runner executes Zsh to verify
+that a foreign dump or compiled dump selects uncached completion. The container
+shares the host kernel. Coverage is
 limited to the Ubuntu 26.04 userspace and excludes kernel-specific behavior,
 systemd, and boot. Ubuntu 24.04 is outside the current CI coverage. Hosted
 macOS verifies the real installer entry point and default lock in a separate
@@ -177,3 +180,26 @@ discovered test IDs, including partial modules under `--native`. Fixture and
 subtest outcomes feed the same coverage checks in both modes. Expected failures
 have their own count and cannot supply passing coverage. Use the verification
 watcher for longer runs. [Usage and recovery](../docs/codex-watch.md)
+
+## Zsh startup benchmark
+
+Run this on an idle host from a clean checkout of the candidate:
+
+```sh
+python3 -B tests/benchmark_zsh.py afbe02bc9cc22f1854c245929b2fdc1271e5cb38
+```
+
+The command prints both commit SHAs, the host and Zsh versions, median and
+IQR in milliseconds, and absolute and relative differences. It installs the
+archived baseline and checked-out candidate into the same disposable HOME
+using the test harness. Both use a matching loader, a simulated generic Linux
+startup, and the same legacy mise and deferred uv/uvx fixtures. After four
+warm-ups per revision, it interleaves 24 samples for each revision and cache
+condition. Warm samples reuse the completion dump. Cold samples remove the
+disposable dump before each run.
+
+It times interactive initialization, startup through the first controlled
+`precmd`, and the mean of ten subsequent `precmd` invocations per sample.
+The measurements exclude PTY prompt rendering. Separate traced runs compare
+`compinit`, checksum and representative external command counts, hooks and
+widgets, and check that sourcing startup again does not repeat registration.

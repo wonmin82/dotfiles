@@ -31,83 +31,105 @@ for _dotfiles_stage in \
 	fi
 done
 
-# A break on a required source failure reaches the same finalization as
-# successful startup. Every module is sourced in the current shell.
-while :; do
-	_dotfiles_stage=environment/platform.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-
-	# Non-login interactive shells also need the macOS Homebrew environment.
-	if [[ $_SYSENV_OS == macos && -r $_dotfiles_runtime/integrations/homebrew.zsh ]]; then
-		builtin source "$_dotfiles_runtime/integrations/homebrew.zsh"
+function __dotfiles_finalize_startup()
+{
+	if [[ -n ${_dotfiles_stage-} ]]; then
+		print -ru2 -- "dotfiles: could not load required Zsh module $_dotfiles_runtime/$_dotfiles_stage. Restore it with the dotfiles installer and start a new Zsh session."
+	else
+		_dotfiles_zsh_status=$_dotfiles_startup_error
 	fi
+	unset _dotfiles_runtime _dotfiles_stage _dotfiles_startup_error _dotfiles_mise_wanted \
+		_dotfiles_fzf_previous_chords _dotfiles_omz_root _dotfiles_bundle_{completion,plugins,editor}
+	unfunction __dotfiles_finalize_startup
+}
 
-	_dotfiles_stage=terminal/settings.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-	_dotfiles_stage=plugins/prepare.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-	_dotfiles_stage=completion/init.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-	_dotfiles_stage=plugins/load.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-	_dotfiles_stage=terminal/prompt.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-	_dotfiles_stage=completion/styles.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
+# Keep each required source at the top level. A conditional list can suppress
+# ZERR, ERR_RETURN and ERR_EXIT, and a surrounding loop can consume ERR_RETURN.
+_dotfiles_stage=environment/platform.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
 
-	if [[ $_SYSENV_OS == macos && -r $_dotfiles_runtime/integrations/iterm2.zsh ]]; then
-		builtin source "$_dotfiles_runtime/integrations/iterm2.zsh"
-	fi
-
-	_dotfiles_stage=terminal/zle.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-	_dotfiles_stage=shell/options.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-	_dotfiles_stage=shell/history.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-	_dotfiles_stage=environment/variables.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-
-	if (( _dotfiles_mise_wanted )); then
-		if [[ -f $_dotfiles_runtime/integrations/mise.zsh && -r $_dotfiles_runtime/integrations/mise.zsh ]]; then
-			builtin source "$_dotfiles_runtime/integrations/mise.zsh" || :
-		else
-			print -ru2 -- "dotfiles: $_dotfiles_runtime/integrations/mise.zsh is missing, so mise is not activated. Restore it with the dotfiles installer and start a new Zsh session."
-			_dotfiles_startup_error=1
-		fi
-	fi
-	unset _dotfiles_mise_wanted
-
-	_dotfiles_stage=integrations/uv.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-	_dotfiles_stage=integrations/python.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-	_dotfiles_stage=commands/maintenance.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-	_dotfiles_stage=commands/tools.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-	_dotfiles_stage=commands/aliases.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-	_dotfiles_stage=commands/mc.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-	_dotfiles_stage=shell/session.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-
-	if [[ -r $_dotfiles_runtime/integrations/cli.zsh ]]; then
-		builtin source "$_dotfiles_runtime/integrations/cli.zsh"
-	fi
-
-	_dotfiles_stage=plugins/editor.zsh
-	builtin source "$_dotfiles_runtime/$_dotfiles_stage" || break
-
-	_dotfiles_zsh_status=$_dotfiles_startup_error
-	unset _dotfiles_stage
-	break
-done
-if [[ -n ${_dotfiles_stage-} ]]; then
-	print -ru2 -- "dotfiles: could not load required Zsh module $_dotfiles_runtime/$_dotfiles_stage. Restore it with the dotfiles installer and start a new Zsh session."
+# Non-login interactive shells also need the macOS Homebrew environment.
+if [[ $_SYSENV_OS == macos && -r $_dotfiles_runtime/integrations/homebrew.zsh ]]; then
+	builtin source "$_dotfiles_runtime/integrations/homebrew.zsh"
 fi
 
-unset _dotfiles_runtime _dotfiles_stage _dotfiles_startup_error _dotfiles_mise_wanted \
-	_dotfiles_fzf_previous_chords _dotfiles_omz_root _dotfiles_bundle_{completion,plugins,editor}
+_dotfiles_stage=terminal/settings.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+_dotfiles_stage=plugins/prepare.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+_dotfiles_stage=completion/init.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+_dotfiles_stage=plugins/load.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+_dotfiles_stage=terminal/prompt.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+_dotfiles_stage=completion/styles.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+
+if [[ $_SYSENV_OS == macos && -r $_dotfiles_runtime/integrations/iterm2.zsh ]]; then
+	builtin source "$_dotfiles_runtime/integrations/iterm2.zsh"
+fi
+
+_dotfiles_stage=terminal/zle.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+_dotfiles_stage=shell/options.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+_dotfiles_stage=shell/history.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+_dotfiles_stage=environment/variables.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+
+if (( _dotfiles_mise_wanted )); then
+	if [[ -f $_dotfiles_runtime/integrations/mise.zsh && -r $_dotfiles_runtime/integrations/mise.zsh ]]; then
+		builtin source "$_dotfiles_runtime/integrations/mise.zsh" || :
+	else
+		print -ru2 -- "dotfiles: $_dotfiles_runtime/integrations/mise.zsh is missing, so mise is not activated. Restore it with the dotfiles installer and start a new Zsh session."
+		_dotfiles_startup_error=1
+	fi
+fi
+unset _dotfiles_mise_wanted
+
+_dotfiles_stage=integrations/uv.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+_dotfiles_stage=integrations/python.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+_dotfiles_stage=commands/maintenance.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+_dotfiles_stage=commands/tools.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+_dotfiles_stage=commands/aliases.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+_dotfiles_stage=commands/mc.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+_dotfiles_stage=shell/session.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+
+if [[ -r $_dotfiles_runtime/integrations/cli.zsh ]]; then
+	builtin source "$_dotfiles_runtime/integrations/cli.zsh"
+fi
+
+_dotfiles_stage=plugins/editor.zsh
+builtin source "$_dotfiles_runtime/$_dotfiles_stage"
+(( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+
+unset _dotfiles_stage
+__dotfiles_finalize_startup
 return "$_dotfiles_zsh_status"

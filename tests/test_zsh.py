@@ -658,7 +658,8 @@ compinit() { compdef() { :; }; }
 source "$ZDOTDIR/.zshrc"
 [[ $? == 1 && $_dotfiles_zsh_status == 1 ]] || exit 10
 (( ! ${+_dotfiles_runtime} && ! ${+_dotfiles_stage} && ! ${+_dotfiles_startup_error} &&
-   ! ${+_dotfiles_bundle_editor} && ! ${+_dotfiles_fzf_previous_chords} )) || exit 11
+   ! ${+_dotfiles_bundle_editor} && ! ${+_dotfiles_fzf_previous_chords} &&
+   ! $+functions[__dotfiles_finalize_startup] )) || exit 11
 [[ $1 == source ]] || (( ! ${+_SYSENV_OS} )) || exit 12
 source "$ZDOTDIR/.zshrc"
 [[ $? == 1 ]]
@@ -705,6 +706,49 @@ source "$ZDOTDIR/.zshrc"
 [[ $? == 0 ]] && (( ! ${+_dotfiles_zsh_status} ))
 ''')
         self.assertEqual(result.stderr, '')
+
+    def test_required_source_preserves_zsh_error_options_and_trap(self):
+        self.isolate_startup()
+        script = '''
+builtin source "$HOME/.zshenv"
+readonly _SYSENV_OS=linux _SYSENV_DIST=''
+zstyle() {
+    if [[ $1 == ':completion::complete:*' && $2 == use-cache ]]; then
+        print -r -- failed-zstyle
+        return 27
+    fi
+    if [[ $1 == ':completion::complete:*' && $2 == cache-path ]]; then
+        print -r -- next-zstyle
+    fi
+    builtin zstyle "$@"
+}
+if [[ $1 == trap ]]; then
+    TRAPZERR() { print -r -- "trap:$?"; }
+else
+    setopt "$1"
+fi
+builtin source "$ZDOTDIR/.zshrc"
+print -r -- "startup:$?:$_dotfiles_zsh_status"
+(( ! $+functions[__dotfiles_finalize_startup] )) || exit 92
+builtin source "$ZDOTDIR/.zshrc"
+print -r -- "reentry:$?:$_dotfiles_zsh_status"
+'''
+        trace = self.home / 'startup-trace'
+        for option in ('err_return', 'err_exit'):
+            with self.subTest(option=option):
+                trace.unlink(missing_ok=True)
+                result = self.startup_shell(script, option, flags='-dfic', code=27)
+                self.assertEqual(result.stdout.splitlines(), ['failed-zstyle'])
+                self.assertEqual(result.stderr, '')
+                self.assertEqual(trace.read_text().splitlines(), ['paths', 'plugins', 'liquidprompt'])
+        trace.unlink()
+        result = self.startup_shell(script, 'trap', flags='-dfic')
+        self.assertEqual(result.stdout.splitlines(), [
+            'failed-zstyle', 'trap:27', 'next-zstyle', 'startup:0:0', 'reentry:0:0',
+        ])
+        self.assertEqual(result.stderr, '')
+        self.assertEqual(trace.read_text().splitlines(),
+                         ['paths', 'plugins', 'liquidprompt', 'autosuggestions', 'highlighting'])
 
     def test_reentry_before_startup_finalization(self):
         self.isolate_startup()
@@ -1621,6 +1665,14 @@ builtin source "$ZDOTDIR/.zshrc" && builtin source "$ZDOTDIR/.zshrc"
 '''
         self.assertEqual(self.startup_shell(script, flags='-dfic').stdout.splitlines(),
                          [f'-i -d {dump}'])
+        for path in (dump, compiled):
+            path.write_text('user-owned cache fixture\n')
+            self.assertEqual(path.stat().st_uid, os.geteuid())
+        self.assertEqual(self.startup_shell(script, flags='-dfic').stdout.splitlines(),
+                         [f'-i -d {dump}'])
+        for path in (dump, compiled):
+            self.assertEqual(path.read_text(), 'user-owned cache fixture\n')
+            path.unlink()
         for path, kind in ((dump, 'directory'), (dump, 'link'),
                            (compiled, 'directory'), (compiled, 'link'), (lock, 'directory'), (lock, 'link')):
             with self.subTest(path=path, kind=kind):
