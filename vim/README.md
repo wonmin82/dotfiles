@@ -158,6 +158,7 @@ restore the tab with a different focused buffer.
 | Editing | NERDCommenter, Tabular, vim-localvimrc, IndentTab and ingo-library, IndentConsistencyCop and its autocmds, vim-better-whitespace, FastFold |
 | Language support | coc.nvim, rust.vim, vim-go, vim-toml, vim-bitbake, vim-qml, ultisnips and vim-snippets |
 | Formatting | Black, vim-jsbeautify, vim-shfmt, vim-linux-coding-style and the built-in configuration's clang-format commands |
+| Colors | Catppuccin Mocha and its airline theme when available and Vim uses RGB; the established legacy themes remain available |
 | Appearance | Vim Airline and Airline themes, Molokai, Solarized, Jellybeans and Noctu |
 
 IndentTab is retained for tabs in indentation, comment prefixes and strings,

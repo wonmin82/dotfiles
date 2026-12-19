@@ -325,3 +325,23 @@ function __itp_completion()
 if (( $+functions[compdef] )); then
 	compdef __itp_completion itp
 fi
+
+function iterm2-apply-colors()
+{
+	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true
+	local -x DOTFILES_ITERM_DATA_DIR=$ZSHDATADIR DOTFILES_ITERM_CURL=''
+	local REPLY python
+	if ! __dotfiles_theme_tool python3; then
+		if (( $# == 0 )) || [[ $# == 1 && $1 == (-h|--help) ]]; then
+			print -r -- 'Usage: iterm2-apply-colors [--list | (--profile NAME | --guid GUID)... | --all] [--dry-run]'
+			print -r -- 'Saved-profile access requires Python 3.9+ and the official iTerm2 SDK.'
+			return 0
+		fi
+		print -ru2 -- 'iterm2-apply-colors: Python 3.9+ and the official iTerm2 SDK are required.'
+		print -ru2 -- 'Manual import: https://github.com/catppuccin/iterm'
+		return 1
+	fi
+	python=$REPLY
+	__dotfiles_theme_tool curl && DOTFILES_ITERM_CURL=$REPLY || :
+	command "$python" -EB "${ZDOTDIR:-$HOME}/runtime/commands/iterm2_apply_colors.py" "$@"
+}

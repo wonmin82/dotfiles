@@ -395,12 +395,15 @@ Antidote manages `trapd00r/LS_COLORS` through `install-plugins` and `update-plug
 regardless of the maintenance terminal. Normal shell startup does not download
 the repository. A compatible loader sources its upstream `lscolors.sh` before
 completion color setup when the current terminal's terminfo reports at least
-256 colors. With fewer or unknown colors, the shell keeps any inherited
-`LS_COLORS` value.
+256 colors. After optional PATH setup, the shell chooses the available vivid
+cache or keeps the fallback and updates ordinary completion colors. With
+fewer or unknown colors, the shell keeps any inherited `LS_COLORS` value.
 
 After installing the updated dotfiles, run `install-plugins && exec zsh` to
-rebuild the loader with this declaration. `update-plugins` replaces
-`update-lscolors`. The legacy `$ZSHDATADIR/LS_COLORS` checkout stays in place
+rebuild an older loader. `update-plugins` maintains the fallback checkout.
+`update-lscolors` prepares both vivid modes in a data-only cache. Vivid
+availability does not require rebuilding the loader.
+The legacy `$ZSHDATADIR/LS_COLORS` checkout stays in place
 for reference. Antidote prepares a separate checkout, and local customizations
 from the legacy checkout are not carried over automatically.
 
@@ -535,8 +538,11 @@ the misspelled read-only `SYSENV_PSEUDONAME`. Local configuration that read
 them now sees them unset; use `$OSTYPE`, `uname -r` or `uname -m` instead.
 
 `update-user` updates Antidote and its plugins (including LS_COLORS), updates Vim
-plugins, and runs local cleanup where supported. If Antidote has never been
-installed, it prints installation guidance and continues. Plugin management
+plugins, calls `update-themes` once, and runs local cleanup where supported.
+Theme refresh failures are reported and cleanup continues unless the command
+was interrupted. [Theme commands and lifecycle](../docs/themes.md)
+
+If Antidote has never been installed, it prints installation guidance and continues. Plugin management
 checks the configuration files and parses its maintenance script with clean Zsh
 before any update. A failed check stops `update-system` before package updates
 and `update-user` before the plugin check, Vim updates or cleanup. With valid

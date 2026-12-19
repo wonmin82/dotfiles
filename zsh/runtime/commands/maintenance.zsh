@@ -107,6 +107,97 @@ if [[ $_SYSENV_OS == macos || $_SYSENV_DIST == ubuntu ]]; then
 	}
 fi
 
+function __dotfiles_refresh_theme()
+{
+	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true
+	local REPLY python curl='' git='' tool='' rgb indexed
+	local -a options
+	case $1 in
+		(lscolors)
+			if ! __dotfiles_theme_tool vivid; then
+				print -r -- 'lscolors: skipped: vivid executable unavailable'
+				return 0
+			fi
+			tool=$REPLY
+			__dotfiles_ls_colors_pattern 24-bit; rgb=$REPLY
+			__dotfiles_ls_colors_pattern 8-bit; indexed=$REPLY
+			options=(--rgb "$rgb" --indexed "$indexed")
+			;;
+		(iterm2)
+			if [[ $_SYSENV_OS != macos ]]; then
+				print -r -- 'iterm2: skipped: iTerm2 is available on macOS only'
+				return 0
+			fi
+			__dotfiles_theme_tool curl && curl=$REPLY || :
+			;;
+		(atuin|delta)
+			if ! __dotfiles_theme_tool "$1"; then
+				print -r -- "$1: skipped: installed executable unavailable"
+				return 0
+			fi
+			tool=$REPLY
+			__dotfiles_theme_tool curl && curl=$REPLY || :
+			if [[ $1 == delta ]]; then
+				__dotfiles_theme_tool git && git=$REPLY || :
+			fi
+			;;
+	esac
+	if ! __dotfiles_theme_tool python3; then
+		print -r -- "$1: skipped: installed Python 3.9+ unavailable"
+		return 0
+	fi
+	python=$REPLY
+	local -i version_status=0
+	command "$python" -IB -c 'import sys; sys.exit(11 if sys.version_info < (3, 9) else 0)' || version_status=$?
+	if (( version_status == 11 )); then
+		print -r -- "$1: skipped: Python 3.9+ is required"
+		return 0
+	fi
+	(( ! version_status )) || return "$version_status"
+	[[ -r ${ZDOTDIR:-$HOME}/runtime/commands/theme_assets.py ]] || {
+		print -ru2 -- "$1: restore theme_assets.py with the Dotfiles installer."
+		return 1
+	}
+	command "$python" -IB "${ZDOTDIR:-$HOME}/runtime/commands/theme_assets.py" "$1" "$ZSHDATADIR" \
+		--tool "$tool" --curl "$curl" --git "$git" "${options[@]}"
+}
+
+function update-lscolors()
+{
+	if (( $# )); then
+		print -ru2 -- 'Usage: update-lscolors'
+		return 2
+	fi
+	__dotfiles_refresh_theme lscolors
+}
+
+function update-themes()
+{
+	if (( $# > 1 )) || { (( $# == 1 )) && [[ $1 != (iterm2|atuin|delta) ]]; }; then
+		print -ru2 -- 'Usage: update-themes [iterm2|atuin|delta]'
+		return 2
+	fi
+	if (( $# )); then
+		__dotfiles_refresh_theme "$1"
+		return $?
+	fi
+
+	local target
+	local -i refresh_status failed=0
+	for target in iterm2 atuin delta lscolors; do
+		if [[ $target == lscolors ]]; then
+			update-lscolors && continue
+		else
+			__dotfiles_refresh_theme "$target" && continue
+		fi
+		refresh_status=$?
+		(( refresh_status < 128 )) || return "$refresh_status"
+		(( ++failed ))
+	done
+	print -r -- "update-themes: $failed of 4 targets failed."
+	(( failed == 0 ))
+}
+
 function update-user()
 {
 	if (( $# )); then
@@ -122,6 +213,12 @@ function update-user()
 	fi
 	if [[ -d $HOME/.vim_data/bundle ]] && (( $+commands[vim] )); then
 		command vim "+try | call DeinUpdate() | catch | echomsg v:exception | cquit | endtry" "+qall" || return $?
+	fi
+	local -i theme_status=0
+	update-themes >&2 || theme_status=$?
+	(( theme_status < 128 )) || return "$theme_status"
+	if (( theme_status )); then
+		print -ru2 -- 'update-user: optional theme refresh failed. Continuing with cleanup.'
 	fi
 	if (( $+functions[clean-system] )); then
 		clean-system || return $?

@@ -79,6 +79,41 @@ call assert_equal(expand('~/.vim_data/session'), $SESSIONPATH)
         for path, contents in user_files.items():
             self.assertEqual(path.read_text(), contents, path)
 
+    def test_mocha_uses_vim_capability_and_preserves_local_themes(self):
+        self.use_dein_fixture()
+        colors = self.home / '.vim/colors'
+        colors.mkdir(parents=True, exist_ok=True)
+        for name in ('molokai', 'catppuccin_mocha', 'fixture_local'):
+            (colors / f'{name}.vim').write_text(f"let g:colors_name = '{name}'\n")
+        airline = self.home / '.vim/autoload/airline/themes'
+        airline.mkdir(parents=True)
+        (airline / 'catppuccin_mocha.vim').write_text('" fixture airline theme\n')
+        self.env['TERM'] = 'xterm-256color'
+        local = self.local.read_text()
+        self.run_vim("""
+call assert_equal('molokai', g:colors_name)
+call assert_equal('solarized', g:airline_theme)
+""")
+        self.local.write_text(local + "if exists('+termguicolors') | set termguicolors | endif\n")
+        self.run_vim("""
+if exists('+termguicolors')
+    call assert_equal('catppuccin_mocha', g:colors_name)
+    call assert_equal('catppuccin_mocha', g:airline_theme)
+    call assert_true(index(g:fixture_bundles, 'catppuccin/vim') >= 0)
+endif
+""")
+        (colors / 'catppuccin_mocha.vim').write_text("let g:colors_name = 'broken'\ncall MissingThemeFixture()\n")
+        self.run_vim("""
+call assert_equal('molokai', g:colors_name)
+call assert_equal('solarized', g:airline_theme)
+""")
+        with self.local.open('a') as config:
+            config.write("colorscheme fixture_local\nlet g:airline_theme = 'local-airline'\n")
+        self.run_vim("""
+call assert_equal('fixture_local', g:colors_name)
+call assert_equal('local-airline', g:airline_theme)
+""")
+
     def test_checkout_vimrc_loads_the_checkout_runtime(self):
         loader = self.work / 'checkout vimrc'
         loader.symlink_to(ROOT / 'vim/.vimrc')

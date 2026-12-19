@@ -142,6 +142,9 @@ call s:add_moved('preservim/tagbar', 'majutsushi/tagbar')
 " Status line
 call s:add('vim-airline/vim-airline')
 call s:add('vim-airline/vim-airline-themes')
+if has('termguicolors')
+    call s:add('catppuccin/vim', {'name': 'catppuccin-vim'})
+endif
 
 call s:add('embear/vim-localvimrc')
 call s:add_moved('preservim/nerdcommenter', 'scrooloose/nerdcommenter')

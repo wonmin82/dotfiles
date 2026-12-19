@@ -50,9 +50,6 @@ zstyle -e ':completion:*:-command-:*:commands' list-colors 'reply=( '\''=(#b)('\
 # UPDATE: not sure if this is required anymore, with the -command- style above.. keeping it here just to be sure
 zstyle ':completion:*:*:-command-:*' list-colors ''
 
-# use LS_COLORS for file coloring
-zstyle ':completion:*' list-colors ${(s.:.)LS_COLORS}
-
 # generic, highlight matched part
 # WACKY behavior with zstyle precedence, not using this for now!
 # zstyle -e ':completion:*' list-colors '[[ -z $words[CURRENT] ]] && return 1; reply=( '\''=(#b)('\''$words[CURRENT]'\'')*=0=38;5;45'\'' )'
