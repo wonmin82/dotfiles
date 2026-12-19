@@ -206,6 +206,29 @@ fi
         self.assertNotIn('catppuccin', gitconfig)
         self.assertIn('exec delta --color-only', gitconfig)
 
+    def test_git_pager_and_filter_follow_path_without_forcing_features(self):
+        config = ROOT / 'common/.gitconfig'
+        git = self.git
+        pager = self.run_command([git, 'config', '--file', str(config), 'core.pager']).stdout.strip()
+        diff = self.run_command([git, 'config', '--file', str(config), 'interactive.diffFilter']).stdout.strip()
+        self.assertEqual(self.run_command([git, 'config', '--file', str(config),
+                                           '--get-regexp', r'^delta\.']).stdout.splitlines(),
+                         ['delta.navigate true', 'delta.line-numbers true', 'delta.side-by-side false'])
+        self.env['DELTA_FEATURES'] = '+my-feature'
+        for version in ('new', 'old'):
+            self.mock_command('delta', f'printf "%s <%s> <%s>\\n" {version} "$*" "$DELTA_FEATURES"')
+            self.assertEqual(self.run_command(['/bin/sh', '-c', pager]).stdout.strip(),
+                             f'{version} <> <+my-feature>')
+            self.assertEqual(self.run_command(['/bin/sh', '-c', diff]).stdout.strip(),
+                             f'{version} <--color-only> <+my-feature>')
+        (self.bin / 'delta').unlink()
+        self.mock_command('less', 'printf "less fallback\\n"')
+        self.assertEqual(self.run_command(['/bin/sh', '-c', pager]).stdout, 'less fallback\n')
+        self.mock_command('cat', 'printf "cat fallback\\n"')
+        self.assertEqual(self.run_command(['/bin/sh', '-c', diff]).stdout, 'cat fallback\n')
+        (self.bin / 'less').unlink()
+        self.assertEqual(self.run_command(['/bin/sh', '-c', pager]).stdout, 'cat fallback\n')
+
     def test_atuin_legacy_and_modern_search_location(self):
         home = self.home
         legacy = self.xdg / 'config/atuin/themes'

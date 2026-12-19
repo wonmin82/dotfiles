@@ -2872,6 +2872,28 @@ __dotfiles_uv_completions
 [[ $(bindkey -M emacs '^R') == *atuin-search ]] || exit 14
 [[ $aliases[ell] == eza* && $aliases[bcat] == bat* ]] || exit 15
 '''])
+        (self.home / '.zshenv.local').write_text("""
+builtin zmodload -Fa zsh/terminfo -p:terminfo
+zmodload() {
+    if [[ $# == 1 && $1 == zsh/terminfo ]]; then
+        typeset -gA terminfo=(colors 16777216)
+    else
+        builtin zmodload "$@"
+    fi
+}
+""")
+        self.run_command([self.zsh, '-dic', '''
+[[ $FZF_DEFAULT_OPTS == *"prompt:#cba6f7"* ]] || exit 16
+[[ $FZF_CTRL_T_OPTS == *"bat --color=always"* && $FZF_CTRL_T_OPTS != *--theme* ]] || exit 17
+'''])
+        self.env['FZF_DEFAULT_OPTS'] = '--color=fg:blue'
+        self.run_command([self.zsh, '-dic', '''
+[[ $FZF_DEFAULT_OPTS == '--color=fg:blue' && ! -v FZF_CTRL_T_OPTS ]]
+'''])
+        del self.env['FZF_DEFAULT_OPTS']
+        self.env['FZF_DEFAULT_OPTS_FILE'] = str(self.fixtures / 'user-fzf')
+        self.run_command([self.zsh, '-dic', '[[ ! -v FZF_DEFAULT_OPTS && ! -v FZF_CTRL_T_OPTS ]]'])
+        del self.env['FZF_DEFAULT_OPTS_FILE']
         for cmd in ('atuin', 'eza', 'bat', 'zoxide'):
             (self.bin / cmd).unlink()
         self.run_command([self.zsh, '-dic', '''
