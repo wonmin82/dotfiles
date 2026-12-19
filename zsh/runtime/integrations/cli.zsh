@@ -111,6 +111,12 @@
 			preview+=' -- "$file" 2>/dev/null'
 			export FZF_CTRL_T_OPTS="--preview '$preview'"
 		fi
+		# The successful --zsh integration already establishes support for
+		# these long-standing fzf color keys and RGB values.
+		if [[ -n $fzf_init ]] && (( ! ${+FZF_DEFAULT_OPTS} && ! ${+FZF_DEFAULT_OPTS_FILE} )) &&
+				__dotfiles_truecolor; then
+			export FZF_DEFAULT_OPTS='--color=fg:#cdd6f4,bg:#1e1e2e,hl:#f38ba8,fg+:#cdd6f4,bg+:#313244,hl+:#f38ba8,info:#cba6f7,prompt:#cba6f7,pointer:#f5e0dc,marker:#a6e3a1,spinner:#f5e0dc,header:#f38ba8'
+		fi
 	fi
 	if (( $+commands[fzf] && ! ${_dotfiles_fzf_failed:-0} )) &&
 			[[ ${FZF_ALT_C_COMMAND-x} != '' && ${widgets[fzf-cd-widget]-} == user:* ]] &&

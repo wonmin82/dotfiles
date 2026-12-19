@@ -64,7 +64,6 @@ if ! __ensure_dir_exists "$ZSHDATADIR"; then
 	_dotfiles_startup_error=1
 fi
 
-ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="fg=8"
 ZSH_AUTOSUGGEST_STRATEGY=(history completion)
 ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE=80
 # The generated completion bundle calls this before adding Docker's fpath.
@@ -81,7 +80,9 @@ if [[ -n ${_dotfiles_bundle_completion-} ]]; then
 	: ${ZSH_CACHE_DIR:=$ZSHDATADIR/antidote/omz-cache}
 	: ${ZSH_CUSTOM:=$ZSH/custom}
 	# Bundles can end on an upstream command or an inactive condition.
+	__dotfiles_save_ls_colors
 	builtin eval "$_dotfiles_bundle_completion" || :
+	__dotfiles_restore_ls_colors
 fi
 unset _dotfiles_bundle_completion
 

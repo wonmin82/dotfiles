@@ -3,7 +3,9 @@ scriptencoding utf-8
 function! s:load_colorscheme(name) abort
     if !empty(globpath(&runtimepath, 'colors/' . a:name . '.vim'))
         execute 'colorscheme ' . a:name
+        return 1
     endif
+    return 0
 endfunction
 " fillchars and listchars {{{
 if 0
@@ -40,10 +42,9 @@ let &showbreak="\u2026"
 "}}}
 
 " examine terminal color and decide colorscheme to use {{{
-if has('gui_running')
-	set background=dark
-	call s:load_colorscheme("molokai")
-else
+let s:local_colors = exists('g:colors_name')
+let s:legacy_scheme = 'molokai'
+if !has('gui_running')
 	if $TERM =~ '256color'
 		set t_Co=256
 	elseif $TERM =~ '^xterm'
@@ -78,21 +79,32 @@ else
 	augroup END
 
 	if &t_Co >= 256
-		set background=dark
 		let g:rehash256 = 1                 " for molokai colorscheme
 		let g:solarized_termcolors = 256    " for solarized colorscheme
-		call s:load_colorscheme("molokai")
 	elseif &t_Co >= 88
-		set background=dark
-		call s:load_colorscheme("noctu")
+		let s:legacy_scheme = 'noctu'
 		set nocursorcolumn
 		set nocursorline
 	else
-		set background=dark
 		let g:jellybeans_use_lowcolor_black = 0
-		call s:load_colorscheme("jellybeans")
+		let s:legacy_scheme = 'jellybeans'
 		set nocursorcolumn
 		set nocursorline
+	endif
+endif
+if !s:local_colors
+	set background=dark
+	let s:mocha_loaded = 0
+	if has('gui_running') || (exists('+termguicolors') && &termguicolors)
+		try
+			let s:mocha_loaded = s:load_colorscheme('catppuccin_mocha')
+		catch /^Vim/
+			" Reset the highlights if the installed scheme failed partway.
+			colorscheme default
+		endtry
+	endif
+	if !s:mocha_loaded
+		call s:load_colorscheme(s:legacy_scheme)
 	endif
 endif
 "}}}
@@ -136,7 +148,11 @@ else
 endif
 "}}}
 " Plugin: airline {{{
-let g:airline_theme = 'solarized'
+if !exists('g:airline_theme')
+	let g:airline_theme = get(g:, 'colors_name', '') ==# 'catppuccin_mocha'
+				\ && !empty(globpath(&runtimepath, 'autoload/airline/themes/catppuccin_mocha.vim'))
+				\ ? 'catppuccin_mocha' : 'solarized'
+endif
 
 let g:airline#extensions#whitespace#enabled = 1
 let g:airline#extensions#whitespace#mixed_indent_algo = 1

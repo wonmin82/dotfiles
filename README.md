@@ -9,8 +9,9 @@ platform file utilities, including `stat`, `cmp`, `mktemp`, and `ln`. Install op
 shell tools separately. After installing the Zsh files, open a new Zsh
 session and run `install-plugins && exec zsh` for first-time plugin setup.
 Antidote maintains the plugins and the full Oh My Zsh library bundle.
-Python is needed only to run tests.
-[Zsh maintenance and recovery](zsh/README.md#install-and-update-zsh-plugins)
+Python is used for tests and optional theme maintenance.
+[Software inventory](docs/software.md) · [Catppuccin setup and recovery](docs/themes.md)
+· [Zsh plugin maintenance](zsh/README.md#install-and-update-zsh-plugins)
 
 | Installer | Scope |
 | --- | --- |

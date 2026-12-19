@@ -1,0 +1,114 @@
+# Direct-color terminfo advertises RGB at this boundary. A tmux pane with
+# ordinary 256-color terminfo does not establish what the attached client
+# supports. For a local iTerm2 tty, use its session information as well.
+function __dotfiles_truecolor()
+{
+	(( ${terminfo[colors]:-0} >= 16777216 )) && return 0
+	(( ${terminfo[colors]:-0} >= 256 )) &&
+		[[ -t 1 && -z ${TMUX-}${SSH_CONNECTION-}${SSH_CLIENT-}${SSH_TTY-} &&
+		   ${TERM_PROGRAM-} == iTerm.app && -n ${ITERM_SESSION_ID-} ]]
+}
+
+# Do not invoke shims, including symlinks or hard links to the active mise.
+# An installed executable later on PATH can still supply the optional feature.
+function __dotfiles_theme_tool()
+{
+	emulate -L zsh
+	local name=$1 directory tool real
+	local user_shims=${MISE_SHIMS_DIR:-${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/shims}
+	local system_shims=${MISE_SYSTEM_DATA_DIR:-/usr/local/share/mise}/shims
+	local mise=${_dotfiles_mise[exe]:-${commands[mise]-}}
+	REPLY=
+	for directory in "$path[@]"; do
+		[[ $directory == /* && $directory != */shims(|/) ]] || continue
+		tool=$directory/$name
+		[[ -f $tool && -x $tool ]] || continue
+		real=${tool:A}
+		[[ ${directory:A} != ${user_shims:A} && ${directory:A} != ${system_shims:A} &&
+		   $real != */shims/* && ${real:t} != mise(|-*) ]] || continue
+		[[ -z $mise || ! $real -ef $mise ]] || continue
+		REPLY=$real
+		return 0
+	done
+	return 1
+}
+
+function __dotfiles_ls_colors_pattern()
+{
+	# vivid's built-in database also emits the literal suffix *Icon\r.
+	local octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[0-9][0-9]?)'
+	local color="(38|48);2;$octet;$octet;$octet"
+	[[ $1 != 8-bit ]] || color="(38|48);5;$octet"
+	local sgr="([0-9]|$color)"
+	local entry="([a-zA-Z0-9_.*+~/-]|\\\\r)+=$sgr(;$sgr)*"
+	REPLY="^${entry}(:${entry})*$"
+}
+
+function __dotfiles_save_ls_colors()
+{
+	if [[ ${DOTFILES_LS_COLORS_MODE-} == preserve || ${_dotfiles_ls_colors_local-} == 1 ||
+	      ${LS_COLORS-x} == '' ]]; then
+		typeset -g _dotfiles_ls_colors_type=${(t)LS_COLORS-}
+		typeset -g _dotfiles_ls_colors_value=${LS_COLORS-}
+		typeset -g _dotfiles_ls_colors_preserve=1
+	fi
+}
+
+function __dotfiles_restore_ls_colors()
+{
+	if [[ ${_dotfiles_ls_colors_preserve-} == 1 &&
+	      ${+LS_COLORS}:${LS_COLORS-}:${(t)LS_COLORS-} != "1:$_dotfiles_ls_colors_value:$_dotfiles_ls_colors_type" ]]; then
+		case $_dotfiles_ls_colors_type in
+			('') unset LS_COLORS ;;
+			(*-export*) export LS_COLORS=$_dotfiles_ls_colors_value ;;
+			(*) typeset -g +x LS_COLORS=$_dotfiles_ls_colors_value ;;
+		esac
+	fi
+	unset _dotfiles_ls_colors_type _dotfiles_ls_colors_value
+}
+
+function __dotfiles_read_ls_colors()
+{
+	emulate -L zsh
+	local LC_ALL=C
+	local cache=$ZSHDATADIR/cache/ls-colors header rgb indexed extra fd REPLY
+	local -A info
+	[[ -f $cache && ! -L $cache && ! -L ${cache:h} && ! -L $ZSHDATADIR ]] || return 1
+	zmodload zsh/system && zmodload zsh/stat || return 1
+	sysopen -r -o nofollow,nonblock,cloexec -u fd -- "$cache" 2>/dev/null || return 1
+	{
+		zstat -H info -f "$fd" || return 1
+		(( (info[mode] & 8#177777) == 8#100600 && info[uid] == EUID &&
+		   info[nlink] == 1 && info[size] > 0 && info[size] <= 131072 )) || return 1
+		IFS= read -ru "$fd" header && IFS= read -ru "$fd" rgb && IFS= read -ru "$fd" indexed || return 1
+		if IFS= read -ru "$fd" extra || [[ -n $extra ]]; then return 1; fi
+	} always {
+		exec {fd}<&-
+	}
+	[[ $header == 'dotfiles vivid catppuccin-mocha v1' &&
+	   $rgb == '24-bit '* && $indexed == '8-bit '* ]] || return 1
+	rgb=${rgb#* } indexed=${indexed#* }
+	__dotfiles_ls_colors_pattern 24-bit
+	[[ $rgb == *';38;2;'* && $rgb =~ $REPLY ]] || return 1
+	__dotfiles_ls_colors_pattern 8-bit
+	[[ $indexed == *';38;5;'* && $indexed =~ $REPLY ]] || return 1
+	if __dotfiles_truecolor; then
+		export LS_COLORS=$rgb
+	else
+		export LS_COLORS=$indexed
+	fi
+}
+
+function __dotfiles_finalize_ls_colors()
+{
+	local REPLY
+	if [[ ${_dotfiles_ls_colors_preserve-} != 1 &&
+	      ${DOTFILES_LS_COLORS_MODE-} != preserve && ${_dotfiles_ls_colors_local-} != 1 &&
+	      ${LS_COLORS-x} != '' ]] && (( ${terminfo[colors]:-0} >= 256 )) &&
+			[[ -f $ZSHDATADIR/cache/ls-colors ]] && __dotfiles_theme_tool vivid; then
+		__dotfiles_read_ls_colors || :
+	fi
+	unset _dotfiles_ls_colors_preserve _dotfiles_ls_colors_local
+	# Leave the command-completion workaround and specialized styles in place.
+	zstyle ':completion:*' list-colors ${(s.:.)LS_COLORS}
+}

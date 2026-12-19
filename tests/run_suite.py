@@ -17,7 +17,7 @@ import unittest
 import support
 
 QUICK_GROUPS = ('test_cli', 'test_install_engine', 'test_manifests', 'test_backup', 'test_safety', 'test_app_configs')
-RUNTIME_GROUPS = ('test_vim', 'test_zsh', 'test_tmux')
+RUNTIME_GROUPS = ('test_vim', 'test_zsh', 'test_tmux', 'test_themes')
 NATIVE = 'test_platforms.NativeInstallers.test_'
 OUTCOMES = ('started', 'passed', 'failures', 'errors', 'skips', 'expected', 'unexpected')
 

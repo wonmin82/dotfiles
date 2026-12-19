@@ -181,6 +181,18 @@ subtest outcomes feed the same coverage checks in both modes. Expected failures
 have their own count and cannot supply passing coverage. Use the verification
 watcher for longer runs. [Usage and recovery](../docs/codex-watch.md)
 
+## Theme checks
+
+```sh
+PYTHONPATH=tests python3 -B -m unittest -v test_themes
+```
+
+Theme tests use synthetic plist, TOML and Git config data, a mocked curl, and
+a saved-profile API fixture. The Zsh regressions exercise explicit vivid
+refresh, final PATH selection, cache fallback, user overrides and maintenance
+exit status in the test home. The standard suite and `--native` include them.
+No test downloads upstream themes or edits a live iTerm2 profile.
+
 ## Zsh startup benchmark
 
 Run this on an idle host from a clean checkout of the candidate:

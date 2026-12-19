@@ -1,4 +1,4 @@
-"""Compare the pre-refactor main revision with the checked-out Zsh startup."""
+"""Compare a baseline revision with the checked-out Zsh startup."""
 
 import argparse
 from collections import Counter
@@ -95,8 +95,11 @@ def compare(fixture, baseline):
     fixture.checkout.mkdir()
     subprocess.run(['tar', '-xf', str(archive), '-C', str(fixture.checkout)], check=True)
     fixture.run_installer('zsh')
-    # Use the same X11 fixture path as the normalized completion styles.
-    fixture.redirect_fixture_paths('.zshrc', (('/etc/X11/rgb.txt', f'{fixture.etc}/X11/rgb.txt'),))
+    # Older baselines kept completion styles in the startup entry point.
+    styles = 'runtime/completion/styles.zsh'
+    if not (fixture.shell_dir / styles).is_file():
+        styles = '.zshrc'
+    fixture.redirect_fixture_paths(styles, (('/etc/X11/rgb.txt', f'{fixture.etc}/X11/rgb.txt'),))
     park('baseline')
 
     def sample(name, cold=False, trace=False):
@@ -165,7 +168,7 @@ def compare(fixture, baseline):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('baseline', help='the pre-refactor main commit')
+    parser.add_argument('baseline', help='the revision to compare with HEAD')
     args = parser.parse_args()
     baseline = git('rev-parse', '--verify', '--end-of-options', f'{args.baseline}^{{commit}}')
     candidate = git('rev-parse', 'HEAD')

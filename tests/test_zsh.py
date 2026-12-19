@@ -1572,10 +1572,11 @@ mode=dirty
         script = '''
 [[ $options[interactive] == on && -n $HISTFILE ]] || exit 10
 [[ ${_comps[dotfiles_fixture]} == "$1" && ${_comps[itp]} == __itp_completion ]] || exit 11
-(( $+functions[install-plugins] && $+functions[update-plugins] )) || exit 12
+(( $+functions[install-plugins] && $+functions[update-plugins] &&
+   $+functions[update-themes] && $+functions[update-lscolors] )) || exit 12
 [[ $(bindkey '^Z') == *fancy-ctrl-z ]] || exit 13
 [[ "$skip_global_compinit" == 1 ]] || exit 14
-for old in system-refresh local-refresh package-refresh lscolors-refresh update-lscolors \
+for old in system-refresh local-refresh package-refresh lscolors-refresh \
     __dotfiles_update_lscolors system-clean package-cleanup python-package-refresh; do
     if whence "$old" >/dev/null; then exit 15; fi
 done
@@ -1966,6 +1967,142 @@ source "$ZDOTDIR/.zshrc" && LS_COLORS=child command zsh -dic '[[ $LS_COLORS == "
         self.assertEqual(git_trace.read_bytes(), git_calls)
         self.assertEqual((self.home / 'maintenance-trace').read_bytes(), maintenance)
         self.assertEqual(self.plugin_loader.read_bytes(), published)
+
+    def test_vivid_refresh_fallback_and_post_mise_selection(self):
+        self.mock_antidote()
+        (self.bin / 'python3').symlink_to(sys.executable)
+        cache = self.home / '.zsh_data/cache/ls-colors'
+        local_config = self.home / '.zshenv.local'
+        local_config.write_text("""
+builtin zmodload -Fa zsh/terminfo -p:terminfo
+zmodload() {
+    if [[ $# == 1 && $1 == zsh/terminfo ]]; then
+        typeset -gA terminfo=(colors "${TEST_COLORS:-256}")
+    else
+        builtin zmodload "$@"
+    fi
+}
+""")
+        self.env['TEST_COLORS'] = '256'
+        self.plugin_shell('install-plugins')
+        trace = self.home / 'vivid-calls'
+        self.env['TEST_VIVID_TRACE'] = str(trace)
+        vivid = self.mock_command('vivid', r'''[[ $MISE_AUTO_INSTALL == false && $MISE_OFFLINE == true && $HOME != "$TEST_ACTUAL_HOME" ]]
+printf '%s\n' "$*" >> "$TEST_VIVID_TRACE"
+case "$*" in
+    --help) printf '%s\n' '--color-mode 24-bit 8-bit' ;;
+    themes) printf '%s\n' catppuccin-mocha ;;
+    '--color-mode 24-bit generate catppuccin-mocha') printf '%s\n' 'di=0;38;2;1;2;3' ;;
+    '--color-mode 8-bit generate catppuccin-mocha')
+        [[ ${TEST_VIVID_FAIL:-0} == 0 ]] || exit "$TEST_VIVID_FAIL"
+        printf '%s\n' "${TEST_INDEXED:-di=0;38;5;123}"
+        ;;
+    *) exit 90 ;;
+esac
+''')
+        self.env['TEST_ACTUAL_HOME'] = str(self.home)
+        self.assertFalse(cache.exists())
+        self.assertFalse(trace.exists())
+        self.assertIn('updated', self.plugin_shell('update-lscolors').stdout)
+        original = snapshot_tree(cache.parent)
+        self.assertEqual(trace.read_text().splitlines(), [
+            '--help', 'themes', '--color-mode 24-bit generate catppuccin-mocha',
+            '--color-mode 8-bit generate catppuccin-mocha',
+        ])
+        self.assertIn('unchanged', self.plugin_shell('update-lscolors').stdout)
+        self.assertEqual(snapshot_tree(cache.parent), original)
+        for failure, output in [('9', ''), ('0', 'di=0;38;2;1;2;3'), ('0', 'di=0;38;5;256'),
+                                ('0', 'bad value')]:
+            with self.subTest(failure=failure, output=output):
+                self.env.update(TEST_VIVID_FAIL=failure, TEST_INDEXED=output)
+                self.plugin_shell('update-lscolors', 1)
+                self.assertEqual(snapshot_tree(cache.parent), original)
+        self.env.pop('TEST_VIVID_FAIL')
+        self.env.pop('TEST_INDEXED')
+        previous_calls = trace.read_bytes()
+        verify = """
+[[ ${LS_COLORS-unset} == "$EXPECTED_LS" ]] || exit 51
+zstyle -a ':completion:fixture' list-colors colors || exit 52
+[[ "${(j.:.)colors}" == "${EXPECTED_LS#unset}" ]] || exit 53
+zstyle -a ':completion:x:y:-command-:anything' list-colors command_style || exit 54
+[[ -z $command_style ]] || exit 55
+"""
+        managed = 'di=0;38;5;123'
+        fallback = 'di=38;5;30:*.py=38;5;41'
+        self.env['EXPECTED_LS'] = managed
+        self.plugin_shell(verify)
+        self.env.update(TEST_COLORS='16777216', EXPECTED_LS='di=0;38;2;1;2;3')
+        self.plugin_shell(verify)
+        self.env.update(TEST_COLORS='256', TMUX='fixture', SSH_CONNECTION='fixture', EXPECTED_LS=managed)
+        self.plugin_shell(verify)
+        moved = vivid.with_name('vivid-disabled')
+        vivid.rename(moved)
+        self.env.update(EXPECTED_LS=fallback, LS_COLORS=managed)
+        self.plugin_shell(verify)
+        self.assertEqual(snapshot_tree(cache.parent), original)
+        shims = self.work / 'shims'
+        shims.mkdir()
+        (shims / 'vivid').symlink_to(moved)
+        self.env['MISE_SHIMS_DIR'] = str(shims)
+        self.env['TEST_SHIMS'] = str(shims)
+        with local_config.open('a') as stream:
+            stream.write('path=("$TEST_SHIMS" $path)\n')
+        self.plugin_shell(verify)
+        self.assertIn('skipped', self.plugin_shell('update-lscolors').stdout)
+        # The final stage must see an executable added after plugin/completion setup.
+        late = self.work / 'late-bin'
+        late.mkdir()
+        moved.rename(late / 'vivid')
+        self.env.update(TEST_LATE=str(late), EXPECTED_LS=managed)
+        (self.shell_dir / 'runtime/integrations/python.zsh').write_text('path=("$TEST_LATE" $path)\n')
+        self.plugin_shell(verify)
+        self.assertEqual(trace.read_bytes(), previous_calls)
+        original_cache = cache.read_bytes()
+        cache.write_bytes(original_cache + b'garbage')
+        self.env['EXPECTED_LS'] = fallback
+        self.plugin_shell(verify)
+        cache.write_bytes(original_cache)
+        self.env.update(LS_COLORS='', EXPECTED_LS='')
+        self.plugin_shell(verify)
+        self.env.update(LS_COLORS='di=33', EXPECTED_LS='di=33', DOTFILES_LS_COLORS_MODE='preserve')
+        self.plugin_shell(verify)
+        del self.env['DOTFILES_LS_COLORS_MODE']
+        with local_config.open('a') as stream:
+            stream.write('export LS_COLORS=di=34\n')
+        self.env['EXPECTED_LS'] = 'di=34'
+        self.plugin_shell(verify)
+        with local_config.open('a') as stream:
+            stream.write('unset LS_COLORS\n')
+        self.env['EXPECTED_LS'] = 'unset'
+        self.plugin_shell(verify)
+        self.assertEqual(trace.read_bytes(), previous_calls)
+
+    def test_theme_maintenance_preserves_required_failures_and_interruption(self):
+        self.isolate_maintenance()
+        setup = """
+function __dotfiles_refresh_theme() {
+    print -r -- "$1" >&3
+    if [[ $1 == "${TEST_THEME_FAILURE:-}" ]]; then return "$TEST_THEME_STATUS"; fi
+}
+"""
+        self.env.update(TEST_THEME_FAILURE='atuin', TEST_THEME_STATUS='73')
+        targets = ('iterm2', 'atuin', 'delta', 'lscolors')
+        self.run_maintenance('update-themes', setup=setup, code=1,
+                             calls=(*targets, 'update-themes: 1 of 4 targets failed.'))
+        self.run_maintenance('update-themes', 'atuin', setup=setup, code=73, calls=('atuin',))
+        self.run_maintenance('update-lscolors', setup=setup, calls=('lscolors',))
+        self.run_maintenance('update-themes', 'lscolors', setup=setup, code=2)
+        diagnostics = self.run_maintenance('update-user', setup=setup,
+                                            calls=(*USER_UPDATE_CALLS, *targets, 'clean-system'))
+        self.assertIn('optional theme refresh failed', diagnostics)
+        for status in ('130', '143'):
+            with self.subTest(status=status):
+                self.env['TEST_THEME_STATUS'] = status
+                self.run_maintenance('update-user', setup=setup, code=int(status),
+                                     calls=(*USER_UPDATE_CALLS, 'iterm2', 'atuin'))
+        self.env['TEST_THEME_STATUS'] = '73'
+        self.run_maintenance('update-user', setup=setup + '\nfunction clean-system() { return 81; }\n',
+                             code=81, calls=(*USER_UPDATE_CALLS, *targets))
 
     def test_invalid_lscolors_targets_keep_the_published_loader(self):
         self.mock_antidote()
@@ -2735,6 +2872,28 @@ __dotfiles_uv_completions
 [[ $(bindkey -M emacs '^R') == *atuin-search ]] || exit 14
 [[ $aliases[ell] == eza* && $aliases[bcat] == bat* ]] || exit 15
 '''])
+        (self.home / '.zshenv.local').write_text("""
+builtin zmodload -Fa zsh/terminfo -p:terminfo
+zmodload() {
+    if [[ $# == 1 && $1 == zsh/terminfo ]]; then
+        typeset -gA terminfo=(colors 16777216)
+    else
+        builtin zmodload "$@"
+    fi
+}
+""")
+        self.run_command([self.zsh, '-dic', '''
+[[ $FZF_DEFAULT_OPTS == *"prompt:#cba6f7"* ]] || exit 16
+[[ $FZF_CTRL_T_OPTS == *"bat --color=always"* && $FZF_CTRL_T_OPTS != *--theme* ]] || exit 17
+'''])
+        self.env['FZF_DEFAULT_OPTS'] = '--color=fg:blue'
+        self.run_command([self.zsh, '-dic', '''
+[[ $FZF_DEFAULT_OPTS == '--color=fg:blue' && ! -v FZF_CTRL_T_OPTS ]]
+'''])
+        del self.env['FZF_DEFAULT_OPTS']
+        self.env['FZF_DEFAULT_OPTS_FILE'] = str(self.fixtures / 'user-fzf')
+        self.run_command([self.zsh, '-dic', '[[ ! -v FZF_DEFAULT_OPTS && ! -v FZF_CTRL_T_OPTS ]]'])
+        del self.env['FZF_DEFAULT_OPTS_FILE']
         for cmd in ('atuin', 'eza', 'bat', 'zoxide'):
             (self.bin / cmd).unlink()
         self.run_command([self.zsh, '-dic', '''

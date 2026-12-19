@@ -231,14 +231,23 @@ fi
 
     def test_zsh_modules_precede_startup_files_and_follow_file_policy(self):
         runtime = self.home / '.zsh/runtime'
-        modules = {name: runtime / f'integrations/{name}' for name in ('kervlo.zsh', 'mise.zsh')}
+        modules = {name: runtime / name for name in (
+            'integrations/kervlo.zsh', 'integrations/mise.zsh',
+            'terminal/colors.zsh', 'commands/theme_assets.py',
+        )}
         sources = ROOT / 'zsh/runtime'
         self.assertEqual({category.name: len(list(category.glob('*.zsh'))) for category in sources.iterdir()}, {
-            'environment': 2, 'plugins': 7, 'completion': 2, 'terminal': 3,
+            'environment': 2, 'plugins': 7, 'completion': 2, 'terminal': 4,
             'shell': 3, 'integrations': 7, 'commands': 4,
         })
-        macos_modules = {runtime / 'integrations' / name for name in ('homebrew.zsh', 'iterm2.zsh')}
+        macos_modules = {runtime / name for name in (
+            'integrations/homebrew.zsh', 'integrations/iterm2.zsh', 'commands/iterm2_apply_colors.py',
+        )}
+        helpers = {runtime / path.relative_to(sources) for path in sources.glob('*/*.py')}
+        self.assertEqual(helpers, {runtime / 'commands/iterm2_apply_colors.py',
+                                   runtime / 'commands/theme_assets.py'})
         runtime_files = {runtime / path.relative_to(sources) for path in sources.glob('*/*.zsh')}
+        runtime_files |= helpers
         # The generic Linux classification avoids host account lookups on macOS runners.
         for installer, kernel, distro in (
             ('zsh', 'Darwin', 'linux'), ('mac', 'Darwin', 'linux'),
@@ -278,15 +287,15 @@ fi
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('user state\n')
         for name, module in modules.items():
-            self.assert_file_matches(module, f'zsh/runtime/integrations/{name}')
+            self.assert_file_matches(module, f'zsh/runtime/{name}')
             module.write_text('# local change\n')
         self.run_installer('zsh')
         for module in modules.values():
             self.assertEqual(module.read_text(), '# local change\n')
         self.run_installer('zsh', '--force')
         for name, module in modules.items():
-            self.assert_file_matches(module, f'zsh/runtime/integrations/{name}')
-            backup = self.backup_runs()[0] / f'home/.zsh/runtime/integrations/{name}'
+            self.assert_file_matches(module, f'zsh/runtime/{name}')
+            backup = self.backup_runs()[0] / f'home/.zsh/runtime/{name}'
             self.assertEqual(backup.read_text(), '# local change\n')
         for path in protected:
             self.assertEqual(path.read_text(), 'user state\n')

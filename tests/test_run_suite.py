@@ -159,7 +159,7 @@ class ParallelRunner(IsolatedTest):
                 def test_not_selected(self):
                     self.fail('native mode must not run the entire module')
         '''))
-        for module in ('vim', 'zsh', 'tmux'):
+        for module in ('vim', 'zsh', 'tmux', 'themes'):
             self.fixture(module, probe)
         self.suite('--native', '--parallel', '2')
         active = set()
