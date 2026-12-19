@@ -45,6 +45,10 @@ for script in install-*-config.sh lib/*.sh manifests/*.sh tests/*.sh; do
     /bin/bash -n "$script" || exit 1
 done
 shellcheck -x install-*-config.sh manifests/*.sh tests/*.sh
+for script in zsh/startup/*.zsh zsh/runtime/*/*.zsh; do
+    zsh -dfn "$script" || exit 1
+done
+/bin/sh -n zsh/startup/profile.synology.sh
 git diff --check
 ```
 
@@ -70,10 +74,10 @@ versions 699, 700, 703 and 704 supplied to their two conditions. These
 simulations cover platform precedence and declaration eligibility.
 
 Zsh startup tests source the installed files with `zsh -f` and an explicit
-`PATH`, so host startup files and tools do not change the result. The
-installed `.zshrc` reads the platform from a simulated `OSTYPE`, macOS unless a
-test selects another, and from fixture copies of `/etc/os-release`, the DSM
-marker and the Raspberry Pi marker, never from the host's `/etc`. A mock
+`PATH`, so host startup files and tools do not change the result. The installed
+`runtime/environment/platform.zsh` reads a simulated `OSTYPE`, macOS unless a
+test selects another, and fixture copies of `/etc/os-release` and the DSM
+marker. The completion styles module reads a fixture X11 color table. A mock
 Kervlo CLI at `~/.local/bin/kervlo` in the temporary home records its calls and
 prints `shellenv` code, a failure, partial output or code that fails to
 evaluate. Fixture Homebrew prefixes with the Apple Silicon and Intel

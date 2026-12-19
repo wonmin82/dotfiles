@@ -1,28 +1,52 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2154 # Platform is set by collect_targets.
 
-file zsh/kervlo.zsh .zsh/kervlo.zsh
+file zsh/runtime/environment/platform.zsh .zsh/runtime/environment/platform.zsh
+file zsh/runtime/environment/variables.zsh .zsh/runtime/environment/variables.zsh
+file zsh/runtime/plugins/bundles.zsh .zsh/runtime/plugins/bundles.zsh
+file zsh/runtime/plugins/commands.zsh .zsh/runtime/plugins/commands.zsh
+file zsh/runtime/plugins/editor.zsh .zsh/runtime/plugins/editor.zsh
+file zsh/runtime/plugins/load.zsh .zsh/runtime/plugins/load.zsh
+file zsh/runtime/plugins/maintenance.zsh .zsh/runtime/plugins/maintenance.zsh
+file zsh/runtime/plugins/prepare.zsh .zsh/runtime/plugins/prepare.zsh
+file zsh/runtime/plugins/state.zsh .zsh/runtime/plugins/state.zsh
+file zsh/runtime/completion/init.zsh .zsh/runtime/completion/init.zsh
+file zsh/runtime/completion/styles.zsh .zsh/runtime/completion/styles.zsh
+file zsh/runtime/terminal/prompt.zsh .zsh/runtime/terminal/prompt.zsh
+file zsh/runtime/terminal/settings.zsh .zsh/runtime/terminal/settings.zsh
+file zsh/runtime/terminal/zle.zsh .zsh/runtime/terminal/zle.zsh
+file zsh/runtime/shell/history.zsh .zsh/runtime/shell/history.zsh
+file zsh/runtime/shell/options.zsh .zsh/runtime/shell/options.zsh
+file zsh/runtime/shell/session.zsh .zsh/runtime/shell/session.zsh
+file zsh/runtime/integrations/cli.zsh .zsh/runtime/integrations/cli.zsh
+file zsh/runtime/integrations/kervlo.zsh .zsh/runtime/integrations/kervlo.zsh
+file zsh/runtime/integrations/mise.zsh .zsh/runtime/integrations/mise.zsh
+file zsh/runtime/integrations/python.zsh .zsh/runtime/integrations/python.zsh
+file zsh/runtime/integrations/uv.zsh .zsh/runtime/integrations/uv.zsh
+file zsh/runtime/commands/aliases.zsh .zsh/runtime/commands/aliases.zsh
+file zsh/runtime/commands/maintenance.zsh .zsh/runtime/commands/maintenance.zsh
+file zsh/runtime/commands/mc.zsh .zsh/runtime/commands/mc.zsh
+file zsh/runtime/commands/tools.zsh .zsh/runtime/commands/tools.zsh
+
 if [[ $manifest_platform == macos ]]; then
-    file zsh/homebrew.zsh .zsh/homebrew.zsh
-    file zsh/.zprofile.macos .zsh/.zprofile
-    file zsh/iterm2.zsh .zsh/iterm2.zsh
+    file zsh/runtime/integrations/homebrew.zsh .zsh/runtime/integrations/homebrew.zsh
+    file zsh/runtime/integrations/iterm2.zsh .zsh/runtime/integrations/iterm2.zsh
 else
     for terminal in xterm-256color screen-256color tmux-256color; do
         for mapping in ubuntu-linux-gnu pc-linux-gnu apple-darwin26.0; do
-            file "zsh/.zkbd/$terminal-$mapping" ".zsh/.zkbd/$terminal-$mapping"
+            file "zsh/keymaps/$terminal-$mapping" ".zsh/.zkbd/$terminal-$mapping"
         done
         link ".zsh/.zkbd/$terminal-ubuntu-linux-gnu" ".zsh/.zkbd/$terminal-unknown-linux-gnu"
     done
 fi
 
-file zsh/cli-tools.zsh .zsh/cli-tools.zsh
-file zsh/mise.zsh .zsh/mise.zsh
-file zsh/plugin-bundles.zsh .zsh/plugin-bundles.zsh
-file zsh/plugins.zsh .zsh/plugins.zsh
-file zsh/.zshrc .zsh/.zshrc
+if [[ $manifest_platform == macos ]]; then
+    file zsh/startup/zprofile.macos.zsh .zsh/.zprofile
+fi
+file zsh/startup/zshrc.zsh .zsh/.zshrc
 app_files common/.config/atuin/config.toml common/.config/bat/config
 if [[ $manifest_platform != synology ]]; then
     xdg_file common/.config/liquidpromptrc liquidpromptrc
 fi
-file zsh/.profile.synology .profile synology-login
-file zsh/.zshenv .zshenv macos-loader
+file zsh/startup/profile.synology.sh .profile synology-login
+file zsh/startup/zshenv.zsh .zshenv macos-loader

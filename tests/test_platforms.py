@@ -14,7 +14,7 @@ INSTALLS = {
     'ubuntu': ('Linux', '.bash_aliases', 'ubuntu/.bash_aliases'),
     'synology': ('Linux', '.tmux.conf', 'synology/.tmux.conf'),
     'vim': ('Linux', '.vimrc', 'vim/.vimrc'),
-    'zsh': ('Linux', '.zshenv', 'zsh/.zshenv'),
+    'zsh': ('Linux', '.zshenv', 'zsh/startup/zshenv.zsh'),
 }
 
 
@@ -110,7 +110,7 @@ class PlatformEntryPoints(IsolatedTest):
         self.simulate_platform('Linux', distro='synology')
         self.run_installer('synology', '--dry-run')
         self.run_installer('zsh')
-        self.assert_file_matches(self.home / '.profile', 'zsh/.profile.synology')
+        self.assert_file_matches(self.home / '.profile', 'zsh/startup/profile.synology.sh')
         self.run_installer('ubuntu', code=1)
 
     def test_macos_keymaps_and_startup_link_policy_matches_all_entry_points(self):
@@ -133,7 +133,7 @@ class PlatformEntryPoints(IsolatedTest):
                 self.assertIn('existing startup symlink preserved', preview.stdout)
                 self.run_installer(name)
                 self.assertEqual(startup.readlink(), actual)
-                self.assert_file_matches(self.home / '.zsh/.zshrc', 'zsh/.zshrc')
+                self.assert_file_matches(self.home / '.zsh/.zshrc', 'zsh/startup/zshrc.zsh')
                 self.assertFalse((self.home / '.zsh/.zkbd').exists())
                 self.run_installer(name)
                 before = snapshot_tree(self.home)
@@ -159,7 +159,7 @@ class PlatformEntryPoints(IsolatedTest):
                 self.run_installer(name, code=1)
 
     def test_synology_login_profile_executes_only_available_zsh(self):
-        profile = (ROOT / 'zsh/.profile.synology').read_text()
+        profile = (ROOT / 'zsh/startup/profile.synology.sh').read_text()
         # The fixture changes the system interpreter path to a controlled sentinel.
         destination = self.mock_command('synology-zsh', 'printf "%s\\n" "$SHELL"')
         fixture = self.fixtures / 'profile'
@@ -177,10 +177,10 @@ class NativeInstallers(IsolatedTest):
         bash = self.run_command(['/bin/bash', '--version'])
         self.assertIn('version 3.2.', bash.stdout)
         self.run_installer('mac', '-f')
-        self.assert_file_matches(self.home / '.zsh/.zprofile', 'zsh/.zprofile.macos')
+        self.assert_file_matches(self.home / '.zsh/.zprofile', 'zsh/startup/zprofile.macos.zsh')
         self.assert_file_matches(self.home / '.vimrc', 'vim/.vimrc')
         self.assert_file_matches(self.home / '.tmux.conf', 'common/.tmux.conf')
-        self.assert_file_matches(self.home / '.zsh/iterm2.zsh', 'zsh/iterm2.zsh')
+        self.assert_file_matches(self.home / '.zsh/runtime/integrations/iterm2.zsh', 'zsh/runtime/integrations/iterm2.zsh')
 
     def test_ubuntu_user(self):
         release = Path('/etc/os-release')

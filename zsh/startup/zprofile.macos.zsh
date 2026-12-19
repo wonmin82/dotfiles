@@ -18,7 +18,7 @@ if (( ${+_dotfiles_login_path} )); then
         else
             unset MANPATH
         fi
-        # An explicit PATH from ~/.zshenv.path stays exactly as the user left it.
+        # An explicit PATH from ~/.zshenv.local stays exactly as the user left it.
         (( ! ${+_dotfiles_path_override} )) || return 0
         # Place known Homebrew, user and system directories that login added,
         # such as /usr/local/bin, with the base insertion rule. Append the
@@ -41,6 +41,6 @@ if (( ${+_dotfiles_login_path} )); then
 fi
 
 # Initialize Homebrew before the interactive login configuration.
-if [[ -o interactive && -r "${ZDOTDIR-$HOME}/homebrew.zsh" ]]; then
-    source "${ZDOTDIR-$HOME}/homebrew.zsh"
+if [[ -o interactive && -r "${ZDOTDIR-$HOME}/runtime/integrations/homebrew.zsh" ]]; then
+    source "${ZDOTDIR-$HOME}/runtime/integrations/homebrew.zsh"
 fi

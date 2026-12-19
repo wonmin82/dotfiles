@@ -1,6 +1,6 @@
 import os
 
-from support import IsolatedTest, snapshot_tree
+from support import IsolatedTest, ROOT, snapshot_tree
 
 
 class ManifestDeclarations(IsolatedTest):
@@ -122,8 +122,8 @@ fi''')
         for platform in platforms:
             self.append('zsh', f'''
 if [[ $manifest_scope == zsh && $manifest_platform == {platform} ]]; then
-    file zsh/cli-tools.zsh .zsh/{platform}/config.toml
-    file zsh/cli-tools.zsh .zsh/shared
+    file zsh/runtime/integrations/cli.zsh .zsh/{platform}/config.toml
+    file zsh/runtime/integrations/cli.zsh .zsh/shared
 fi
 ''')
         paths = self.catalog('macos')
@@ -133,8 +133,8 @@ fi
 
         self.simulate_platform('Darwin')
         self.run_installer('zsh')
-        self.assert_file_matches(self.home / '.zsh/macos/config.toml', 'zsh/cli-tools.zsh')
-        self.assert_file_matches(self.home / '.zsh/shared', 'zsh/cli-tools.zsh')
+        self.assert_file_matches(self.home / '.zsh/macos/config.toml', 'zsh/runtime/integrations/cli.zsh')
+        self.assert_file_matches(self.home / '.zsh/shared', 'zsh/runtime/integrations/cli.zsh')
         before = snapshot_tree(self.root)
         for platform in platforms[1:]:
             directory = self.home / '.zsh' / platform
@@ -230,36 +230,75 @@ fi
         self.assert_catalog_failure('Invalid HOME-relative destination: ../unsafe-vim-target')
 
     def test_zsh_modules_precede_startup_files_and_follow_file_policy(self):
-        modules = {'kervlo.zsh': self.home / '.zsh/kervlo.zsh', 'mise.zsh': self.home / '.zsh/mise.zsh'}
+        runtime = self.home / '.zsh/runtime'
+        modules = {name: runtime / f'integrations/{name}' for name in ('kervlo.zsh', 'mise.zsh')}
+        sources = ROOT / 'zsh/runtime'
+        self.assertEqual({category.name: len(list(category.glob('*.zsh'))) for category in sources.iterdir()}, {
+            'environment': 2, 'plugins': 7, 'completion': 2, 'terminal': 3,
+            'shell': 3, 'integrations': 7, 'commands': 4,
+        })
+        macos_modules = {runtime / 'integrations' / name for name in ('homebrew.zsh', 'iterm2.zsh')}
+        runtime_files = {runtime / path.relative_to(sources) for path in sources.glob('*/*.zsh')}
         # The generic Linux classification avoids host account lookups on macOS runners.
-        for kernel, distro in (('Darwin', 'linux'), ('Linux', 'linux'), ('Linux', 'synology')):
-            with self.subTest(kernel=kernel, distro=distro):
+        for installer, kernel, distro in (
+            ('zsh', 'Darwin', 'linux'), ('mac', 'Darwin', 'linux'),
+            ('zsh', 'Linux', 'linux'), ('zsh', 'Linux', 'synology'),
+        ):
+            with self.subTest(installer=installer, kernel=kernel, distro=distro):
                 self.simulate_platform(kernel, distro=distro)
-                output = self.run_installer('zsh', '--dry-run', '--verbose').stdout
+                before = snapshot_tree(self.home)
+                output = self.run_installer(installer, '--dry-run', '--verbose').stdout
                 targets = [line.split(' -> ', 1)[1].removesuffix(' (missing)')
                            for line in output.splitlines() if line.startswith('[INFO] Source: ')]
-                startup = [self.home / '.zsh/.zshrc']
+                startup = [self.home / '.zsh/.zshrc', self.home / '.zshenv']
+                expected = runtime_files
                 if kernel == 'Darwin':
                     startup.append(self.home / '.zsh/.zprofile')
-                for path in startup:
-                    self.assertLess(targets.index(str(modules['kervlo.zsh'])), targets.index(str(path)))
-                # Only .zshrc loads the mise module.
-                self.assertLess(targets.index(str(modules['mise.zsh'])), targets.index(str(startup[0])))
+                else:
+                    expected = runtime_files - macos_modules
+                    if distro == 'synology':
+                        startup.append(self.home / '.profile')
+                declared = [target for target in targets if target.startswith(f'{runtime}/')]
+                self.assertCountEqual(declared, map(str, expected))
+                self.assertLess(max(map(targets.index, declared)), min(targets.index(str(path)) for path in startup))
                 self.assertEqual(targets[-1], str(self.home / '.zshenv'))
+                self.assertEqual(snapshot_tree(self.home), before)
 
         self.simulate_platform('Linux')
         self.run_installer('zsh')
+        for path in runtime_files - macos_modules:
+            self.assert_file_matches(path, f'zsh/runtime/{path.relative_to(runtime)}')
+        protected = (
+            self.home / '.zsh/runtime/commands/custom.zsh',
+            self.home / '.zsh_data/.zsh_history',
+            self.home / '.zsh_data/antidote/loader.zsh',
+            self.home / '.zsh_data/.zcompdump-dotfiles.1.1',
+        )
+        for path in protected:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('user state\n')
         for name, module in modules.items():
-            self.assert_file_matches(module, f'zsh/{name}')
+            self.assert_file_matches(module, f'zsh/runtime/integrations/{name}')
             module.write_text('# local change\n')
         self.run_installer('zsh')
         for module in modules.values():
             self.assertEqual(module.read_text(), '# local change\n')
         self.run_installer('zsh', '--force')
         for name, module in modules.items():
-            self.assert_file_matches(module, f'zsh/{name}')
-            backup = self.backup_runs()[0] / f'home/.zsh/{name}'
+            self.assert_file_matches(module, f'zsh/runtime/integrations/{name}')
+            backup = self.backup_runs()[0] / f'home/.zsh/runtime/integrations/{name}'
             self.assertEqual(backup.read_text(), '# local change\n')
+        for path in protected:
+            self.assertEqual(path.read_text(), 'user state\n')
+
+    def test_runtime_destination_in_catalog_outside_its_platform(self):
+        self.simulate_platform('Linux')
+        self.env['BAT_CONFIG_PATH'] = str(self.home / '.zsh/runtime/integrations/iterm2.zsh')
+        before = snapshot_tree(self.home)
+        result = self.run_installer('zsh', '--force', '--dry-run', code=1)
+        self.assertIn('overlaps a declared destination', result.stderr)
+        self.assertIn(self.env['BAT_CONFIG_PATH'], result.stderr)
+        self.assertEqual(snapshot_tree(self.home), before)
 
     def test_zsh_reserves_missing_vim_and_other_static_sources(self):
         checkout = self.copy_checkout()
