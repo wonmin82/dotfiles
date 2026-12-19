@@ -43,7 +43,7 @@ the repository does not remove anything that `buildpkg` installed earlier.
   `~/.local/kervlo/active/bin` and `~/.local/kervlo/active/share/man`.
   This runs only on macOS and Linux. Synology DSM and other systems skip it.
 - `mc` uses the wrapper installed with the selected executable.
-- `~/.zshenv.path` runs once per shell, and the PATH it leaves is final,
+- `~/.zshenv.local` runs once per shell, and the PATH it leaves is final,
   including an unset or empty PATH.
 
 The [Zsh guide](../zsh/README.md#shell-environment-and-search-paths) describes
@@ -168,7 +168,7 @@ does not remove user paths.
 
 ## Your startup override
 
-`~/.zshenv.path` runs once per shell, after the standard paths, Cargo and
+`~/.zshenv.local` runs once per shell, after the standard paths, Cargo and
 Kervlo. If it changes `PATH`, Dotfiles keeps that result as it is. Dotfiles
 does not normalize it, remove duplicates or restore removed entries. The old
 `__rationalize_path` and `__strip` helpers no longer exist. Remove any call to
@@ -199,7 +199,6 @@ Avoid `git clean` and recursive removal of shared prefixes such as
 | --- | --- |
 | Dotfiles sources | Check out an earlier revision and preview the installer with `--force --dry-run` before you apply it |
 | Installed configuration | Restore files from `~/.dotfiles-backup/run.*/` as described in [Recovering files and locks](../README.md#recovering-files-and-locks) |
-| `~/.zsh/kervlo.zsh` | An older `.zshenv` does not read it. After you restore that version, remove the file manually once you have confirmed it is no longer needed |
 | Kervlo packages | `kervlo activate NAME BUILD-ID` or `kervlo rollback NAME` |
 | Deleted legacy installations | Only your own earlier backups. Git history does not restore installed files |
 

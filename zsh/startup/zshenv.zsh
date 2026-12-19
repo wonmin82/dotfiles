@@ -132,17 +132,17 @@ if (( ! ${+_dotfiles_base_initialized} )); then
 		source "$HOME/.cargo/env"
 	fi
 	# Add the optional Kervlo paths after the user and Cargo paths.
-	if [[ -r $ZDOTDIR/kervlo.zsh ]]; then
-		source "$ZDOTDIR/kervlo.zsh"
+	if [[ -r $ZDOTDIR/runtime/integrations/kervlo.zsh ]]; then
+		source "$ZDOTDIR/runtime/integrations/kervlo.zsh"
 	fi
 
 	# The user's file runs once per shell, and its paths are final. Compare PATH
 	# and INFOPATH, including whether each is set, so later stages keep changed
 	# values. MANPATH always keeps its final text.
-	if [[ -f $HOME/.zshenv.path ]]; then
+	if [[ -f $HOME/.zshenv.local ]]; then
 		typeset -g _dotfiles_path_before="${+PATH}:${PATH-}"
 		typeset -g _dotfiles_infopath_before="${+INFOPATH}:${INFOPATH-}"
-		source "$HOME/.zshenv.path"
+		source "$HOME/.zshenv.local"
 		[[ ${+PATH}:${PATH-} == "$_dotfiles_path_before" ]] || typeset -g _dotfiles_path_override=1
 		[[ ${+INFOPATH}:${INFOPATH-} == "$_dotfiles_infopath_before" ]] || unset _dotfiles_infopath_default
 		unset _dotfiles_path_before _dotfiles_infopath_before

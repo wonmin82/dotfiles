@@ -1,6 +1,6 @@
 # Add the optional Kervlo executable and manual paths through its official CLI.
 # .zshenv sources this file once per shell, after the standard user paths and
-# Cargo and before ~/.zshenv.path. Run kervlo shellenv zsh yourself to retry.
+# Cargo and before ~/.zshenv.local. Run kervlo shellenv zsh yourself to retry.
 () {
 	emulate -L zsh
 	local cli="$HOME/.local/bin/kervlo" bin="$HOME/.local/kervlo/active/bin"

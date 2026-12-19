@@ -1,0 +1,177 @@
+function __dotfiles_package_arguments()
+{
+	if (( ! $# )); then
+		return 0
+	fi
+	if [[ $_SYSENV_OS == macos ]]; then
+		[[ $# == 1 && $1 == --greedy ]] && return 0
+		print -ru2 -- 'Usage: update-packages [--greedy] or update-system [--greedy]'
+	else
+		print -ru2 -- 'Usage: update-packages or update-system (no arguments). --greedy is macOS-only.'
+	fi
+	return 2
+}
+if [[ ${_SYSENV_DIST} == ubuntu ]]; then
+	function clean-packages()
+	{
+		if (( $# )); then
+			print -ru2 -- 'Usage: clean-packages'
+			return 2
+		fi
+		local selections package selection
+		local -a packages=()
+		selections=$(dpkg --get-selections) || return $?
+		while IFS=$' \t' read -r package selection; do
+			if [[ $selection == deinstall ]]; then
+				packages+=("$package")
+			fi
+		done <<< "$selections"
+		if (( $#packages )); then
+			sudo aptitude -y purge "${packages[@]}" || return $?
+		fi
+		sudo aptitude -y autoclean
+	}
+
+	function update-packages()
+	{
+		__dotfiles_package_arguments "$@" || return $?
+		retry sudo aptitude update || return $?
+		retry sudo aptitude -d -y upgrade || return $?
+		sudo DEBIAN_FRONTEND="noninteractive" aptitude -y upgrade || return $?
+		clean-packages || return $?
+		if (( $+commands[snap] )); then
+			sudo snap refresh
+		fi
+	}
+fi
+
+if [[ ${_SYSENV_DIST} == "ubuntu" ]]; then
+	function kernel-cleanup()
+	{
+		local cur_kernel=$(uname -r|sed 's/-*[a-z]//g'|sed 's/-386//g')
+		local kernel_pkg="linux-(image-unsigned|signed-image|image|image-extra|headers|ubuntu-modules|restricted-modules|modules)"
+		local meta_pkg="${kernel_pkg}-(generic|lowlatency|i386|virtual|server|common|rt|xen|ec2|amd64)"
+		local latest_kernel=$(dpkg -l linux-image-\* | \
+			grep -E "linux-image-unsigned-[0-9]|linux-signed-image-[0-9]|linux-image-[0-9]" | \
+			awk '/^ii/{ print $2}' | \
+			sed -e "s/^\(linux-image-unsigned-\|linux-signed-image-\|linux-image-\)//" | \
+			grep -E \[0-9\] | sort -V | tail -1 | cut -f1,2 -d"-")
+		local kernel_pkg_remove=$(dpkg -l | grep -E $kernel_pkg | grep -v -E "${cur_kernel}|${meta_pkg}|${latest_kernel}" | awk '{print $2}')
+		if [[ ! -z ${kernel_pkg_remove} ]]; then
+			sudo aptitude purge -y $(local IFS=" "; echo "${kernel_pkg_remove[@]}")
+			sudo rm -r -f -v $(find /lib/modules/* -maxdepth 0 | grep -v -E "${cur_kernel}|${latest_kernel}" | awk '{print $1}')
+			sudo update-grub2
+		fi
+	}
+fi
+
+if [[ ${_SYSENV_OS} == "macos" ]]; then
+	function clean-packages()
+	{
+		if (( $# )); then
+			print -ru2 -- 'Usage: clean-packages'
+			return 2
+		fi
+		if ! whence -p brew >/dev/null; then
+			print -ru2 -- 'clean-packages: Homebrew is unavailable. Skipping Homebrew cleanup.'
+			return 0
+		fi
+		command brew cleanup
+	}
+
+	function update-packages()
+	{
+		__dotfiles_package_arguments "$@" || return $?
+		if ! whence -p brew >/dev/null; then
+			print -ru2 -- 'update-packages: Homebrew is unavailable. Skipping Homebrew update.'
+			return 0
+		fi
+		command brew update || return $?
+		# A successful listing without named packages returns zero even when updates exist.
+		command brew outdated "$@" || return $?
+		command brew upgrade "$@" || return $?
+		clean-packages
+	}
+fi
+
+if [[ $_SYSENV_OS == macos || $_SYSENV_DIST == ubuntu ]]; then
+	function clean-system()
+	{
+		if (( $# )); then
+			print -ru2 -- 'Usage: clean-system'
+			return 2
+		fi
+		local -a files=("$HOME/.wget-hsts")
+		[[ $_SYSENV_OS == macos ]] || files+=("$HOME/.xsession-errors.old")
+		command rm -f -- "${files[@]}"
+	}
+fi
+
+function update-user()
+{
+	if (( $# )); then
+		print -ru2 -- 'Usage: update-user'
+		return 2
+	fi
+	__dotfiles_require_plugin_config &&
+		__dotfiles_check_plugin_maintenance "${ZDOTDIR:-$HOME}/runtime/plugins/maintenance.zsh" || return $?
+	if __dotfiles_manager_missing; then
+		print -ru2 -- 'update-user: Skipping plugins. Run install-plugins to set up Antidote.'
+	else
+		update-plugins || return $?
+	fi
+	if [[ -d $HOME/.vim_data/bundle ]] && (( $+commands[vim] )); then
+		command vim "+try | call DeinUpdate() | catch | echomsg v:exception | cquit | endtry" "+qall" || return $?
+	fi
+	if (( $+functions[clean-system] )); then
+		clean-system || return $?
+	fi
+}
+
+if [[ $_SYSENV_OS == macos || $_SYSENV_DIST == (ubuntu|synologydsm) ]]; then
+	function update-system()
+	{
+		if (( $+functions[update-packages] )); then
+			__dotfiles_package_arguments "$@" || return $?
+		elif (( $# )); then
+			print -ru2 -- 'Usage: update-system (no arguments). --greedy is macOS-only.'
+			return 2
+		fi
+		__dotfiles_require_plugin_config &&
+			__dotfiles_check_plugin_maintenance "${ZDOTDIR:-$HOME}/runtime/plugins/maintenance.zsh" || return $?
+		if (( $+functions[update-packages] )); then
+			update-packages "$@" || return $?
+		fi
+		update-user
+	}
+fi
+
+function retry()
+{
+	if (( $# == 0 )); then
+		print -ru2 -- 'Usage: retry command [arguments...]'
+		return 2
+	fi
+
+	local -i attempt max_attempts=20 retry_status
+	for (( attempt = 1; attempt <= max_attempts; ++attempt )); do
+		if "$@"; then
+			return 0
+		else
+			retry_status=$?
+		fi
+		if (( attempt == max_attempts || retry_status == 130 || retry_status == 143 )); then
+			break
+		fi
+		print -ru2 -- "retry: attempt $attempt/$max_attempts failed (exit $retry_status). Retrying in 3 seconds."
+		sleep 3 || {
+			retry_status=$?
+			print -ru2 -- "retry: sleep failed (exit $retry_status)"
+			return $retry_status
+		}
+	done
+	print -ru2 -- "retry: stopped after $attempt/$max_attempts attempts (exit $retry_status)"
+	return $retry_status
+}
+
+return 0

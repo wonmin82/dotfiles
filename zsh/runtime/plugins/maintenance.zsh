@@ -1,149 +1,4 @@
 # Antidote is used only in the clean Zsh process that runs maintenance.
-function __dotfiles_docker_completion_cache()
-{
-	if [[ -n ${ZSH_CACHE_DIR-} && -d "$ZSH_CACHE_DIR/completions" ]]; then
-		fpath=("$ZSH_CACHE_DIR/completions" "${fpath[@]}")
-	fi
-}
-
-function __dotfiles_plugins_metadata()
-{
-	local declarations=$1
-	REPLY="# dotfiles loader v2 ${(qqqq)declarations}"
-}
-
-function __dotfiles_read_loader()
-{
-	local config=${ZDOTDIR:-$HOME} loader=$ZSHDATADIR/antidote/loader.zsh
-	local declarations REPLY
-	local -a loader_lines
-	unset _dotfiles_omz_root _dotfiles_bundle_{completion,plugins,editor}
-	if [[ -f $loader && ! -L $loader && -r $loader && -r $config/plugin-bundles.zsh ]]; then
-		loader_lines=("${(@f)$(<"$loader")}")
-		declarations=$(<"$config/plugin-bundles.zsh")
-		__dotfiles_plugins_metadata "$declarations"
-		if [[ ${loader_lines[1]-} == "$REPLY" ]] &&
-				builtin eval "${(F)loader_lines[2,-1]}" &&
-				[[ -n ${_dotfiles_omz_root-} && -n ${_dotfiles_bundle_completion-} &&
-				   -n ${_dotfiles_bundle_plugins-} && -n ${_dotfiles_bundle_editor-} ]]; then
-			return 0
-		fi
-	fi
-	unset _dotfiles_omz_root _dotfiles_bundle_{completion,plugins,editor}
-	print -ru2 -- 'dotfiles: plugin loader missing or incompatible. Run install-plugins and start a new Zsh session.'
-	return 1
-}
-
-# OMZ registers these widgets directly. Preserve a user's existing
-# registration, including a function named like the special widget itself.
-function __dotfiles_save_omz_widgets()
-{
-	zmodload zsh/zleparameter || return $?
-	local widget saved
-	for widget in zle-line-init zle-line-finish self-insert bracketed-paste; do
-		[[ -n ${widgets[$widget]-} && $widgets[$widget] != builtin ]] || continue
-		saved="_dotfiles_saved_$widget"
-		if [[ $widgets[$widget] == "user:$widget" ]]; then
-			functions -c "$widget" "$saved" || return 1
-			if ! zle -N "$saved"; then
-				unfunction "$saved"
-				return 1
-			fi
-		else
-			zle -A "$widget" "$saved" || return 1
-		fi
-	done
-}
-
-function __dotfiles_restore_omz_widgets()
-{
-	local widget saved
-	local -i failed=0
-	for widget in zle-line-init zle-line-finish self-insert bracketed-paste; do
-		saved="_dotfiles_saved_$widget"
-		# The dotfiles keypad hook will take over from OMZ's direct widget.
-		if [[ $1 == loaded ]]; then
-			if [[ ${widgets[$saved]-} == "user:$saved" ]]; then
-				if ! { functions -c "$saved" "$widget" && zle -N "$widget"; }; then
-					failed=1
-					continue
-				fi
-			elif (( $+widgets[$saved] )); then
-				if ! zle -A "$saved" "$widget"; then
-					failed=1
-					continue
-				fi
-			elif [[ $widget == zle-line-* ]] && (( ${+terminfo[smkx]} && ${+terminfo[rmkx]} && $+widgets[$widget] )); then
-				zle -D "$widget" || failed=1
-			fi
-		fi
-		if (( $+widgets[$saved] )); then
-			if [[ $widgets[$saved] == "user:$saved" ]]; then
-				unfunction "$saved" || failed=1
-			fi
-			zle -D "$saved" || failed=1
-		fi
-	done
-	return $failed
-}
-
-function __dotfiles_compinit()
-{
-	local lock=$ZSHDATADIR/antidote/maintenance.lock checksum dump
-	local -a fields
-
-	autoload -Uz compinit || return $?
-	if [[ -d $ZSHDATADIR && ! -e $lock && ! -L $lock ]] && (( $+commands[cksum] )) &&
-			checksum=$(command cksum <<< "${(j: :)${(@qqqq)fpath}}"); then
-		fields=(${=checksum})
-		if [[ $#fields == 2 && $fields[1] == <-> && $fields[2] == <-> ]]; then
-			# Separate equally sized completion sets without modifying Zsh's
-			# dump format. Zsh still checks file counts, version, and security.
-			dump=$ZSHDATADIR/.zcompdump-dotfiles.$fields[1].$fields[2]
-			if [[ ! -L $dump && ( ! -e $dump || ( -f $dump && -O $dump ) ) &&
-				  ! -L $dump.zwc && ( ! -e $dump.zwc || ( -f $dump.zwc && -O $dump.zwc ) ) ]]; then
-				compinit -i -d "$dump"
-				return $?
-			fi
-		fi
-	fi
-	compinit -i -D
-}
-
-function __dotfiles_plugin_command()
-(
-	__dotfiles_require_plugin_config || return $?
-	# Do not propagate interactive autoload paths, aliases, functions or options.
-	builtin typeset +x FPATH
-	\command \zsh -df "${ZDOTDIR:-$HOME}/plugins.zsh" "$1" "$ZSHDATADIR" "$_SYSENV_OS" "$_SYSENV_DIST"
-)
-
-function install-plugins()
-{
-	if (( $# )); then
-		print -ru2 -- 'Usage: install-plugins'
-		return 2
-	fi
-	__dotfiles_plugin_command install
-}
-
-function update-plugins()
-{
-	if (( $# )); then
-		print -ru2 -- 'Usage: update-plugins'
-		return 2
-	fi
-	__dotfiles_plugin_command update
-}
-
-function __dotfiles_manager_missing()
-{
-	[[ ! -e $ZSHDATADIR/antidote/manager && ! -L $ZSHDATADIR/antidote/manager &&
-	   ! -e $ZSHDATADIR/antidote/maintenance.lock && ! -L $ZSHDATADIR/antidote/maintenance.lock ]]
-}
-
-# The remainder runs only in the maintenance process.
-[[ $ZSH_EVAL_CONTEXT == toplevel ]] || return 0
 
 function __dotfiles_plugin_error()
 {
@@ -221,14 +76,20 @@ function __dotfiles_invalidate_completion()
 	command rm -f -- "$prefix".<->.<->(N) "$prefix".<->.<->.zwc(N)
 }
 
+[[ -f $config/state.zsh && -r $config/state.zsh && -s $config/state.zsh ]] &&
+	builtin source "$config/state.zsh" &&
+	(( $+functions[__dotfiles_plugins_metadata] && $+functions[__dotfiles_manager_missing] )) ||
+	{ __dotfiles_plugin_error "Cannot load $config/state.zsh. Restore it with the dotfiles installer."; exit 1; }
+
+[[ -f $config/bundles.zsh && -r $config/bundles.zsh && -s $config/bundles.zsh ]] &&
+	declarations=$(<"$config/bundles.zsh") && builtin eval "$declarations" &&
+	(( $+functions[__dotfiles_bundles] && $+functions[__dotfiles_add_bundles] )) ||
+	{ __dotfiles_plugin_error "Cannot load $config/bundles.zsh. Restore it with the dotfiles installer."; exit 1; }
+
 if [[ $operation == update ]] && __dotfiles_manager_missing; then
 	__dotfiles_plugin_error 'Antidote is missing. Run install-plugins first.'
 	exit 1
 fi
-[[ -f $config/plugin-bundles.zsh && -r $config/plugin-bundles.zsh ]] &&
-	declarations=$(<"$config/plugin-bundles.zsh") && builtin eval "$declarations" &&
-	(( $+functions[__dotfiles_bundles] && $+functions[__dotfiles_add_bundles] )) ||
-	{ __dotfiles_plugin_error 'Cannot read plugin-bundles.zsh. Restore it with the dotfiles installer.'; exit 1; }
 
 autoload -Uz is-at-least
 git_version=$(command git --version) &&

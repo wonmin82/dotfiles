@@ -171,8 +171,8 @@ if __dotfiles_liquidprompt; then
             self.env['TEST_ORDINARY_PLUGIN'] = str(fixture)
             result = self.run_command([self.zsh, '-dfc', '''
 source "$HOME/.zshenv"
-source "$ZDOTDIR/plugins.zsh"
-__dotfiles_plugins_metadata "$(<"$ZDOTDIR/plugin-bundles.zsh")"
+source "$ZDOTDIR/runtime/plugins/state.zsh"
+__dotfiles_plugins_metadata "$(<"$ZDOTDIR/runtime/plugins/bundles.zsh")"
 print -r -- "$REPLY"
 cat <<'LOADER'
 typeset -g _dotfiles_omz_root="$TEST_OMZ_ROOT"
@@ -184,7 +184,7 @@ LOADER
             self.plugin_loader.write_text(result.stdout)
         self.env['DISPLAY'] = ':fixture/ubuntu-linux-gnu'
         # Keep the installed startup path but pin probes to disposable commands.
-        brew = self.shell_dir / 'homebrew.zsh'
+        brew = self.shell_dir / 'runtime/integrations/homebrew.zsh'
         brew.write_text(brew.read_text()
                         .replace('/opt/homebrew', str(self.work / 'arm'))
                         .replace('/usr/local', str(self.work / 'intel'))
@@ -194,22 +194,31 @@ LOADER
         self.etc = self.fixtures / 'etc'
         self.etc.mkdir(exist_ok=True)
         self.env.setdefault('TEST_SYSENV_OSTYPE', 'darwin26.0')
-        zshrc = self.shell_dir / '.zshrc'
-        text = zshrc.read_text()
-        for old, new in (('${OSTYPE:-$(uname -s 2>/dev/null)}', '${TEST_SYSENV_OSTYPE:-$OSTYPE}'),
-                         ('/etc/os-release', f'{self.etc}/os-release'),
-                         ('/etc/synoinfo.conf', f'{self.etc}/synoinfo.conf'),
-                         ('/etc/rpi-issue', f'{self.etc}/rpi-issue'),
-                         ('/etc/X11/rgb.txt', f'{self.etc}/X11/rgb.txt')):
+        self.redirect_fixture_paths('runtime/environment/platform.zsh', (
+            ('${OSTYPE:-$(uname -s 2>/dev/null)}', '${TEST_SYSENV_OSTYPE:-$OSTYPE}'),
+            ('/etc/os-release', f'{self.etc}/os-release'),
+            ('/etc/synoinfo.conf', f'{self.etc}/synoinfo.conf'),
+        ))
+        self.redirect_fixture_paths('runtime/completion/styles.zsh',
+                                    (('/etc/X11/rgb.txt', f'{self.etc}/X11/rgb.txt'),))
+
+    def redirect_fixture_paths(self, module, replacements):
+        path = self.shell_dir / module
+        text = path.read_text()
+        for old, new in replacements:
+            self.assertIn(old, text)
             self.assertNotIn(' ', new)
             text = text.replace(old, new)
-        zshrc.write_text(text)
+            self.assertIn(new, text)
+            self.assertNotIn(old, text.replace(new, ''))
+        path.write_text(text)
 
     def completion_dumps(self):
         return {dump.name: dump.read_bytes() for dump in self.plugin_root.parent.glob('.zcompdump-dotfiles.*')}
 
     def isolate_maintenance(self):
         self.isolate_startup()
+        self.add_command('zsh')
         self.mock_command('stty', ':')
         self.mock_command('ps', ':')
         self.mock_command('sleep', '''
@@ -419,7 +428,7 @@ attempt_command() {
         self.isolate_maintenance()
         # On a macOS host, homebrew.zsh runs and asks for the architecture,
         # which is not part of the platform detection.
-        startup = self.shell_dir / 'homebrew.zsh'
+        startup = self.shell_dir / 'runtime/integrations/homebrew.zsh'
         startup.write_text(startup.read_text().replace('uname -m', 'print -r -- arm64'))
         log = self.home / 'probe-trace'
         # Record each run of a probe that the previous detection used.
@@ -575,9 +584,9 @@ print -r -- "${+functions[clean-packages]}${+functions[update-packages]}${+funct
     def test_missing_plugin_config_stops_before_package_updates(self):
         self.isolate_maintenance()
         self.mock_brew()
-        for filename in ('plugins.zsh', 'plugin-bundles.zsh'):
+        for filename in ('state.zsh', 'commands.zsh', 'bundles.zsh'):
             with self.subTest(filename=filename):
-                config = self.shell_dir / filename
+                config = self.shell_dir / 'runtime/plugins' / filename
                 original = config.read_bytes()
                 for invalid in ('absent', 'empty'):
                     with self.subTest(invalid=invalid):
@@ -601,14 +610,13 @@ print -r -- "${+functions[clean-packages]}${+functions[update-packages]}${+funct
         for manager_installed in (True, False):
             if not manager_installed:
                 (self.plugin_root / 'manager').rmdir()
-            for filename in ('plugins.zsh', 'plugin-bundles.zsh'):
-                config = self.shell_dir / filename
+            for filename in ('state.zsh', 'commands.zsh', 'bundles.zsh'):
+                config = self.shell_dir / 'runtime/plugins' / filename
                 original = config.read_text()
-                # plugins.zsh returns early when sourced, after defining its functions.
-                if filename == 'plugins.zsh':
-                    guard = '[[ $ZSH_EVAL_CONTEXT == toplevel ]] || return 0'
-                    self.assertIn(guard, original)
-                    config.write_text(original.replace(guard, guard.removesuffix('0') + '27', 1))
+                # Fail after defining the functions, including for files with an explicit return.
+                if filename in ('state.zsh', 'commands.zsh'):
+                    self.assertTrue(original.endswith('return 0\n'))
+                    config.write_text(original.removesuffix('return 0\n') + 'return 27\n')
                 else:
                     config.write_text(original + '\nreturn 27\n')
                 try:
@@ -628,8 +636,269 @@ print -r -- "${+functions[clean-packages]}${+functions[update-packages]}${+funct
                             self.assertNotIn('Skipping plugins', diagnostic)
                 finally:
                     config.write_text(original)
+        self.add_command('zsh')
         diagnostic = self.run_maintenance('update-user', calls=(*USER_UPDATE_CALLS[1:], 'clean-system'))
         self.assertIn('Skipping plugins. Run install-plugins', diagnostic)
+
+    def test_required_modules_preflight_and_fatal_source_failure(self):
+        self.isolate_startup()
+        runtime = self.shell_dir / 'runtime'
+        required = (
+            'environment/platform.zsh', 'environment/variables.zsh',
+            'plugins/prepare.zsh', 'plugins/load.zsh', 'plugins/editor.zsh',
+            'completion/init.zsh', 'completion/styles.zsh',
+            'terminal/settings.zsh', 'terminal/prompt.zsh', 'terminal/zle.zsh',
+            'shell/options.zsh', 'shell/history.zsh', 'shell/session.zsh',
+            'integrations/uv.zsh', 'integrations/python.zsh',
+            'commands/maintenance.zsh', 'commands/tools.zsh', 'commands/aliases.zsh', 'commands/mc.zsh',
+        )
+        script = '''
+source "$HOME/.zshenv"
+compinit() { compdef() { :; }; }
+source "$ZDOTDIR/.zshrc"
+[[ $? == 1 && $_dotfiles_zsh_status == 1 ]] || exit 10
+(( ! ${+_dotfiles_runtime} && ! ${+_dotfiles_stage} && ! ${+_dotfiles_startup_error} &&
+   ! ${+_dotfiles_bundle_editor} && ! ${+_dotfiles_fzf_previous_chords} &&
+   ! $+functions[__dotfiles_finalize_startup] )) || exit 11
+[[ $1 == source ]] || (( ! ${+_SYSENV_OS} )) || exit 12
+source "$ZDOTDIR/.zshrc"
+[[ $? == 1 ]]
+'''
+        trace = self.home / 'startup-trace'
+        for relative in required:
+            module = runtime / relative
+            original = module.read_bytes()
+            for failure in ('absent', 'directory', 'empty', 'unreadable', 'source'):
+                with self.subTest(module=relative, failure=failure):
+                    trace.unlink(missing_ok=True)
+                    try:
+                        if failure == 'absent':
+                            module.unlink()
+                        elif failure == 'directory':
+                            module.unlink()
+                            module.mkdir()
+                        elif failure == 'empty':
+                            module.write_bytes(b'')
+                        elif failure == 'unreadable':
+                            module.chmod(0)
+                            if os.access(module, os.R_OK):
+                                continue
+                        else:
+                            module.write_text('false\n')
+                        result = self.startup_shell(script, failure, flags='-dfic')
+                        self.assertIn(str(module), result.stderr)
+                        self.assertEqual(result.stderr.count(str(module)), 1)
+                        self.assertIn('Restore it with the dotfiles installer', result.stderr)
+                        if failure != 'source':
+                            self.assertFalse(trace.exists())
+                        elif trace.exists():
+                            self.assertNotIn('highlighting', trace.read_text())
+                    finally:
+                        if module.is_dir():
+                            module.rmdir()
+                        elif module.exists():
+                            module.chmod(0o644)
+                        module.write_bytes(original)
+        (runtime / required[0]).unlink()
+        result = self.startup_shell('''
+source "$HOME/.zshenv"
+source "$ZDOTDIR/.zshrc"
+[[ $? == 0 ]] && (( ! ${+_dotfiles_zsh_status} ))
+''')
+        self.assertEqual(result.stderr, '')
+
+    def test_required_source_preserves_zsh_error_options_and_trap(self):
+        self.isolate_startup()
+        script = '''
+builtin source "$HOME/.zshenv"
+readonly _SYSENV_OS=linux _SYSENV_DIST=''
+zstyle() {
+    if [[ $1 == ':completion::complete:*' && $2 == use-cache ]]; then
+        print -r -- failed-zstyle
+        return 27
+    fi
+    if [[ $1 == ':completion::complete:*' && $2 == cache-path ]]; then
+        print -r -- next-zstyle
+    fi
+    builtin zstyle "$@"
+}
+if [[ $1 == trap ]]; then
+    TRAPZERR() { print -r -- "trap:$?"; }
+else
+    setopt "$1"
+fi
+builtin source "$ZDOTDIR/.zshrc"
+print -r -- "startup:$?:$_dotfiles_zsh_status"
+(( ! $+functions[__dotfiles_finalize_startup] )) || exit 92
+builtin source "$ZDOTDIR/.zshrc"
+print -r -- "reentry:$?:$_dotfiles_zsh_status"
+'''
+        trace = self.home / 'startup-trace'
+        for option in ('err_return', 'err_exit'):
+            with self.subTest(option=option):
+                trace.unlink(missing_ok=True)
+                result = self.startup_shell(script, option, flags='-dfic', code=27)
+                self.assertEqual(result.stdout.splitlines(), ['failed-zstyle'])
+                self.assertEqual(result.stderr, '')
+                self.assertEqual(trace.read_text().splitlines(), ['paths', 'plugins', 'liquidprompt'])
+        trace.unlink()
+        result = self.startup_shell(script, 'trap', flags='-dfic')
+        self.assertEqual(result.stdout.splitlines(), [
+            'failed-zstyle', 'trap:27', 'next-zstyle', 'startup:0:0', 'reentry:0:0',
+        ])
+        self.assertEqual(result.stderr, '')
+        self.assertEqual(trace.read_text().splitlines(),
+                         ['paths', 'plugins', 'liquidprompt', 'autosuggestions', 'highlighting'])
+
+    def test_reentry_before_startup_finalization(self):
+        self.isolate_startup()
+        settings = self.shell_dir / 'runtime/terminal/settings.zsh'
+        settings.write_text('''
+builtin source "$ZDOTDIR/.zshrc"
+[[ $? == 1 && $_dotfiles_zsh_status == 1 ]] || return 27
+print -r -- reentry >> "$HOME/startup-trace"
+''' + settings.read_text())
+        self.plugin_shell('''
+(( startup_status == 0 && ! ${+_dotfiles_runtime} && ! ${+_dotfiles_startup_error} )) &&
+    builtin source "$ZDOTDIR/.zshrc"
+''')
+        self.assertEqual((self.home / 'startup-trace').read_text().splitlines(),
+                         ['reentry', 'paths', 'plugins', 'liquidprompt', 'autosuggestions', 'highlighting'])
+
+    def test_interrupt_leaves_startup_sentinel_without_reinitializing(self):
+        self.isolate_startup()
+        stage = self.shell_dir / 'runtime/terminal/settings.zsh'
+        stage.write_text('''
+print -r -- startup-waiting
+read -r fixture_input
+return 27
+''')
+        tmux = self.tmux_server('interrupt')
+        self.run_command(tmux + ['new-session', '-d', '-s', 'interrupt', '-x', '160', '-y', '40',
+                                 self.zsh, '-dfi'])
+        send = tmux + ['send-keys', '-t', 'interrupt']
+        self.run_command(send + ['builtin source "$HOME/.zshenv"; builtin source "$ZDOTDIR/.zshrc"',
+                                 'Enter'])
+        self.tmux_wait(tmux, 'interrupt', 'startup-waiting')
+        self.run_command(send + ['C-c'])
+        self.run_command(send + ['builtin source "$ZDOTDIR/.zshrc"; print -r -- "reentry:$?:$_dotfiles_zsh_status"',
+                                 'Enter'])
+        pane = self.tmux_wait(tmux, 'interrupt', 'reentry:1:1')
+        self.assertEqual(pane.count('startup-waiting'), 1, pane)
+        self.assertFalse((self.home / 'startup-trace').exists())
+
+    def test_plugin_config_failure_clears_bundles_and_keeps_completion(self):
+        self.isolate_startup()
+        trace = self.home / 'startup-trace'
+        script = '''
+source "$HOME/.zshenv"
+_dotfiles_omz_root=$HOME
+_dotfiles_bundle_completion='print -r -- stale-completion >> "$HOME/startup-trace"'
+_dotfiles_bundle_plugins='print -r -- stale-plugins >> "$HOME/startup-trace"'
+_dotfiles_bundle_editor='print -r -- stale-editor >> "$HOME/startup-trace"'
+source "$ZDOTDIR/.zshrc"
+[[ $? == 1 ]] &&
+    (( $+functions[compdef] && $+functions[update-user] && ! ${+_dotfiles_omz_root} &&
+       ! ${+_dotfiles_bundle_completion} && ! ${+_dotfiles_bundle_plugins} &&
+       ! ${+_dotfiles_bundle_editor} ))
+'''
+        for name in ('state.zsh', 'commands.zsh', 'bundles.zsh'):
+            path = self.shell_dir / 'runtime/plugins' / name
+            original = path.read_bytes()
+            for failure in ('absent', 'empty', 'unreadable', 'missing-functions', 'source'):
+                with self.subTest(module=name, failure=failure):
+                    try:
+                        if failure == 'absent':
+                            path.unlink()
+                        elif failure == 'empty':
+                            path.write_bytes(b'')
+                        elif failure == 'unreadable':
+                            path.chmod(0)
+                            if os.access(path, os.R_OK):
+                                continue
+                        elif failure == 'missing-functions':
+                            path.write_text('return 0\n')
+                        else:
+                            path.write_bytes(original.removesuffix(b'return 0\n') + b'\nreturn 27\n')
+                        result = self.startup_shell(script, flags='-dfic')
+                        self.assertIn('Restore it with the dotfiles installer', result.stderr)
+                        self.assertFalse(trace.exists())
+                        self.assertEqual(len(self.completion_dumps()), 1)
+                    finally:
+                        if path.exists():
+                            path.chmod(0o644)
+                        path.write_bytes(original)
+
+    def test_maintenance_validation_precedes_updates_and_skips(self):
+        self.isolate_maintenance()
+        self.mock_brew()
+        maintenance = self.shell_dir / 'runtime/plugins/maintenance.zsh'
+        config = self.shell_dir / 'runtime/plugins/state.zsh'
+        original = maintenance.read_bytes()
+        trace = self.home / 'zsh-command-trace'
+        self.mock_command('zsh', f'''
+printf '<%s>\\n' "$@" >> "$HOME/zsh-command-trace"
+[[ ${{FPATH+exported}} != exported ]] || exit 93
+[[ "$#" == 2 && "$1" == -dfn ]] || exit 94
+[[ ! -e "$HOME/interpreter-fails" ]] || exit 95
+exec {shlex.quote(self.zsh)} "$@"
+''')
+        for failure in ('absent', 'empty', 'directory', 'unreadable', 'syntax', 'interpreter'):
+            with self.subTest(failure=failure):
+                try:
+                    if failure == 'absent':
+                        maintenance.unlink()
+                    elif failure == 'empty':
+                        maintenance.write_bytes(b'')
+                    elif failure == 'directory':
+                        maintenance.unlink()
+                        maintenance.mkdir()
+                    elif failure == 'unreadable':
+                        maintenance.chmod(0)
+                        if os.access(maintenance, os.R_OK):
+                            continue
+                    elif failure == 'syntax':
+                        maintenance.write_text('if then\n')
+                    else:
+                        (self.home / 'interpreter-fails').touch()
+                    (self.home / 'startup-trace').unlink(missing_ok=True)
+                    trace.unlink(missing_ok=True)
+                    self.plugin_shell('(( startup_status == 0 ))')
+                    self.assertFalse(trace.exists())
+                    self.assertIn('highlighting', (self.home / 'startup-trace').read_text())
+                    for command in ('update-system', 'update-user', 'install-plugins'):
+                        with self.subTest(command=command):
+                            trace.unlink(missing_ok=True)
+                            result = self.run_maintenance(command, code=1, setup='export FPATH\n')
+                            self.assertIn(str(maintenance), result)
+                            self.assertNotIn('Skipping plugins', result)
+                            if failure in ('syntax', 'interpreter'):
+                                self.assertIn('could not validate syntax', result)
+                                self.assertEqual(trace.read_text().splitlines(), ['<-dfn>', f'<{maintenance}>'])
+                            else:
+                                self.assertFalse(trace.exists())
+                finally:
+                    if maintenance.is_dir():
+                        maintenance.rmdir()
+                    elif maintenance.exists():
+                        maintenance.chmod(0o644)
+                    maintenance.write_bytes(original)
+                    (self.home / 'interpreter-fails').unlink(missing_ok=True)
+        (self.plugin_root / 'manager').rmdir()
+        maintenance.write_text('if then\n')
+        diagnostic = self.run_maintenance('update-user', code=1)
+        self.assertIn('could not validate syntax', diagnostic)
+        self.assertNotIn('Skipping plugins', diagnostic)
+        trace.unlink()
+        # F2 must be revalidated after startup, before even attempting F3's syntax process.
+        for path in (config, maintenance):
+            with self.subTest(deleted=path.name):
+                before = path.read_bytes()
+                diagnostic = self.run_maintenance(
+                    'update-system', code=1, setup=f'command rm -- {shlex.quote(str(path))}\n')
+                self.assertIn(str(path), diagnostic)
+                self.assertFalse(trace.exists())
+                path.write_bytes(before)
 
     def test_partial_startup_is_reported_and_is_not_repeated(self):
         self.isolate_startup()
@@ -649,12 +918,13 @@ update-plugins
         self.assertEqual(run.stdout.splitlines(), ['attempted'])
         self.assertIn('completion initialization failed', run.stderr)
         self.assertIn('Antidote is missing. Run install-plugins first.', run.stderr)
-        self.assertNotIn('plugins', (self.home / 'startup-trace').read_text().splitlines())
+        self.assertEqual((self.home / 'startup-trace').read_text().splitlines(),
+                         ['paths', 'autosuggestions', 'highlighting'])
 
     def test_dotfiles_startup_failures_preserve_other_initialization(self):
         self.isolate_startup()
         self.add_command('zsh')
-        config = self.shell_dir / 'plugin-bundles.zsh'
+        config = self.shell_dir / 'runtime/plugins/bundles.zsh'
         original = config.read_text()
         trace = self.home / 'startup-trace'
         for failure, diagnostic, plugins in (
@@ -750,7 +1020,7 @@ for widget in completion file-widget cd-widget history-widget; do
     printf 'zle -N fzf-%s fixture_fzf\\n' "$widget"
 done
 ''')
-        (self.home / '.zshenv.path').write_text('''
+        (self.home / '.zshenv.local').write_text('''
 fpath+=("$TEST_UNSAFE_FPATH")
 zle-line-init() { print -r -- user-init; }
 personal-finish() { return 0; }
@@ -781,7 +1051,7 @@ zle-line-init
         self.assertIn('excluded by completion security checks', result.stderr)
 
     def test_zdotdir_guidance_never_runs_startup_hooks(self):
-        for startup in (self.home / '.zshenv.path', self.work / '.zshenv'):
+        for startup in (self.home / '.zshenv.local', self.work / '.zshenv'):
             startup.write_text('print executed > "$HOME/ran-startup"\n')
         self.env['ZDOTDIR'] = str(self.work)
         before = snapshot_tree(self.root)
@@ -809,7 +1079,7 @@ zle-line-init
             'print -r -- compinit >> "$HOME/startup-trace"\n'
             'builtin source "$TEST_SYSTEM_COMPINIT" "$@"\n')
         self.env['TEST_COMPINIT_DIR'] = str(completion_fixture)
-        (self.home / '.zshenv.path').write_text('''
+        (self.home / '.zshenv.local').write_text('''
 for directory in "$fpath[@]"; do
     if [[ -r $directory/compinit ]]; then
         export TEST_SYSTEM_COMPINIT=$directory/compinit
@@ -879,7 +1149,7 @@ zstyle -s ':completion:*:colors' path colors && print -r -- "colors $colors" || 
 '''
         for name, text, present in (('native', None, False), ('user', f'fpath=({shlex.quote(str(user))} $fpath)', True)):
             with self.subTest(name=name):
-                override = self.home / '.zshenv.path'
+                override = self.home / '.zshenv.local'
                 override.unlink(missing_ok=True)
                 if text is not None:
                     override.write_text(text + '\n')
@@ -894,7 +1164,7 @@ zstyle -s ':completion:*:colors' path colors && print -r -- "colors $colors" || 
                 self.assertEqual(lines[1:-1], [
                     "zstyle ':completion:*:*:kill:*:processes' list-colors '=(#b) #([0-9]#)*=0=01;31'"])
                 self.assertEqual(lines[-1], f'colors {rgb}' if present else 'colors default')
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
         # Startup runs no process or help probe for completion.
         self.assertFalse(ps_trace.exists())
 
@@ -1015,7 +1285,7 @@ fi
                 calls = trace.read_text().splitlines()
                 self.assertIn('plugins', calls)
                 self.assertEqual(calls.count('liquidprompt'), int(theme == 'liquidprompt'))
-        startup = (self.shell_dir / '.zshrc').read_text()
+        startup = (self.shell_dir / 'runtime/terminal/prompt.zsh').read_text()
         self.assertNotRegex(startup, r'\bLP_[A-Z_]+\b|title-(?:preexec|precmd|set-\w+)|\btitle_functions\b')
         config = (self.home / '.config/liquidpromptrc').read_text()
         self.assertEqual(re.findall(r'^LP_COLOR_.*$', config, re.MULTILINE),
@@ -1298,7 +1568,7 @@ mode=dirty
             directory.mkdir()
             (directory / function).write_text('#compdef dotfiles_fixture\n')
         self.env['TEST_FPATH'] = str(self.work / 'initial')
-        (self.home / '.zshenv.path').write_text('fpath=("$TEST_FPATH" $fpath)\n')
+        (self.home / '.zshenv.local').write_text('fpath=("$TEST_FPATH" $fpath)\n')
         script = '''
 [[ $options[interactive] == on && -n $HISTFILE ]] || exit 10
 [[ ${_comps[dotfiles_fixture]} == "$1" && ${_comps[itp]} == __itp_completion ]] || exit 11
@@ -1346,6 +1616,138 @@ done
         self.assertEqual(legacy.read_text(), 'legacy dump')
         self.assertFalse(self.plugin_root.exists())
         self.run_command([self.zsh, '-dc', '(( ! $+functions[install-plugins] && ! $+functions[compdef] ))'])
+
+    def test_rejected_loader_does_not_evaluate_any_bundle(self):
+        self.isolate_startup()
+        loader = self.plugin_loader
+        original = loader.read_bytes()
+        suspect = self.fixtures / 'external-loader'
+        suspect.write_bytes(original)
+        for invalid in ('incomplete', 'symlink', 'directory', 'absent'):
+            with self.subTest(invalid=invalid):
+                loader.unlink()
+                if invalid == 'incomplete':
+                    loader.write_bytes(b'\n'.join(original.splitlines()[:3]) + b'\n')
+                elif invalid == 'symlink':
+                    loader.symlink_to(suspect)
+                elif invalid == 'directory':
+                    loader.mkdir()
+                try:
+                    result = self.plugin_shell('''
+(( startup_status == 0 && $+functions[compdef] && $+functions[update-user] &&
+   ! ${+_dotfiles_bundle_editor} && ! ${+_dotfiles_bundle_plugins} ))
+''')
+                    self.assertIn('loader missing or incompatible', result.stderr)
+                    self.assertFalse((self.home / 'startup-trace').exists())
+                    self.assertEqual(suspect.read_bytes(), original)
+                finally:
+                    if invalid == 'directory':
+                        loader.rmdir()
+                    else:
+                        loader.unlink(missing_ok=True)
+                    loader.write_bytes(original)
+
+    def test_completion_cache_rejects_unsafe_dump_and_compiled_dump(self):
+        self.isolate_startup(loader=False)
+        data = self.plugin_root.parent
+        self.plugin_root.mkdir(parents=True)
+        dump = data / '.zcompdump-dotfiles.123.456'
+        compiled = dump.with_suffix(dump.suffix + '.zwc')
+        lock = self.plugin_root / 'maintenance.lock'
+        foreign = self.fixtures / 'untouched'
+        foreign.write_text('fixture\n')
+        self.mock_command('cksum', 'printf "%s\\n" "$TEST_CHECKSUM"')
+        self.env['TEST_CHECKSUM'] = '123 456'
+        script = '''
+source "$HOME/.zshenv"
+compinit() { print -r -- "$@"; compdef() { :; }; }
+builtin source "$ZDOTDIR/.zshrc" && builtin source "$ZDOTDIR/.zshrc"
+'''
+        self.assertEqual(self.startup_shell(script, flags='-dfic').stdout.splitlines(),
+                         [f'-i -d {dump}'])
+        for path in (dump, compiled):
+            path.write_text('user-owned cache fixture\n')
+            self.assertEqual(path.stat().st_uid, os.geteuid())
+        self.assertEqual(self.startup_shell(script, flags='-dfic').stdout.splitlines(),
+                         [f'-i -d {dump}'])
+        for path in (dump, compiled):
+            self.assertEqual(path.read_text(), 'user-owned cache fixture\n')
+            path.unlink()
+        for path, kind in ((dump, 'directory'), (dump, 'link'),
+                           (compiled, 'directory'), (compiled, 'link'), (lock, 'directory'), (lock, 'link')):
+            with self.subTest(path=path, kind=kind):
+                if kind == 'directory':
+                    path.mkdir()
+                else:
+                    path.symlink_to(foreign if path != lock else self.fixtures / 'missing')
+                try:
+                    self.assertEqual(self.startup_shell(script, flags='-dfic').stdout.splitlines(), ['-i -D'])
+                    self.assertEqual(foreign.read_text(), 'fixture\n')
+                    self.assertTrue(path.is_dir() if kind == 'directory' else path.is_symlink())
+                finally:
+                    if kind == 'directory':
+                        path.rmdir()
+                    else:
+                        path.unlink()
+        self.env['TEST_CHECKSUM'] = '123 not-a-length'
+        self.assertEqual(self.startup_shell(script, flags='-dfic').stdout.splitlines(), ['-i -D'])
+        (self.bin / 'cksum').unlink()
+        self.assertEqual(self.startup_shell(script, flags='-dfic').stdout.splitlines(), ['-i -D'])
+
+    def test_standalone_uses_one_declaration_evaluation_and_metadata_snapshot(self):
+        self.mock_antidote()
+        plugins = self.shell_dir / 'runtime/plugins'
+        bundles = plugins / 'bundles.zsh'
+        state = plugins / 'state.zsh'
+        trace = self.home / 'declaration-trace'
+        with bundles.open('a') as stream:
+            stream.write('''
+if [[ ! -o interactive ]]; then
+    print -r -- "bundles:$ZSH_EVAL_CONTEXT" >> "$HOME/declaration-trace"
+    [[ ! -e $lock && ${(t)FPATH} != *export* ]] || return 98
+    print -r -- '# modified' 'after declaration read' >> "$config/bundles.zsh"
+fi
+''')
+        state.write_text('''
+[[ -o interactive ]] || print -r -- "state:$ZSH_EVAL_CONTEXT" >> "$HOME/declaration-trace"
+''' + state.read_text())
+        result = self.plugin_shell('''
+__fixture_metadata() {
+    local REPLY
+    __dotfiles_plugins_metadata "$(<"$ZDOTDIR/runtime/plugins/bundles.zsh")"
+    print -r -- "$REPLY"
+}
+__fixture_metadata
+export FPATH
+install-plugins
+''')
+        self.assertEqual(trace.read_text().splitlines(), ['state:toplevel:file', 'bundles:toplevel:eval'])
+        self.assertEqual(self.plugin_loader.read_text().splitlines()[0], result.stdout.splitlines()[0])
+        self.assertNotIn('modified after declaration read', result.stdout)
+        self.assertTrue(bundles.read_text().endswith('# modified after declaration read\n'))
+        self.assertIn('loader missing or incompatible', self.plugin_shell('(( startup_status == 0 ))').stderr)
+
+    def test_local_environment_is_optional_and_uses_only_the_current_path(self):
+        legacy = self.home / '.zshenv.path'
+        legacy.write_text('print -ru2 -- fixture-legacy; export FIXTURE_LEGACY=1\n')
+        before = snapshot_tree(self.home)
+        result = self.startup_shell('''
+source "$HOME/.zshenv"
+(( ! ${+FIXTURE_LEGACY} && ! ${+FIXTURE_LOCAL} ))
+''')
+        self.assertEqual(result.stderr, '')
+        self.assertEqual(snapshot_tree(self.home), before)
+        extension = self.fixtures / 'local-environment'
+        extension.write_text('(( ++FIXTURE_LOCAL )); export FIXTURE_LOCAL\n')
+        (self.home / '.zshenv.local').symlink_to(extension)
+        self.startup_shell('''
+source "$HOME/.zshenv"
+source "$HOME/.zshenv"
+[[ $FIXTURE_LOCAL == 1 ]] && (( ! ${+FIXTURE_LEGACY} ))
+''')
+        before = snapshot_tree(self.home)
+        self.run_installer('zsh', '--force')
+        self.assertEqual(snapshot_tree(self.home), before)
 
     def mock_antidote(self):
         self.isolate_startup(loader=False)
@@ -1478,7 +1880,7 @@ startup_status=$?
         self.mock_antidote()
         shell = self.plugin_shell
         # Feed Zsh deterministic capabilities, independent of the host's database.
-        (self.home / '.zshenv.path').write_text('''
+        (self.home / '.zshenv.local').write_text('''
 # Disable the system's implicit autoload of the terminfo parameter.
 builtin zmodload -Fa zsh/terminfo -p:terminfo
 zmodload() {
@@ -1550,7 +1952,7 @@ source "$ZDOTDIR/.zshrc" && LS_COLORS=child command zsh -dic '[[ $LS_COLORS == "
 ''')
         self.assertEqual(source_trace.read_text().splitlines(), ['sourced', 'sourced'])
 
-        config = self.shell_dir / 'plugin-bundles.zsh'
+        config = self.shell_dir / 'runtime/plugins/bundles.zsh'
         with config.open('a') as stream:
             stream.write('\n# Mismatched declarations\n')
         result = shell('(( startup_status == 0 )) && [[ $LS_COLORS == "di=01;33" ]] || exit 17\n' + keys)
@@ -1614,7 +2016,7 @@ source "$ZDOTDIR/.zshrc" && LS_COLORS=child command zsh -dic '[[ $LS_COLORS == "
 
         self.assertIn('Run install-plugins first', shell('update-plugins', 1).stderr)
         shell('update-plugins --invalid', 2)
-        declarations = self.shell_dir / 'plugin-bundles.zsh'
+        declarations = self.shell_dir / 'runtime/plugins/bundles.zsh'
         healthy_declarations = declarations.read_text()
         declarations.write_text(healthy_declarations + '\nreturn 27\n')
         self.assertIn('could not load', shell('update-plugins', 1).stderr)
@@ -1744,7 +2146,7 @@ install-plugins && [[ $aliases[git] == false && $aliases[zsh] == false ]] &&
 
     def test_old_loaders_are_rejected_until_install_plugins_on_every_platform(self):
         self.mock_antidote()
-        declarations = self.shell_dir / 'plugin-bundles.zsh'
+        declarations = self.shell_dir / 'runtime/plugins/bundles.zsh'
         current = declarations.read_text()
         # The declarations before the brew plugin needed a verified installation.
         brew = ("'conditional:__dotfiles_homebrew pre:__dotfiles_homebrew_before post:__dotfiles_homebrew_after' \\\n"
@@ -1780,7 +2182,7 @@ install-plugins && [[ $aliases[git] == false && $aliases[zsh] == false ]] &&
         brew_trace = self.home / 'brew-trace'
         brew = arm / 'bin/brew'
         self.env['TEST_ARM'] = str(arm)
-        startup = self.shell_dir / 'homebrew.zsh'
+        startup = self.shell_dir / 'runtime/integrations/homebrew.zsh'
         startup.write_text(startup.read_text().replace('uname -m', 'print -r -- arm64'))
 
         # Maintenance runs in a clean Zsh without Homebrew's environment, and
@@ -1854,7 +2256,7 @@ print -r -- "${(j.:.)${(@M)fpath:#$TEST_ARM/*}}|$exported"
 print -r -- "${aliases[bi]-none}|${aliases[bubo]-none}|${+functions[brews]}"
 '''
         trace = self.home / 'brew-plugin-trace'
-        override = self.home / '.zshenv.path'
+        override = self.home / '.zshenv.local'
         consistent = dict(HOMEBREW_PREFIX=str(arm), HOMEBREW_CELLAR=f'{arm}/Cellar', HOMEBREW_REPOSITORY=str(arm))
 
         def start(inherited, environment=None, text=None, setup='', platform='macos'):
@@ -1893,10 +2295,10 @@ print -r -- "${aliases[bi]-none}|${aliases[bubo]-none}|${+functions[brews]}"
             ('no brew on PATH', [fixture], consistent, 'path=(/override "${(@)path:#$TEST_ARM/*}")', '',
              ['/override', fixture, local, go], '|local', off, []),
             # The environment changes after initialization, before the plugin loads.
-            ('changed prefix', base, consistent, None, 'source "$ZDOTDIR/homebrew.zsh"; HOMEBREW_PREFIX=$HOME',
+            ('changed prefix', base, consistent, None, 'source "$ZDOTDIR/runtime/integrations/homebrew.zsh"; HOMEBREW_PREFIX=$HOME',
              arranged, f'{site}|local', off, []),
             ('wrapper after initialization', base, consistent, None,
-             'source "$ZDOTDIR/homebrew.zsh"; path=("$HOME/.local/bin" $path)',
+             'source "$ZDOTDIR/runtime/integrations/homebrew.zsh"; path=("$HOME/.local/bin" $path)',
              [local, *arranged], f'{site}|local', off, []),
         )
         for name, inherited, environment, text, setup, path, completion, plugin, calls in cases:
@@ -1935,7 +2337,7 @@ print -r -- "$PATH"
         restored = ':'.join(self.with_platform_paths(['/project', local, go, '/usr/local/bin', '/usr/bin', '/bin'])
                             + ['/Library/Apple/usr/bin'])
         manual = f'{self.home}/.local/share/man:'
-        override = self.home / '.zshenv.path'
+        override = self.home / '.zshenv.local'
         # An explicit PATH, including an unset or empty one, and an unset MANPATH stay exactly as set.
         for name, text, state, manpath in (
             ('no override', None, f'{restored}|1|{restored}', manual),
@@ -1953,7 +2355,7 @@ print -r -- "$PATH"
 
         # On Intel, path_helper adds Homebrew's /usr/local/bin. It must stay ahead of /usr/bin.
         arm, intel = str(self.work / 'arm'), str(self.work / 'intel')
-        for name in ('.zshenv', '.zsh/homebrew.zsh'):
+        for name in ('.zshenv', '.zsh/runtime/integrations/homebrew.zsh'):
             startup = self.home / name
             startup.write_text(startup.read_text().replace('/opt/homebrew', arm).replace('/usr/local', intel)
                                .replace('/usr/bin/uname -m', 'print -r -- $TEST_ARCH'))
@@ -1997,7 +2399,7 @@ print -r -- "${HOMEBREW_PREFIX-unset}|${commands[brew]-none}"
         kervlo = f'{self.home}/.local/kervlo/active/bin'
         arm, intel, unknown, link, shadow, wrong = (
             str(self.work / name) for name in ('arm', 'intel', 'unknown', 'link', 'shadow', 'wrong'))
-        original = (ROOT / 'zsh/homebrew.zsh').read_text()
+        original = (ROOT / 'zsh/runtime/integrations/homebrew.zsh').read_text()
         fixture, absent = self.fixtures / 'homebrew.zsh', self.fixtures / 'homebrew-absent.zsh'
         fixture.write_text(original.replace('/opt/homebrew', arm).replace('/usr/local', intel)
                            .replace('/usr/bin/uname -m', 'print -r -- $TEST_ARCH'))
@@ -2072,7 +2474,7 @@ print -r -- "${(j.:.)${(@M)fpath:#$TEST_WORK/*}}|$exported|${child:-local}|${_do
         metadata = ('HOMEBREW_PREFIX', 'HOMEBREW_CELLAR', 'HOMEBREW_REPOSITORY')
         consistent = dict(zip(metadata, (arm, f'{arm}/Cellar', arm)))
         consistent_intel = dict(zip(metadata, (intel, f'{intel}/Cellar', f'{intel}/Homebrew')))
-        override = self.home / '.zshenv.path'
+        override = self.home / '.zshenv.local'
         variables = ('TEST_ARCH', 'TEST_BREW_FAIL', 'TEST_BREW_MODE', 'MANPATH', 'INFOPATH', *metadata)
 
         def run(architecture, inherited, environment=None, text=None, *, source=fixture, after=''):
@@ -2428,7 +2830,7 @@ done
         local, go = self.user_paths()
         trace = self.work / 'override-trace'
         self.env.update(TEST_TRACE=str(trace), TEST_ZSH=self.zsh)
-        (self.home / '.zshenv.path').write_text(
+        (self.home / '.zshenv.local').write_text(
             'print -r -- sourced >> "$TEST_TRACE"\npath=(/override $path)\n')
         result = self.startup_shell('''
 PATH=/first:/second
@@ -2592,7 +2994,7 @@ esac
         self.assertEqual(calls, ['shellenv zsh'])
         cargo.unlink()
 
-        module = self.shell_dir / 'kervlo.zsh'
+        module = self.shell_dir / 'runtime/integrations/kervlo.zsh'
         original = module.read_text()
         marker = self.work / 'synoinfo.conf'
         marker.touch()
@@ -2749,7 +3151,7 @@ print -r -- "$MANPATH|$INFOPATH"
         # A non-interactive shell neither activates mise nor loads the module.
         self.mise_fixture(startup=False)
         result = self.run_command([self.zsh, '-dc', '''
-source "$ZDOTDIR/.zshrc"; source "$ZDOTDIR/mise.zsh"
+source "$ZDOTDIR/.zshrc"; source "$ZDOTDIR/runtime/integrations/mise.zsh"
 print -r -- "${+_dotfiles_mise} ${+functions[_mise_hook]}"
 '''])
         self.assertEqual((result.stdout, result.stderr), ('0 0\n', ''))
@@ -2772,7 +3174,7 @@ mise-status | sed -n '1,4p;6p'
 '''
         # mise 2026.6 and later select the initial tools during activation, and
         # sourcing the module again changes nothing.
-        result = self.run_command([self.zsh, '-dic', status + 'source "$ZDOTDIR/mise.zsh"; prompt; ' + status])
+        result = self.run_command([self.zsh, '-dic', status + 'source "$ZDOTDIR/runtime/integrations/mise.zsh"; prompt; ' + status])
         expected = ['__dotfiles_mise_before _mise_hook_precmd __dotfiles_mise_after | '
                     '__dotfiles_mise_before _mise_hook_chpwd __dotfiles_mise_after | 1',
                     'mise integration: active', f'executable: {self.mise} (from PATH)',
@@ -2827,7 +3229,7 @@ print -r -- "${(j: :)${(@M)precmd_functions:#__dotfiles_mise*}} ${+__DOTFILES_MI
 
         # A missing module is reported, and the rest of the startup continues.
         self.env['TEST_MISE_LAYOUT'] = 'modern'
-        (self.shell_dir / 'mise.zsh').unlink()
+        (self.shell_dir / 'runtime/integrations/mise.zsh').unlink()
         result = self.run_command([self.zsh, '-dic', 'print -r -- "${+functions[_mise_hook]} $_dotfiles_zsh_status"'])
         self.assertEqual(result.stdout, '0 1\n')
         self.assertIn('mise.zsh is missing, so mise is not activated', result.stderr)
@@ -2943,7 +3345,7 @@ show; prompt; show
         # its version, which is never asked, so a failing --version does not
         # matter. mise is not activated again, and the first prompt, after
         # mise's own update, reconciles the resources.
-        (self.home / '.zshenv.path').write_text(activate.format('mise'))
+        (self.home / '.zshenv.local').write_text(activate.format('mise'))
         self.env['TEST_MISE_VERSION'] = 'fail'
         result = self.run_command([self.zsh, '-dic', status])
         before = [f'executable: {self.mise} (from activation)',
@@ -2960,7 +3362,7 @@ show; prompt; show
             links.append(self.work / name / 'mise')
             links[-1].parent.mkdir()
             links[-1].symlink_to(self.mise)
-        (self.home / '.zshenv.path').write_text(activate.format(shlex.quote(str(links[0]))))
+        (self.home / '.zshenv.local').write_text(activate.format(shlex.quote(str(links[0]))))
         self.env['DOTFILES_MISE_BIN'] = str(links[1])
         self.mise_log.unlink()
         result = self.run_command([self.zsh, '-dic', PROMPT + 'prompt; mise-status | sed -n "1,2p"'])
@@ -2987,7 +3389,7 @@ show; prompt; show
              f'mise was activated with {unsafe}, which is not a trusted absolute executable'),
         ):
             with self.subTest(message=message):
-                (self.home / '.zshenv.path').write_text(setup)
+                (self.home / '.zshenv.local').write_text(setup)
                 self.env.pop('DOTFILES_MISE_BIN', None)
                 self.env.update(environment)
                 self.mise_log.unlink()
@@ -3006,13 +3408,13 @@ mise-status | sed -n '1p;/^limitations/,+1p'
         # precedence: dotfiles queries that executable and never the other.
         other_log = self.home / 'other-calls'
         other = self.mise_copy(self.work / 'other mise/mise', log=other_log)
-        (self.home / '.zshenv.path').write_text(activate.format(shlex.quote(str(other))))
+        (self.home / '.zshenv.local').write_text(activate.format(shlex.quote(str(other))))
         self.mise_log.unlink(missing_ok=True)
         result = self.run_command([self.zsh, '-dic', PROMPT + 'prompt; mise-status | sed -n "1,2p"'])
         self.assertEqual(result.stdout.splitlines(), ['mise integration: active', f'executable: {other} (from activation)'])
         self.assertEqual([call for call in self.mise_calls() if 'hook-env' not in call], [])
         self.assertIn('mise <ls> <--current> <--installed> <--json>', other_log.read_text().splitlines())
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
 
         # With DOTFILES_MISE_BIN, activating another mise by hand is noticed at
         # the next prompt, and refresh-mise accepts the activation again once it
@@ -3050,7 +3452,7 @@ refresh-mise >/dev/null 2>&1; print -r -- "refresh $? ${(j: :)${(@M)precmd_funct
         link.parent.mkdir()
         link.symlink_to(self.mise)
         # mise is active before .zshrc, but DOTFILES_MISE_BIN names another file.
-        (self.home / '.zshenv.path').write_text(
+        (self.home / '.zshenv.local').write_text(
             '[[ ! -o interactive ]] || eval "$(MISE_ACTIVATE_SHIMS=false mise activate zsh)"\n')
         self.env.update(DOTFILES_MISE_BIN=str(other), TEST_MISE_PATH=str(self.mise))
         result = self.run_command([self.zsh, '-dic', PROMPT + r'''
@@ -3103,7 +3505,7 @@ mark repeated
         # after an activation of a trusted one, with a single discovery.
         unsafe = self.mise_copy(self.work / 'unsafe/mise')
         unsafe.parent.chmod(0o777)
-        (self.home / '.zshenv.path').write_text(
+        (self.home / '.zshenv.local').write_text(
             f'[[ ! -o interactive ]] || eval "$(MISE_ACTIVATE_SHIMS=false {shlex.quote(str(unsafe))} activate zsh)"\n')
         del self.env['DOTFILES_MISE_BIN']
         self.mise_log.unlink()
@@ -3113,7 +3515,7 @@ cd "$1"; prompt; show untrusted
 eval "$(MISE_ACTIVATE_SHIMS=false command mise activate zsh)"; prompt; prompt; show trusted
 ''', 'startup', str(project)])
         self.assertEqual(result.stdout.splitlines(), ['untrusted: degraded 0 none', 'trusted: active 1 _zig'])
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
 
     def test_mise_refresh_checks_the_explicit_executable_again(self):
         self.mise_fixture()
@@ -3334,12 +3736,12 @@ print -r -- "${+MANPATH}:${MANPATH-}|${+INFOPATH}:${INFOPATH-}"
              'M:|/i:I', '1:M:|1:/i:I'),
         ):
             with self.subTest(name=name):
-                (self.home / '.zshenv.path').write_text(setup + '\n')
+                (self.home / '.zshenv.local').write_text(setup + '\n')
                 result = self.run_command([self.zsh, '-dic', script, 'startup', str(project)])
                 output = result.stdout.replace(man, 'M').replace(info, 'I')
                 output = output.replace(f'{self.home}/.local/kervlo/active/share/man', 'K')
                 self.assertEqual(output.splitlines(), [applied, restored])
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
 
         # Each search path has its own opt-out, also when it changes at runtime.
         script = PROMPT + '''
@@ -3498,7 +3900,7 @@ activate "$3"; complete C
                                                            'mise: _other']),
         ):
             with self.subTest(setup=setup, mapping=mapping):
-                (self.home / '.zshenv.path').write_text(setup)
+                (self.home / '.zshenv.local').write_text(setup)
                 b_log.unlink(missing_ok=True)
                 result = self.run_command([self.zsh, '-dic', script + '''
 complete A; [[ -z $2 ]] || compdef ${=2}
@@ -3507,7 +3909,7 @@ activate "$1"; complete B
 ''', 'startup', str(b), mapping])
                 self.assertEqual(result.stdout.splitlines(), expected, result.stderr)
                 self.assertEqual(generated(b_log), 1 if expected[1].startswith('B: mise-b') else 0)
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
 
     def test_mise_executable_identity_owns_completion_and_kept_resources(self):
         self.mise_fixture()
@@ -3567,7 +3969,7 @@ replace a; refresh-mise >/dev/null; complete recovered
         # query. Your own entries and completions stay throughout.
         zig = self.mise_install('zig', '1.0')
         project = self.mise_project(self.work / 'project', zig)
-        (self.home / '.zshenv.path').write_text('MANPATH=/user/man:\n')
+        (self.home / '.zshenv.local').write_text('MANPATH=/user/man:\n')
         self.mise_log.unlink()
         script = helpers + r'''
 compdef _files user-cmd
@@ -3615,7 +4017,7 @@ print -r -- "deactivated: ${_dotfiles_mise[good]:-none}"
             f'trusted: {zig_man} _zig _files 10 active refresh-mise: valid',
             'deactivated: none',
         ], result.stderr)
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
 
     def test_mise_unverifiable_executable_stops_reconciliation(self):
         # R61: an executable whose trust or identity check fails at a
@@ -3624,7 +4026,7 @@ print -r -- "deactivated: ${_dotfiles_mise[good]:-none}"
         self.mise_parser(log=True)
         project = self.mise_project(self.work / 'project', self.mise_install('zig', '1.0'))
         (project / '.fixture-native-comp').write_text('native-tool')
-        (self.home / '.zshenv.path').write_text('MANPATH=/user/man:\n')
+        (self.home / '.zshenv.local').write_text('MANPATH=/user/man:\n')
         untrusted = self.mise_copy(self.work / 'copies/untrusted')
         untrusted.write_text(untrusted.read_text().replace(
             'supplemental() {', 'printf "%s\\n" untrusted-ran >> "$TEST_MISE_LOG"\nsupplemental() {', 1))
@@ -3698,7 +4100,7 @@ mark recovered
         self.assertEqual(found['replaced'], [])
         self.assertEqual(found['recovered'], discovery)
         self.assertNotIn('untrusted-ran', self.mise_log.read_text())
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
 
     def test_mise_first_completion_checks_the_executable(self):
         # R67: when the executable fails its check at the first Tab, the shell
@@ -3708,7 +4110,7 @@ mark recovered
         self.mise_parser(log=True)
         project = self.mise_project(self.work / 'project', self.mise_install('zig', '1.0'))
         (project / '.fixture-native-comp').write_text('native-tool')
-        (self.home / '.zshenv.path').write_text('MANPATH=/user/man:\n')
+        (self.home / '.zshenv.local').write_text('MANPATH=/user/man:\n')
         self.env.update(TEST_MISE_PATH=str(self.mise), INFOPATH='/user/info:')
         helpers = PROMPT + r'''
 mark() { print -r -- "-- $1" >> "$TEST_MISE_LOG"; }
@@ -3804,7 +4206,7 @@ mark failed
             'evidence'], result.stderr)
         self.assertEqual(sections()['failed'], ['mise <completion> <zsh>'])
         del self.env['TEST_MISE_COMPLETION'], self.env['TEST_MISE_FAILURE_STATUS']
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
 
     def test_mise_discovery_trust_failure_does_not_keep_verified_resources(self):
         self.mise_fixture()
@@ -3878,7 +4280,7 @@ prompt; prompt; mark quiet
         (first / '.fixture-native-comp').write_text('native-tool')
         broken = self.mise_project(self.work / 'broken', self.mise_install('fd', '1.0'))
         (broken / '.fixture-fail').write_text('')
-        (self.home / '.zshenv.path').write_text('MANPATH=/user/man:\n')
+        (self.home / '.zshenv.local').write_text('MANPATH=/user/man:\n')
         helpers = PROMPT + r'''
 show() { print -r -- "$1: $(mise-status | sed -n 's/^mise integration: //p') ${MANPATH//$TEST_MISE_ROOT\/installs\//} info:${#${(@M)${(@s.:.)INFOPATH}:#$TEST_MISE_ROOT/*}} ${_comps[zig]-none} ${+functions[_zig]} [${(k)_dotfiles_mise_comps}] ${_comps[mise]-none} ${+functions[_mise]} ${_comps[user-cmd]-none} ${_comps[native-tool]-none}"; }
 compdef _files user-cmd
@@ -3916,7 +4318,7 @@ print -r -- "self: $_dotfiles_mise[self_map] ${_comps[custom-mise]-none} $(calls
                     f'off: active /user/man:zig/1.0/share/man: info:1 none 0 [] none {1 if shared else 0} _files '
                     '_native_native-tool',
                     f'self: 0 {"_mise" if shared else "none"} 0'], result.stderr)
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
 
     def test_mise_force_without_compdef_keeps_valid_completions(self):
         # R70: without compdef, refresh-mise --force cannot register anything
@@ -3980,7 +4382,7 @@ refresh-mise --force >/dev/null; show forced
 
         # When the order of mise's own registrations cannot be confirmed, no
         # package completion is added, and mise still gets its own.
-        (self.home / '.zshenv.path').write_text(
+        (self.home / '.zshenv.local').write_text(
             '[[ ! -o interactive ]] || eval "$(MISE_ACTIVATE_SHIMS=false mise activate zsh)"\n')
         self.env['TEST_MISE_LAYOUT'] = 'nohooks'
         result = self.run_command([self.zsh, '-dic', PROMPT + """
@@ -4002,7 +4404,7 @@ cd "$1"; refresh-mise >/dev/null; print -r -- "refresh $? ${_comps[zig]-none} ${
         user = self.work / 'user completions'
         user.mkdir()
         (user / '_kappa').write_text('#compdef kappa\nREPLY=user-kappa\n')
-        (self.home / '.zshenv.path').write_text(
+        (self.home / '.zshenv.local').write_text(
             f'fpath+=({shlex.quote(str(user))})\n_gamma() {{ REPLY=user-gamma; }}\n')
         # Unexpected declarations, insecure or foreign files and helpers are skipped.
         bad = self.mise_install('bad', '1.0', completion=False)
@@ -4088,7 +4490,7 @@ print -r -- "eps: $_comps[eps] ${functions[_eps]//[[:space:]]} solo: ${+_comps[s
         user = self.work / 'user completions'
         user.mkdir()
         (user / '_user_auto').write_text('REPLY=user-auto\n')
-        (self.home / '.zshenv.path').write_text(f'fpath=({shlex.quote(str(user))} $fpath)\n')
+        (self.home / '.zshenv.local').write_text(f'fpath=({shlex.quote(str(user))} $fpath)\n')
         result = self.run_command([self.zsh, '-dic', PROMPT + r'''
 show() {
     local state=$(mise-status | sed -n 's/^mise integration: //p')
@@ -4190,7 +4592,7 @@ complete first; complete second
         # DR02: an alias for a word of the generated script changes neither the
         # checked nor the real definition, and your aliases and options stay.
         self.env['TEST_MISE_COMPLETION'] = 'words'
-        (self.home / '.zshenv.path').write_text("alias fixture_word='REPLY=aliased; :'\n")
+        (self.home / '.zshenv.local').write_text("alias fixture_word='REPLY=aliased; :'\n")
         result = self.run_command([self.zsh, '-dic', '''
 before=$(setopt; alias)
 complete=_mise; REPLY=; $complete 2>/dev/null; print -r -- "first: $? $REPLY"
@@ -4198,7 +4600,7 @@ REPLY=; $complete; print -r -- "second: $? $REPLY $(mise-status | sed -n 's/^mis
 [[ $before == "$(setopt; alias)" && $aliases[fixture_word] == 'REPLY=aliased; :' ]] && print -r -- kept
 '''])
         self.assertEqual(result.stdout.splitlines(), ['first: 0 mise-words', 'second: 0 mise-words dotfiles', 'kept'])
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
 
         # A _mise that another command uses stays when dotfiles releases mise,
         # after a failure, an opt-out and --force alike.
@@ -4252,13 +4654,13 @@ eval "$2"; activate "$1"; show executable
             ('_mise() { REPLY=user-function; }\n', 'user-function none blocked'),
         ):
             with self.subTest(setup=setup):
-                (self.home / '.zshenv.path').write_text(setup)
+                (self.home / '.zshenv.local').write_text(setup)
                 result = self.run_command([self.zsh, '-dic', '''
 refresh-mise --force >/dev/null 2>&1; _mise
 print -r -- "$REPLY ${_comps[mise]-none} $(mise-status | sed -n 's/^mise completion: //p')"
 '''])
                 self.assertEqual(result.stdout, expected + '\n')
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
         result = self.run_command([self.zsh, '-dic', '''
 functions[_mise]='REPLY=replaced'; refresh-mise --force >/dev/null 2>&1; _mise
 print -r -- "$REPLY $_comps[mise] $(mise-status | sed -n 's/^mise completion: //p')"
@@ -4369,7 +4771,7 @@ state hooks
 DOTFILES_MISE_MANPATH=off DOTFILES_MISE_INFOPATH=off DOTFILES_MISE_COMPLETIONS=off; refresh-mise >/dev/null; state off
 '''])
         self.assertEqual(result.stdout.splitlines(), ['hooks: degraded 0 ', 'off: active 0 '])
-        (self.home / '.zshenv.path').write_text(
+        (self.home / '.zshenv.local').write_text(
             '[[ ! -o interactive ]] || eval "$(MISE_ACTIVATE_SHIMS=false mise activate zsh)"\n'
             'DOTFILES_MISE_MANPATH=off DOTFILES_MISE_INFOPATH=off DOTFILES_MISE_COMPLETIONS=off\n')
         self.env['DOTFILES_MISE_BIN'] = str(self.mise_copy(self.work / 'other/mise'))
@@ -4377,7 +4779,7 @@ DOTFILES_MISE_MANPATH=off DOTFILES_MISE_INFOPATH=off DOTFILES_MISE_COMPLETIONS=o
         result = self.run_command([self.zsh, '-dic', state + 'prompt; state unverified'])
         self.assertEqual(result.stdout.splitlines(), ['unverified: degraded 0 '])
         del self.env['DOTFILES_MISE_BIN']
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
 
         # DR09: the initial pending discovery shows only for an otherwise
         # healthy integration. One classifier decides, and mise-status starts
@@ -4421,7 +4823,7 @@ show() { print -r -- "$1: $(mise-status | sed -n 's/^mise integration: //p;s/^mi
 '''
         # R63: your _mise without a mapping for mise is kept and blocks the
         # completion for mise; with a mapping of yours it is no limitation.
-        (self.home / '.zshenv.path').write_text('_mise() { REPLY=user-function; }\n')
+        (self.home / '.zshenv.local').write_text('_mise() { REPLY=user-function; }\n')
         result = self.run_command([self.zsh, '-dic', status + '''
 body=$functions[_mise]
 check() { show "$1"; [[ $functions[_mise] == "$body" ]] || print -r -- "$1 changed"; }
@@ -4435,7 +4837,7 @@ DOTFILES_MISE_COMPLETIONS=on; unfunction _mise; refresh-mise >/dev/null; print -
             'alone: degraded|blocked|none 0', 'refresh 0', 'mapped: active|existing (_mise)|_mise 0',
             'other: active|existing (_files)|_files 0', 'off: active|none|none 0', 'refresh 0',
             'resolved: active|dotfiles|_mise 0'], result.stderr)
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
 
         # R64: after a failed generation, a mapping of yours serves mise, so the
         # failure limits nothing, but the same file is not run again.
@@ -4467,7 +4869,7 @@ refresh-mise >/dev/null; show refreshed
         user = self.work / 'user completions'
         user.mkdir()
         (user / '_userauto').write_text('REPLY=user-auto\n')
-        (self.home / '.zshenv.path').write_text(f'fpath=({shlex.quote(str(user))} $fpath)\n')
+        (self.home / '.zshenv.local').write_text(f'fpath=({shlex.quote(str(user))} $fpath)\n')
         script = PROMPT + r'''
 autoload -Uz _userauto
 snapshot() { typeset -p _comps _dotfiles_mise _dotfiles_mise_notes; print -r -- ${(k)functions} $functions[_userauto]; }
@@ -4507,7 +4909,7 @@ _userm() { REPLY=user; }; compdef _userm mise; refresh-mise >/dev/null; show val
             'invalid: degraded|invalid (_missing_for_review_xyz)|_missing_for_review_xyz',
             'valid: active|existing (_userm)|_userm'], result.stderr)
         del self.env['TEST_MISE_COMPLETION']
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
 
     def test_mise_owned_completion_is_mapped_again(self):
         # R68: function and mapping are separate facts. When the owned _mise is
@@ -4537,13 +4939,13 @@ compdef -d mise; DOTFILES_MISE_INFOPATH=yes; prompt; show prompt
 
         # A _mise of yours, also one that another command uses, is never mapped
         # for mise, and a failed generation is not retried by a refresh.
-        (self.home / '.zshenv.path').write_text('_mise() { REPLY=user-function; }\n')
+        (self.home / '.zshenv.local').write_text('_mise() { REPLY=user-function; }\n')
         self.mise_log.unlink()
         result = self.run_command([self.zsh, '-dic', status + '''
 compdef _mise custom-mise; refresh-mise >/dev/null 2>&1; show yours
 '''])
         self.assertEqual(result.stdout.splitlines(), ['yours: degraded|blocked|none _mise 0'])
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
         self.env['TEST_MISE_COMPLETION'] = 'fail'
         self.mise_log.unlink()
         result = self.run_command([self.zsh, '-dic', status + '''
@@ -4579,7 +4981,7 @@ show startup; prompt; show prompt
              ['startup: active (initial discovery pending)|pending|', 'prompt: active|empty|']),
         ):
             with self.subTest(name=name):
-                (self.home / '.zshenv.path').write_text(setup)
+                (self.home / '.zshenv.local').write_text(setup)
                 self.env.pop('DOTFILES_MISE_COMPLETIONS', None)
                 self.env.update(settings)
                 self.mise_log.unlink(missing_ok=True)
@@ -4590,7 +4992,7 @@ show startup; prompt; show prompt
                     self.assertIn('compinit did not define compdef', self.run_command(
                         [self.zsh, '-dic', 'mise-status']).stdout)
         self.env.pop('DOTFILES_MISE_COMPLETIONS', None)
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
 
     def test_mise_completion_directories_without_candidates_are_no_limit(self):
         # R66: a completion directory that lists no file with a completion name
@@ -4651,7 +5053,7 @@ for name in "$@"; do cd "$name"; prompt; state "off ${name:t}"; done
         project = self.mise_project(self.work / 'project', zig, fd)
         other = self.mise_project(self.work / 'other', zig)
         # Your own search path and completion stay throughout.
-        (self.home / '.zshenv.path').write_text('MANPATH=/user/man:\n')
+        (self.home / '.zshenv.local').write_text('MANPATH=/user/man:\n')
         script = PROMPT + r'''
 compdef _files user-cmd
 show() { print -r -- "$1: ${MANPATH//$TEST_MISE_ROOT\/installs\//} ${INFOPATH//$TEST_MISE_ROOT\/installs\//} ${_comps[zig]-none} $_comps[user-cmd] $(calls ls)"; }
@@ -4782,7 +5184,7 @@ refresh-mise --force; print -r -- "force $? ${functions[_zig]//[[:space:]]}"
             'last refresh: prompt: valid', 'limitations and events: none'])
 
         # Existing commands, aliases and functions with these names stay unchanged.
-        (self.home / '.zshenv.path').write_text(
+        (self.home / '.zshenv.local').write_text(
             "refresh-mise() { print -r -- user-refresh; }\nalias mise-status='print -r -- user-status'\n")
         result = self.run_command([self.zsh, '-dic', 'refresh-mise; mise-status; print -rl -- $_dotfiles_mise_events'])
         self.assertEqual(result.stdout.splitlines(), [
@@ -4846,7 +5248,7 @@ for key in completion file-widget cd-widget history-widget; do printf 'zle -N fz
         ):
             for source in ('path', 'mise'):
                 with self.subTest(setup=setup, source=source):
-                    (self.home / '.zshenv.path').write_text(setup)
+                    (self.home / '.zshenv.local').write_text(setup)
                     if source == 'mise':
                         self.mise_project(self.work, tools)
                         (self.bin / 'fzf').unlink(missing_ok=True)
@@ -4921,7 +5323,7 @@ prompt; show same; refresh-mise >/dev/null; show refreshed
         # on PATH, a directory change within the same tools queries nothing.
         # Your own entries stay.
         self.env['MISE_DATA_DIR'] = str(self.mise_root)
-        (self.home / '.zshenv.path').write_text('MANPATH=/user/man:\n')
+        (self.home / '.zshenv.local').write_text('MANPATH=/user/man:\n')
         empty = self.mise_project(self.work / 'empty', extra_path=(shims,), data={})
         one = self.mise_project(self.work / 'one', extra_path=(shims,), data={'zig': [entry(old)]})
         active = self.mise_project(self.work / 'active', extra_path=(old / 'bin', shims), data={'zig': [entry(old)]})
@@ -4960,7 +5362,7 @@ cd "$1"; prompt; show back
             f'direct-sub: {zig1} 10',
             f'back: /user/man: {info}: 11',
         ])
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
 
     def test_mise_real_binary_acceptance(self):
         # The real mise, man and tmux, and GNU info where available. Hosted CI
@@ -5041,7 +5443,7 @@ mise-status | sed -n 2p
 
         # An earlier activation stays, and its mise function names the real
         # executable, which dotfiles then uses. Another file is not used.
-        (self.home / '.zshenv.path').write_text('[[ ! -o interactive ]] || eval "$(mise activate zsh)"\n')
+        (self.home / '.zshenv.local').write_text('[[ ! -o interactive ]] || eval "$(mise activate zsh)"\n')
         result = self.run_command([self.zsh, '-dic', script, 'startup', *projects])
         lines = result.stdout.splitlines()
         selected = re.fullmatch(r'executable: (.*) \(from activation\)', lines[-1])
@@ -5058,7 +5460,7 @@ cd "$1"; prompt; print -r -- "${+__DOTFILES_MISE_MANPATH} $(mise-status | sed -n
         self.assertEqual(result.stdout, '0 mise integration: degraded\n')
         self.assertIn(f', which is not the file in DOTFILES_MISE_BIN={other}', result.stderr)
         del self.env['DOTFILES_MISE_BIN']
-        (self.home / '.zshenv.path').unlink()
+        (self.home / '.zshenv.local').unlink()
 
         # Real mise shims: with the installations off PATH, as when the shims
         # come first, the shims still select the documentation of the project.
@@ -5221,10 +5623,11 @@ esac
         install(system / 'bin/mc', 'system', system / 'lib/mc-wrapper.sh')
         install(self.work / 'other/mc', 'other')
         # Point the distribution paths at the fixture package.
-        zshrc = self.shell_dir / '.zshrc'
-        zshrc.write_text(zshrc.read_text().replace('/usr/bin/mc', str(system / 'bin/mc'))
-                         .replace('/usr/lib/mc/mc-wrapper.sh', str(system / 'lib/mc-wrapper.sh'))
-                         .replace('/usr/share/mc/bin/mc-wrapper.sh', str(system / 'share/mc-wrapper.sh')))
+        self.redirect_fixture_paths('runtime/commands/mc.zsh', (
+            ('/usr/bin/mc', str(system / 'bin/mc')),
+            ('/usr/lib/mc/mc-wrapper.sh', str(system / 'lib/mc-wrapper.sh')),
+            ('/usr/share/mc/bin/mc-wrapper.sh', str(system / 'share/mc-wrapper.sh')),
+        ))
 
         script = '''
 source "$HOME/.zshenv"
@@ -5319,7 +5722,7 @@ readonly _SYSENV_OS=linux _SYSENV_DIST=ubuntu
 source "$ZDOTDIR/.zshrc"
 print -r -- "${aliases[mc]-none}|${+functions[mc]}|${functions[mc]//[[:space:]]/}"
 '''
-        override = self.home / '.zshenv.path'
+        override = self.home / '.zshenv.local'
         for name, directory, definition, expected in (
             ('absent', self.bin, None, 'none|0|'),
             ('user alias', self.work / 'other', "alias mc='print user-alias'", 'print user-alias|0|'),

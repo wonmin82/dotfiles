@@ -45,6 +45,10 @@ for script in install-*-config.sh lib/*.sh manifests/*.sh tests/*.sh; do
     /bin/bash -n "$script" || exit 1
 done
 shellcheck -x install-*-config.sh manifests/*.sh tests/*.sh
+for script in zsh/startup/*.zsh zsh/runtime/*/*.zsh; do
+    zsh -dfn "$script" || exit 1
+done
+/bin/sh -n zsh/startup/profile.synology.sh
 git diff --check
 ```
 
@@ -70,10 +74,10 @@ versions 699, 700, 703 and 704 supplied to their two conditions. These
 simulations cover platform precedence and declaration eligibility.
 
 Zsh startup tests source the installed files with `zsh -f` and an explicit
-`PATH`, so host startup files and tools do not change the result. The
-installed `.zshrc` reads the platform from a simulated `OSTYPE`, macOS unless a
-test selects another, and from fixture copies of `/etc/os-release`, the DSM
-marker and the Raspberry Pi marker, never from the host's `/etc`. A mock
+`PATH`, so host startup files and tools do not change the result. The installed
+`runtime/environment/platform.zsh` reads a simulated `OSTYPE`, macOS unless a
+test selects another, and fixture copies of `/etc/os-release` and the DSM
+marker. The completion styles module reads a fixture X11 color table. A mock
 Kervlo CLI at `~/.local/bin/kervlo` in the temporary home records its calls and
 prints `shellenv` code, a failure, partial output or code that fails to
 evaluate. Fixture Homebrew prefixes with the Apple Silicon and Intel
@@ -149,7 +153,10 @@ image and the local Docker socket. It creates a uniquely named and labeled
 container with networking disabled and a read-only checkout mount. The Ubuntu
 CI job preloads the image and checks the release and amd64 userspace inside
 the same container that exercises system-mode installation, ownership, and
-production locking. The container shares the host kernel. Coverage is
+production locking. The container creates two foreign-owned cache fixtures
+in a private test mount. The regular user on the runner executes Zsh to verify
+that a foreign dump or compiled dump selects uncached completion. The container
+shares the host kernel. Coverage is
 limited to the Ubuntu 26.04 userspace and excludes kernel-specific behavior,
 systemd, and boot. Ubuntu 24.04 is outside the current CI coverage. Hosted
 macOS verifies the real installer entry point and default lock in a separate
@@ -173,3 +180,26 @@ discovered test IDs, including partial modules under `--native`. Fixture and
 subtest outcomes feed the same coverage checks in both modes. Expected failures
 have their own count and cannot supply passing coverage. Use the verification
 watcher for longer runs. [Usage and recovery](../docs/codex-watch.md)
+
+## Zsh startup benchmark
+
+Run this on an idle host from a clean checkout of the candidate:
+
+```sh
+python3 -B tests/benchmark_zsh.py afbe02bc9cc22f1854c245929b2fdc1271e5cb38
+```
+
+The command prints both commit SHAs, the host and Zsh versions, median and
+IQR in milliseconds, and absolute and relative differences. It installs the
+archived baseline and checked-out candidate into the same disposable HOME
+using the test harness. Both use a matching loader, a simulated generic Linux
+startup, and the same legacy mise and deferred uv/uvx fixtures. After four
+warm-ups per revision, it interleaves 24 samples for each revision and cache
+condition. Warm samples reuse the completion dump. Cold samples remove the
+disposable dump before each run.
+
+It times interactive initialization, startup through the first controlled
+`precmd`, and the mean of ten subsequent `precmd` invocations per sample.
+The measurements exclude PTY prompt rendering. Separate traced runs compare
+`compinit`, checksum and representative external command counts, hooks and
+widgets, and check that sourcing startup again does not repeat registration.

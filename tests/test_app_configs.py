@@ -461,7 +461,7 @@ atuin_config_layout "$2"
         bat.rmdir()
 
         self.copy_checkout()
-        for source in ('common/.config/atuin/config.toml', 'zsh/.zshenv'):
+        for source in ('common/.config/atuin/config.toml', 'zsh/startup/zshenv.zsh'):
             path = self.checkout / source
             content = path.read_bytes()
             path.unlink()

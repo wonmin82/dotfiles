@@ -5,11 +5,23 @@ The default preserves existing files. `--force` backs up and replaces differing
 managed files, including application settings. Preview sources and resolved
 paths with `--dry-run --verbose`.
 
-The [Zsh manifest](../manifests/zsh.sh) serves both the standalone and macOS
-installers. Add managed files and keyboard aliases explicitly to keep each
-platform's scope visible. The manifest selects the macOS startup-loader policy,
-keeps the Synology login profile conditional, and installs supporting modules
-such as `kervlo.zsh` before the startup files and `~/.zshenv` last.
+The [Zsh manifest](../manifests/zsh.sh) serves both installers and declares
+each managed runtime file. It installs supporting files before the entry points
+and places `~/.zshenv` last.
+
+| Repository source | Installed destination |
+| --- | --- |
+| `startup/zshenv.zsh` | `~/.zshenv` |
+| `startup/zprofile.macos.zsh` | `~/.zsh/.zprofile` on macOS |
+| `startup/zshrc.zsh` | `~/.zsh/.zshrc` |
+| `startup/profile.synology.sh` | `~/.profile` on Synology DSM |
+| `runtime/` | `~/.zsh/runtime/`, with Homebrew and iTerm2 modules on macOS |
+| `keymaps/` | `~/.zsh/.zkbd/` outside macOS |
+
+The modules cover environment, plugins, completion, terminal, shell,
+integrations and commands. Interactive Zsh loads them in a fixed order.
+History, completion dumps and Antidote data remain in `~/.zsh_data/`.
+
 The installer checks Liquidprompt, Atuin and bat destinations against the
 catalog of all supported Zsh variants and other installers, including Vim.
 Zsh can proceed when a required
@@ -38,14 +50,14 @@ login shell. Synology retains its profile-based login initialization.
    `~/.local/go:~/work/go` only when it is unset.
 4. Source `~/.cargo/env` when it exists.
 5. Add the optional Kervlo paths, as described below.
-6. Source `~/.zshenv.path` once.
+6. Source the optional user-managed `~/.zshenv.local` once.
 
 A non-exported variable records that this shell finished these steps.
 Sourcing `.zshenv` again in the same shell keeps later changes, including
 entries you removed, and does not run Cargo, Kervlo or your file again. A new
 Zsh process initializes on its own. These steps create no directories, files
 or caches, use no network, and install nothing. Your own Cargo environment and
-`~/.zshenv.path` can still have side effects. The legacy `buildpkg`
+`~/.zshenv.local` can still have side effects. The legacy `buildpkg`
 directory creation, `uname` probe, `manpath` call, existence filtering and
 global compiler and library variables are gone. Dotfiles neither sets nor
 removes `LD_LIBRARY_PATH`, `LD_RUN_PATH`, `LIBRARY_PATH`, `CPATH` or
@@ -87,12 +99,12 @@ partly updated, and Dotfiles does not roll that back. Interactive shells
 report either failure on stderr. Non-interactive shells stay silent. Startup
 does not retry in the same shell, even if you source `.zshenv` again or remove
 a Kervlo entry. Run `kervlo shellenv zsh` yourself for details or to retry.
-If `~/.zshenv.path` removes a Kervlo directory, each new Zsh process runs the
+If `~/.zshenv.local` removes a Kervlo directory, each new Zsh process runs the
 command once more before your file removes it again.
 
 ### Your PATH override
 
-`~/.zshenv.path` runs once per shell after the steps above. Dotfiles compares
+`~/.zshenv.local` runs once per shell after the steps above. Dotfiles compares
 `PATH` and `INFOPATH` before and after it, including whether each is set. A
 changed `PATH` becomes the final base `PATH`. Dotfiles then leaves it as you
 set it and does not restore Kervlo, Homebrew, user or system directories. A
@@ -189,14 +201,14 @@ Homebrew completions, and only for the installation that it initialized.
 `.zshrc` no longer adds `$HOMEBREW_PREFIX/share/zsh/site-functions` for an
 inherited `HOMEBREW_PREFIX`, so a failed or skipped initialization, an
 unknown `brew`, Linuxbrew and other systems add none; add such a directory to
-`fpath` yourself, for example in `~/.zshenv.path`. The other installation's
+`fpath` yourself, for example in `~/.zshenv.local`. The other installation's
 completions are not added, and an entry that you placed yourself, including
 another installation's, stays. Homebrew's
 [zsh code](https://github.com/Homebrew/brew/blob/792ffcb301b226982615f96d85ddd0e1badb2343/Library/Homebrew/cmd/shellenv.sh#L62-L66)
 moves the directory first and exports `FPATH`, so Dotfiles restores the
 `fpath` order, keeps an entry that is already present in its position and
 restores the export state that `FPATH` had before. It stays unexported by
-default and exported if you exported it, for example in `~/.zshenv.path`.
+default and exported if you exported it, for example in `~/.zshenv.local`.
 
 The Oh My Zsh `brew` plugin provides aliases such as `bi`, `bu`, `bup`,
 `bubo` and `bcin` and the `brews` function. `install-plugins` installs it on
@@ -220,30 +232,6 @@ the default already includes the system search and a leading colon from
 Homebrew would place system manuals ahead of Kervlo's. Homebrew may add its
 Info directory only to the `.zshenv` `INFOPATH` default. Explicit values are
 restored. [Startup directory check](#startup-directory-check)
-
-### Mixed versions
-
-Install the Zsh files together. The full behavior requires matching versions
-of `.zshenv`, `kervlo.zsh`, `.zprofile`, `homebrew.zsh`, `plugin-bundles.zsh`
-and `.zshrc`. A missing `kervlo.zsh` skips Kervlo. An older `.zshrc` still
-finds the helper it uses. With an older `.zshenv`, `homebrew.zsh` skips
-initialization. An older `homebrew.zsh` keeps its previous `PATH` behavior
-and records no verified installation, so the Oh My Zsh `brew` plugin does not
-load.
-
-To update, preview and run the installer as usual, then run
-`install-plugins && exec zsh` once, because the plugin declarations changed
-and every platform rejects the old loader until then. Nothing else needs a
-migration: history, Atuin, hstr, mise, Homebrew and Kervlo data stay as they
-are. Review local configuration that used the removed `_SYSENV_*` variables,
-that relied on Raspbian maintenance commands, on `.zshrc` adding an inherited
-`HOMEBREW_PREFIX` completion directory, or on `_gnu_generic` option
-suggestions, as described in the sections above. To roll back, restore the
-previous managed revision with the installer, run `install-plugins && exec
-zsh` so the loader matches the restored declarations, and start new shells.
-Rolling back deletes no history, Atuin database, Antidote or Oh My Zsh
-checkout, mise tool or setting, Homebrew or Kervlo data, or your own
-completion mappings and key bindings.
 
 ## Prompt styles
 
@@ -383,17 +371,18 @@ separately if your tmux configuration uses it. The helper's upstream shell
 installer requires a build and elevated installation.
 
 Normal shell startup reads the published loader and runs completion initialization
-once with Zsh's security checks. A missing or mismatched loader leaves a usable
-shell and prints installation guidance.
+once with Zsh's security checks. Completion selects a safe native cache even
+when plugin configuration or the loader is unavailable. A missing or mismatched
+loader leaves a usable shell and prints installation guidance.
 
 Each loader records the declarations that generated it. On every platform,
 including Linux and DSM where some declarations do not apply, a new shell
 rejects a loader generated from other declarations, loads none of its
 plugins and prints `plugin loader missing or incompatible. Run
-install-plugins`. A changed `plugin-bundles.zsh`, as in this release, therefore
-needs `install-plugins && exec zsh` once. It regenerates the loader from the
-existing checkouts without updating them; `update-plugins` also works. Startup
-never regenerates a loader or downloads anything.
+install-plugins`. Run `install-plugins && exec zsh` to regenerate the loader
+from the existing checkouts when the declarations in
+`~/.zsh/runtime/plugins/bundles.zsh` differ. Startup performs no loader
+regeneration or downloads.
 
 Declarations separate installation from loading. The maintenance command runs
 in a clean Zsh and installs a plugin for the platform and the commands it
@@ -539,7 +528,7 @@ functions and aliases are unaffected.
 
 `_SYSENV_OS` and `_SYSENV_DIST` keep their values and are read-only. To
 override the detection, set both read-only before `.zshrc`, for example
-`readonly _SYSENV_OS=linux _SYSENV_DIST=ubuntu` in `~/.zshenv.path`. The
+`readonly _SYSENV_OS=linux _SYSENV_DIST=ubuntu` in `~/.zshenv.local`. The
 unused `_SYSENV_KERNEL`, `_SYSENV_MACH`, `_SYSENV_OSSTR`,
 `_SYSENV_DISTROBASEDON`, `_SYSENV_PSEUDONAME` and `_SYSENV_REV` are gone, as is
 the misspelled read-only `SYSENV_PSEUDONAME`. Local configuration that read
@@ -547,9 +536,12 @@ them now sees them unset; use `$OSTYPE`, `uname -r` or `uname -m` instead.
 
 `update-user` updates Antidote and its plugins (including LS_COLORS), updates Vim
 plugins, and runs local cleanup where supported. If Antidote has never been
-installed, it prints installation guidance and continues. It stops on a damaged
-manager or a failed maintenance step. `update-system` runs the supported package
-update before `update-user`. DSM runs only the user updates.
+installed, it prints installation guidance and continues. Plugin management
+checks the configuration files and parses its maintenance script with clean Zsh
+before any update. A failed check stops `update-system` before package updates
+and `update-user` before the plugin check, Vim updates or cleanup. With valid
+configuration, `update-system` runs the supported package update before the
+user updates. DSM runs only the user updates.
 
 On macOS, `update-packages` runs `brew update`, `brew outdated`, `brew upgrade`,
 and `brew cleanup` in order. `update-packages` and `update-system` accept a
@@ -753,7 +745,7 @@ and retain the existing `fg=8` style.
 
 ## mise integration
 
-Interactive Zsh loads `~/.zsh/mise.zsh` when mise is already active,
+Interactive Zsh loads `~/.zsh/runtime/integrations/mise.zsh` when mise is active,
 `DOTFILES_MISE_BIN` is set, or mise is on `PATH`. It runs after the
 completion system, Oh My Zsh, the key settings and the options, and before the
 optional CLI tools, autosuggestions and syntax highlighting. Without mise,
@@ -1007,7 +999,7 @@ Completions generated by other tools are not supported.
 
 ### Settings
 
-Set these before startup, for example in `~/.zshenv.path`. For the three
+Set these before startup, for example in `~/.zshenv.local`. For the three
 feature settings, `false`, `0`, `no` and `off` turn the feature off and any
 other value, or no value, leaves it on. A change takes effect at the next
 prompt. They control only what dotfiles adds, not mise, Kervlo or Homebrew.
@@ -1162,13 +1154,7 @@ how many installations were kept.
 | mise replaced at the same path | The next reconciliation or `refresh-mise` sees another identity, keeps no stale resources after a failed query and registers `_mise` again. A change within the same second that keeps the size can go unnoticed; use `refresh-mise --force` or a new shell |
 
 To check the state, run `mise-status`. To remove the additions from one shell,
-set the three feature settings to `false` and press Enter. To roll back,
-restore the previous dotfiles revision, run the installer and start a new
-shell, and run `install-plugins` if the previous revision has other plugin
-declarations. As with other managed files, removing the manifest entry does not
-delete `~/.zsh/mise.zsh`. The previous `.zshrc` does not read it, so remove
-it after checking that nothing else uses it. No mise setting, installed tool,
-Kervlo or Homebrew state needs to change.
+set the three feature settings to `false` and press Enter.
 
 ## Midnight Commander
 

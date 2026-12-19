@@ -70,6 +70,13 @@ jobs:
           done
           shellcheck -x install-*-config.sh manifests/*.sh tests/*.sh
 
+      - name: Check Zsh and Synology startup syntax
+        run: |
+          for script in zsh/startup/*.zsh zsh/runtime/*/*.zsh; do
+            zsh -dfn "$script" || exit 1
+          done
+          /bin/sh -n zsh/startup/profile.synology.sh
+
       - name: Check mandatory test tools
         run: |
           for tool in bash python3 shellcheck vim zsh tmux mise man info; do
