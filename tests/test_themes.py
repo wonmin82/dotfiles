@@ -421,7 +421,7 @@ printf 'original stderr\n' >&2
 exit 39
 ''')
             cmd = ['/bin/sh', str(helper), name, '--', "-a 'quote'\nline", '']
-            for python_body in (None, 'exit 71', 'exit 126',
+            for python_body in (None, 'exit 15', 'exit 71', 'exit 126', 'exit 137',
                                 'printf "dotfiles-mocha-v1\n--pager=bad\nend\n"',
                                 'printf "dotfiles-mocha-v1\n--theme=Catppuccin Mocha\n--theme=Catppuccin Mocha\nend\n"',
                                 'printf "dotfiles-mocha-v1\n--theme=Catppuccin Mocha\n\nend\n"',
@@ -515,6 +515,11 @@ exit 47
         data = b'original stdin without newline'
         self.mock_command('python3', '''
 if [[ $PLANNER_CASE == record ]]; then exec cat "$PAYLOAD"; fi
+if [[ $PLANNER_CASE == stubborn ]]; then
+    trap "" TERM
+    printf '%s %s %s\n' "$PPID" "$$" "$$" >"$STAGE"
+    exec sleep 20
+fi
 if [[ $PLANNER_CASE == closing ]]; then exec >&-; fi
 sleep 20 &
 child=$!
@@ -526,7 +531,7 @@ case $PLANNER_CASE in
     hang|closing) wait "$child" ;;
 esac
 ''')
-        for scenario in ('hang', 'late', 'overflow'):
+        for scenario in ('hang', 'late', 'overflow', 'stubborn'):
             with self.subTest(scenario=scenario):
                 stage.unlink(missing_ok=True)
                 trace.unlink(missing_ok=True)
@@ -564,8 +569,9 @@ esac
                     trace.unlink(missing_ok=True)
                     self.env['PLANNER_CASE'] = 'closing' if target.endswith('EOF') else 'hang'
                     process = self.start_command(command)
-                    deadline = time.monotonic() + 3
+                    deadline = time.monotonic() + 8
                     while not stage.exists() or not stage.stat().st_size:
+                        self.assertIsNone(process.poll(), 'launcher exited before planner readiness')
                         self.assertLess(time.monotonic(), deadline, 'planner never started')
                         time.sleep(0.01)
                     supervisor, pgid, child = map(int, stage.read_text().split())
@@ -586,6 +592,128 @@ esac
                     for pid in (supervisor, pgid, child):
                         with self.assertRaises(ProcessLookupError):
                             os.kill(pid, 0)
+                    self.assertEqual(list(self.tmp.glob('dotfiles-pager.*')), [])
+
+    @unittest.skipUnless(os.access('/usr/bin/perl', os.X_OK), 'system Perl supervisor unavailable')
+    def test_planner_signal_status_survives_a_probe_holding_stdout(self):
+        installed = self.home / '.local/libexec/dotfiles'
+        installed.mkdir(parents=True)
+        (installed / 'theme_assets.py').touch()
+        (installed / 'pager_colors.py').write_text('''
+import os
+from pathlib import Path
+import signal
+import subprocess
+
+def plan(_):
+    if os.environ['PLANNER_DISPOSITION'] == 'default':
+        signal.signal(int(os.environ['PLANNER_SIGNAL']), signal.SIG_DFL)
+    if os.environ['PLANNER_PIPE'] == 'closed':
+        os.close(1)
+    probe = subprocess.Popen(['/bin/sleep', '10'])
+    stage = Path(os.environ['STAGE'])
+    with stage.with_suffix('.tmp').open('w') as stream:
+        print(os.getppid(), os.getpid(), probe.pid, file=stream)
+    stage.with_suffix('.tmp').replace(stage)
+    if os.environ['PLANNER_DISPOSITION'] == 'ordinary':
+        return 15
+    return probe.wait()
+''')
+        (self.bin / 'python3').symlink_to(sys.executable)
+        stage = self.fixtures / 'stage'
+        trace = self.fixtures / 'tool'
+        self.env.update(STAGE=str(stage), TRACE=str(trace))
+        for name in ('delta', 'bat'):
+            self.mock_command(name, 'printf "unexpected fallback\n" >> "$TRACE"; exit 47')
+        helper = ROOT / 'common/pager-colors.sh'
+        for interrupt in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            for disposition in ('default', 'handled'):
+                for target in ('leader', 'group', 'leader after EOF'):
+                    with self.subTest(signal=interrupt, disposition=disposition, target=target):
+                        stage.unlink(missing_ok=True)
+                        trace.unlink(missing_ok=True)
+                        self.env.update(PLANNER_DISPOSITION=disposition, PLANNER_SIGNAL=str(int(interrupt)),
+                                        PLANNER_PIPE='closed' if target.endswith('EOF') else 'open')
+                        name = 'bat' if disposition == 'handled' else 'delta'
+                        launcher = self.start_command(['/bin/sh', str(helper), name])
+                        deadline = time.monotonic() + 8
+                        while not stage.exists():
+                            self.assertIsNone(launcher.poll(), 'launcher exited before planner readiness')
+                            self.assertLess(time.monotonic(), deadline, 'planner never started')
+                            time.sleep(0.01)
+                        supervisor, leader, probe = map(int, stage.read_text().split())
+                        send = os.killpg if target == 'group' else os.kill
+                        send(leader, interrupt)
+                        stdout, stderr = self.wait_command(launcher, 3)
+                        self.assertIn(launcher.returncode, (-interrupt, 128 + interrupt))
+                        self.assertEqual((stdout, stderr), ('', ''))
+                        self.assertFalse(trace.exists())
+                        wait_group_exit(leader, timeout=2)
+                        for pid in (supervisor, leader, probe):
+                            with self.assertRaises(ProcessLookupError):
+                                os.kill(pid, 0)
+                        self.assertEqual(list(self.tmp.glob('dotfiles-pager.*')), [])
+
+        stage.unlink()
+        trace.unlink(missing_ok=True)
+        self.env.update(PLANNER_DISPOSITION='ordinary', PLANNER_PIPE='open')
+        result = self.run_command(['/bin/sh', str(helper), 'delta'], code=47, timeout=3)
+        self.assertEqual((result.stdout, result.stderr), ('', ''))
+        self.assertEqual(trace.read_text(), 'unexpected fallback\n')
+        supervisor, leader, probe = map(int, stage.read_text().split())
+        wait_group_exit(leader, timeout=2)
+        for pid in (supervisor, leader, probe):
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+        self.assertEqual(list(self.tmp.glob('dotfiles-pager.*')), [])
+
+    @unittest.skipUnless(os.access('/usr/bin/perl', os.X_OK), 'system Perl supervisor unavailable')
+    def test_launcher_interrupt_during_record_creation_and_after_plan(self):
+        installed = self.home / '.local/libexec/dotfiles'
+        installed.mkdir(parents=True)
+        for name in ('pager_colors.py', 'theme_assets.py'):
+            (installed / name).touch()
+        self.mock_command('python3', "printf '%s\\n' dotfiles-mocha-v1 '--theme=Catppuccin Mocha' end")
+        self.mock_command('bat', 'printf "unexpected fallback\n"; exit 47')
+        stage = self.fixtures / 'stage'
+        release = self.fixtures / 'release'
+        self.env.update(STAGE=str(stage), RELEASE=str(release), TEST_TMP=str(self.tmp))
+        original = (ROOT / 'common/pager-colors.sh').read_text()
+        helper = self.fixtures / 'pager-colors.sh'
+        checkpoint = '''
+    : > "$STAGE"
+    while [ ! -f "$RELEASE" ]; do /bin/sleep 0.01; done
+'''
+        record = 'command -p mktemp /tmp/dotfiles-pager.XXXXXXXX'
+        wait = 'if wait "$planner_pid" 2>/dev/null; then'
+        self.assertIn(record, original)
+        self.assertIn(wait, original)
+        for point, script in (
+            ('creating record', original.replace(record, '''
+    name=$(command -p mktemp "$TEST_TMP"/dotfiles-pager.XXXXXXXX) || return 1
+''' + checkpoint + '    printf "%s\\n" "$name"')),
+            ('after normal planner exit', original.replace(wait, wait + checkpoint)),
+        ):
+            helper.write_text(script)
+            self.env['TMPDIR'] = '' if point == 'creating record' else str(self.tmp)
+            for interrupt in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+                with self.subTest(point=point, signal=interrupt):
+                    stage.unlink(missing_ok=True)
+                    release.unlink(missing_ok=True)
+                    launcher = self.start_command(['/bin/sh', str(helper), 'bat'])
+                    try:
+                        deadline = time.monotonic() + 8
+                        while not stage.exists():
+                            self.assertIsNone(launcher.poll(), 'launcher exited before the checkpoint')
+                            self.assertLess(time.monotonic(), deadline, 'launcher never reached checkpoint')
+                            time.sleep(0.01)
+                        self.assertEqual(len(list(self.tmp.glob('dotfiles-pager.*'))), 1)
+                        os.kill(launcher.pid, interrupt)
+                    finally:
+                        release.touch()
+                    stdout, stderr = self.wait_command(launcher, 3)
+                    self.assertIn(launcher.returncode, (-interrupt, 128 + interrupt))
+                    self.assertEqual((stdout, stderr), ('', ''))
                     self.assertEqual(list(self.tmp.glob('dotfiles-pager.*')), [])
 
     @unittest.skipUnless(os.access('/usr/bin/perl', os.X_OK), 'system Perl supervisor unavailable')

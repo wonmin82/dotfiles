@@ -48,7 +48,8 @@ theme_plan()
         exec /usr/bin/perl -f -e '
 use strict;
 use warnings;
-use POSIX qw(setpgid WNOHANG _exit);
+use POSIX qw(setpgid _exit sigaction SA_NOCLDSTOP SIGCHLD SIGHUP SIGINT SIGTERM
+             WIFEXITED WEXITSTATUS WIFSIGNALED WTERMSIG);
 use Time::HiRes qw(clock_gettime sleep CLOCK_MONOTONIC);
 
 my $deadline = clock_gettime(CLOCK_MONOTONIC) + 16;
@@ -59,6 +60,12 @@ $SIG{HUP} = sub { $interrupt ||= 129 };
 $SIG{INT} = sub { $interrupt ||= 130 };
 $SIG{TERM} = sub { $interrupt ||= 143 };
 exit 1 unless -f $record;
+# Notice the leader leaving even when a descendant still holds the pipe.
+# Keep the leader unreaped until the last signal to its process group.
+my $exited = 0;
+my $on_exit = POSIX::SigAction->new(sub { $exited = 1 }, POSIX::SigSet->new, SA_NOCLDSTOP);
+$on_exit->safe(1);
+sigaction(SIGCHLD, $on_exit) or exit 1;
 pipe(my $reader, my $writer) or exit 1;
 my $child = fork();
 defined $child or exit 1;
@@ -71,31 +78,33 @@ if ($child == 0) {
 }
 setpgid($child, $child);
 close $writer;
-my ($output, $eof, $done, $status) = ("", 0, 0, 1);
+my ($output, $eof) = ("", 0);
 my $readable = "";
 vec($readable, fileno($reader), 1) = 1;
 while (!$interrupt && (my $left = $deadline - clock_gettime(CLOCK_MONOTONIC)) > 0) {
     # The launcher unlinks the record to cancel without signaling a saved PID.
     last unless -f $record;
     if ($eof) {
-        my $waited = waitpid($child, WNOHANG);
-        if ($waited == $child) {
-            ($done, $status) = (1, $?);
-            last;
-        }
-        last if $waited < 0;
+        last if $exited;
         sleep($left < 0.002 ? $left : 0.002);
         next;
     }
     my $ready = $readable;
-    my $selected = select($ready, undef, undef, $left < 0.05 ? $left : 0.05);
-    last if $selected < 0 || $interrupt;
+    my $finished = $exited;
+    my $wait = $finished ? 0 : ($left < 0.05 ? $left : 0.05);
+    my $selected = select($ready, undef, undef, $wait);
+    last if $interrupt || ($selected == 0 && $finished);
+    next if $selected < 0 && $!{EINTR};
+    last if $selected < 0;
     next if $selected == 0;
     my $length = sysread($reader, my $chunk, $limit - length($output) + 1);
+    next if !defined($length) && $!{EINTR};
     last if !defined($length) || length($output) + $length > $limit;
     $output .= $chunk;
     $eof = $length == 0;
 }
+# Only an exit observed before cleanup can report an external interruption.
+my $finished = $exited;
 close $reader;
 if (kill("TERM", -$child)) {
     my $grace = clock_gettime(CLOCK_MONOTONIC) + 0.1;
@@ -105,11 +114,20 @@ if (kill("TERM", -$child)) {
     }
     kill("KILL", -$child) if kill(0, -$child);
 }
-waitpid($child, 0) unless $done;
-exit $interrupt if $interrupt;
-exit 1 unless !$status && $output =~ /\Adotfiles-mocha-v1\n(?:[ -~]+\n)+end\n\z/;
-print $output;
-exit $interrupt;
+my $waited;
+do { $waited = waitpid($child, 0) } while $waited < 0 && $!{EINTR};
+my $status = $?;
+my $planner_interrupt = 0;
+if ($waited == $child && $finished) {
+    my $signal = WIFSIGNALED($status) ? WTERMSIG($status) : 0;
+    # The Python handlers report the same signals as conventional exit codes.
+    $signal = WEXITSTATUS($status) - 128 if WIFEXITED($status);
+    $planner_interrupt = 128 + $signal if $signal == SIGHUP || $signal == SIGINT || $signal == SIGTERM;
+}
+my $valid = $waited == $child && $finished && $eof && !$status &&
+    $output =~ /\Adotfiles-mocha-v1\n(?:[ -~]+\n)+end\n\z/;
+print $output if $valid && !$interrupt;
+exit($interrupt || $planner_interrupt || ($valid ? 0 : 1));
 ' "$planner_record" "$python" -IBS -c '
 import signal
 import sys
@@ -117,7 +135,7 @@ if sys.version_info < (3, 9):
     sys.exit(1)
 def terminate(signum, frame):
     raise SystemExit(128 + signum)
-for sig in (signal.SIGHUP, signal.SIGTERM):
+for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
     signal.signal(sig, terminate)
 sys.path.insert(0, sys.argv[1])
 from pager_colors import plan

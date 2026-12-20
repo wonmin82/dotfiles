@@ -226,7 +226,9 @@ measurement times the preview child command. Add `--planner-failures` to measure
 immediate failures and the production deadline with a deliberately delayed
 planner. The offline suite checks the output limit with a shortened fixture
 deadline. It also verifies safe `TMPDIR` selection and cancellation by
-SIGHUP, SIGINT and SIGTERM at the launcher, supervisor and execution group.
+SIGHUP, SIGINT and SIGTERM at the launcher, supervisor, planner and their
+process groups. Fixtures cover both raw signal termination and conventional
+interrupt exit codes, including a probe that keeps the planner pipe open.
 
 The Atuin GitHub workflow acquires official historical releases for applicable
 pull requests and manual runs. Weekly runs resolve and test the latest stable.

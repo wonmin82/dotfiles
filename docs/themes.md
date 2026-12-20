@@ -242,7 +242,9 @@ plan and collects at most 8 KiB of protocol data. On timeout or excess output,
 it stops the planner's process group. Missing tools, startup errors and invalid
 results use the original shell invocation. The transient record uses a safe
 absolute `TMPDIR` when available and otherwise uses `/tmp`. SIGHUP, SIGINT
-and SIGTERM cancel the launch and clean up the planner and its record.
+and SIGTERM that interrupt the launcher, supervisor or planner cancel the
+launch and clean up the planner group and its record. Cleanup triggered by
+the supervisor's deadline or output limit still uses the original invocation.
 Once the pager or viewer starts, it runs once and retains its
 own exit status, including for executable shell scripts without a shebang.
 
