@@ -470,7 +470,7 @@ exit 39
         helper = self.fixtures / 'pager-colors.sh'
         script = (ROOT / 'common/pager-colors.sh').read_text()
         self.assertIn(' + 16;', script)
-        helper.write_text(script.replace(' + 16;', ' + 0.35;').replace(
+        helper.write_text(script.replace(' + 16;', ' + 2;').replace(
             '/tmp/dotfiles-pager.XXXXXXXX', '"$TMPDIR"/dotfiles-pager.XXXXXXXX'))
         stage = self.fixtures / 'stage'
         trace = self.fixtures / 'tool'
@@ -485,19 +485,25 @@ exit 47
         original = b''.join(arg.encode() + b'\0' for arg in arguments)
         command = ['/bin/sh', str(helper), 'delta', *arguments]
         data = b'original stdin without newline'
-        background = '''
+        self.mock_command('python3', '''
+if [[ $PLANNER_CASE == record ]]; then exec cat "$PAYLOAD"; fi
 sleep 20 &
 child=$!
 trap 'wait "$child" || :; exit 143' TERM
 printf '%s %s\n' "$$" "$child" >"$STAGE"
-'''
-        for body in ('wait "$child"', 'sleep 2; printf "late plan\n"', 'cat "$PAYLOAD"; wait "$child"'):
-            with self.subTest(body=body):
+case $PLANNER_CASE in
+    late) sleep 5; printf 'late plan\n' ;;
+    overflow) cat "$PAYLOAD"; wait "$child" ;;
+    hang) wait "$child" ;;
+esac
+''')
+        for scenario in ('hang', 'late', 'overflow'):
+            with self.subTest(scenario=scenario):
                 stage.unlink(missing_ok=True)
                 trace.unlink(missing_ok=True)
                 payload.write_bytes(b'x' * 16384)
-                self.mock_command('python3', background + body)
-                result = subprocess.run(command, input=data, env=self.env, timeout=5, capture_output=True)
+                env = dict(self.env, PLANNER_CASE=scenario)
+                result = subprocess.run(command, input=data, env=env, timeout=7, capture_output=True)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (47, data, b''))
                 self.assertEqual(trace.read_bytes(), original)
                 pgid, child = map(int, stage.read_text().split())
@@ -509,7 +515,7 @@ printf '%s %s\n' "$$" "$child" >"$STAGE"
         options = ['--dark', '--syntax-theme=Catppuccin Mocha', '--minus-style=syntax #123456',
                    '--plus-style=syntax #abcdef']
         raw = '\n'.join(('dotfiles-mocha-v1', *options, 'end', '')).encode()
-        self.mock_command('python3', 'cat "$PAYLOAD"')
+        self.env['PLANNER_CASE'] = 'record'
         for size in (8192, 8193):
             with self.subTest(bytes=size):
                 padding = b' ' * (size - len(raw))
@@ -527,7 +533,7 @@ printf '%s %s\n' "$$" "$child" >"$STAGE"
                 with self.subTest(signal=interrupt, process_group=group):
                     stage.unlink(missing_ok=True)
                     trace.unlink(missing_ok=True)
-                    self.mock_command('python3', background + 'wait "$child"')
+                    self.env['PLANNER_CASE'] = 'hang'
                     process = self.start_command(command)
                     deadline = time.monotonic() + 3
                     while not stage.exists() or not stage.stat().st_size:
