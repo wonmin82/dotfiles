@@ -51,31 +51,52 @@ plan_app_file() {
 }
 
 atuin_direct_tool() (
-    local tool relative depth=0 mise
-    tool=$(builtin type -P "$1") || return 1
+    local name=$1 excluded=${2-} search=${PATH-}: directory tool parent relative depth mise
+    local configured_mise=${DOTFILES_MISE_BIN-}
+    local user_shims=${MISE_SHIMS_DIR:-${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/shims}
+    local system_shims=${MISE_SYSTEM_DATA_DIR:-/usr/local/share/mise}/shims
+    local CDPATH=''
+    # Match the direct executable policy in zsh/runtime/terminal/colors.zsh.
+    [[ -d $user_shims ]] && user_shims=$(cd -P -- "$user_shims" 2>/dev/null && pwd -P) || user_shims=''
+    [[ -d $system_shims ]] && system_shims=$(cd -P -- "$system_shims" 2>/dev/null && pwd -P) || system_shims=''
     mise=$(builtin type -P mise) || mise=''
-    while :; do
-        case $tool in /*) ;; *) return 1 ;; esac
-        relative=$(cd -P -- "${tool%/*}" && pwd -P) || return 1
-        tool="$relative/${tool##*/}"
-        case $tool in */shims/*|*/mise|*/mise-*) return 1 ;; esac
-        [[ -z $mise || ! $tool -ef $mise ]] || return 1
-        [[ -L $tool ]] || break
-        (( depth < 20 )) || return 1
-        depth=$((depth + 1))
-        relative=$(readlink "$tool") || return 1
-        case $relative in /*) tool=$relative ;; *) tool="${tool%/*}/$relative" ;; esac
+    [[ $configured_mise == /* && -f $configured_mise && -x $configured_mise ]] || configured_mise=''
+
+    while [[ -n $search ]]; do
+        directory=${search%%:*} search=${search#*:}
+        [[ $directory == /* && ${directory%/} != */shims ]] || continue
+        tool="${directory%/}/$name"
+        [[ -f $tool && -x $tool ]] || continue
+        depth=0
+        while :; do
+            parent=${tool%/*}
+            parent=$(cd -P -- "${parent:-/}" 2>/dev/null && pwd -P) || continue 2
+            [[ $parent != "$user_shims" && $parent != "$system_shims" ]] || continue 2
+            tool="${parent%/}/${tool##*/}"
+            case $tool in */shims/*|*/mise|*/mise-*) continue 2 ;; esac
+            [[ $tool != "$excluded" && ( -z $mise || ! $tool -ef $mise ) ]] || continue 2
+            [[ -z $configured_mise || ! $tool -ef $configured_mise ]] || continue 2
+            [[ -L $tool ]] || break
+            (( depth < 20 )) || continue 2
+            depth=$((depth + 1))
+            relative=$(readlink "$tool") || continue 2
+            case $relative in /*) tool=$relative ;; *) tool="${parent%/}/$relative" ;; esac
+        done
+        if [[ -f $tool && -x $tool ]]; then
+            printf '%s\n' "$tool"
+            return
+        fi
     done
-    [[ -f $tool && -x $tool ]] && printf '%s\n' "$tool"
+    return 1
 )
 
 atuin_install_selection() {
     (( EUID != 0 )) || return 1
-    local python helper="$repo_dir/zsh/runtime/commands/theme_assets.py"
+    local python excluded='' helper="$repo_dir/zsh/runtime/commands/theme_assets.py"
     inspect_source "$helper" file || return 1
-    python=$(atuin_direct_tool python3) || return 1
     # The macOS system stub can request Command Line Tools installation.
-    [[ $platform != macos || $python != /usr/bin/python3 ]] || return 1
+    if [[ $platform == macos ]]; then excluded=/usr/bin/python3; fi
+    python=$(atuin_direct_tool python3 "$excluded") || return 1
     MISE_AUTO_INSTALL=false MISE_OFFLINE=true "$python" -IB "$helper" atuin \
         --tool "$atuin_tool" --install-atuin-config "$atuin_target" </dev/null 2>/dev/null
 }
@@ -89,7 +110,7 @@ atuin_config_layout() {
         printf '%s\n' absent
     elif (( EUID == 0 )) || ! version=$(
         set -o pipefail
-        "$executable" --version </dev/null 2>/dev/null | {
+        MISE_AUTO_INSTALL=false MISE_OFFLINE=true "$executable" --version </dev/null 2>/dev/null | {
             # Command substitution would silently strip NUL bytes on Bash 3.2.
             if IFS= read -r -d '' version; then exit 1; fi
             printf '%s' "$version"
