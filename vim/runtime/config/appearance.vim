@@ -100,7 +100,7 @@ if !s:local_colors
 	if has('gui_running') || (exists('+termguicolors') && &termguicolors)
 		try
 			let s:mocha_loaded = s:load_colorscheme('catppuccin_mocha')
-		catch /^Vim/
+		catch /^\%(Vim:Interrupt$\)\@!/
 			" Reset the highlights if the installed scheme failed partway.
 			colorscheme default
 		endtry
@@ -158,7 +158,7 @@ if !exists('g:airline_theme')
 			try
 				execute 'source ' . fnameescape(s:airline_mocha[0])
 				let g:airline_theme = 'catppuccin_mocha'
-			catch /^Vim/
+			catch /^\%(Vim:Interrupt$\)\@!/
 				" Keep the compatible theme if the installed palette fails to load.
 			endtry
 		endif

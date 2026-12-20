@@ -215,9 +215,23 @@ if exists('+termguicolors')
     call assert_true(index(g:fixture_bundles, 'catppuccin/vim') >= 0)
 endif
 """)
-        (colors / 'catppuccin_mocha.vim').write_text("let g:colors_name = 'broken'\ncall MissingThemeFixture()\n")
-        self.run_vim("""
+        for failure in ('call MissingThemeFixture()', "throw 'fixture theme exception'"):
+            with self.subTest(scheme=failure):
+                (colors / 'catppuccin_mocha.vim').write_text(
+                    "let g:colors_name = 'broken'\nhi DotfilesPartialTheme ctermfg=1\n" + failure + '\n')
+                self.run_vim("""
 call assert_equal('molokai', g:colors_name)
+call assert_equal('solarized', g:airline_theme)
+call assert_equal('', synIDattr(hlID('DotfilesPartialTheme'), 'fg', 'cterm'))
+""")
+        (colors / 'catppuccin_mocha.vim').write_text("let g:colors_name = 'catppuccin_mocha'\n")
+        for failure in ('call MissingThemeFixture()', "throw 'fixture airline exception'"):
+            with self.subTest(airline=failure):
+                (airline / 'catppuccin_mocha.vim').write_text(failure + '\n')
+                self.run_vim("""
+if exists('+termguicolors')
+    call assert_equal('catppuccin_mocha', g:colors_name)
+endif
 call assert_equal('solarized', g:airline_theme)
 """)
         with self.local.open('a') as config:
@@ -226,6 +240,35 @@ call assert_equal('solarized', g:airline_theme)
 call assert_equal('fixture_local', g:colors_name)
 call assert_equal('local-airline', g:airline_theme)
 """)
+
+    def test_theme_loading_leaves_vim_interrupt_uncaught(self):
+        self.local.write_text(self.local.read_text() + 'let g:colors_name = "fixture_local"\n')
+        colors = self.home / '.vim/colors'
+        airline = self.home / '.vim/autoload/airline/themes'
+        colors.mkdir(parents=True, exist_ok=True)
+        airline.mkdir(parents=True)
+        (colors / 'fixture_local.vim').write_text('let g:colors_name = "fixture_local"\n')
+        for theme in (colors / 'catppuccin_mocha.vim', airline / 'catppuccin_mocha.vim'):
+            with self.subTest(theme=theme.parent.name):
+                theme.write_text("call system('kill -INT ' . getpid())\nsleep 50m\n")
+                self.env['INTERRUPT_SCHEME'] = '1' if theme.parent == colors else ''
+                self.run_vim("""
+if exists('+termguicolors')
+    set termguicolors
+    unlet g:airline_theme
+    if !empty($INTERRUPT_SCHEME)
+        unlet g:colors_name
+    else
+        let g:colors_name = 'catppuccin_mocha'
+    endif
+    try
+        execute 'source ' . fnameescape(g:dotvim_root . '/config/appearance.vim')
+        call assert_report('theme loading swallowed an interrupt')
+    catch /^Vim:Interrupt$/
+    endtry
+endif
+""")
+                theme.unlink()
 
     def test_checkout_vimrc_loads_the_checkout_runtime(self):
         loader = self.work / 'checkout vimrc'
