@@ -53,10 +53,21 @@ jobs:
         if: runner.os == 'macOS'
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
+          UV_RELEASE: "0.14.0"
+          UV_SHA256: 9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1
         run: |
-          for tool in shellcheck tmux mise uv; do
+          for tool in shellcheck tmux mise; do
             command -v "$tool" >/dev/null || brew install "$tool"
           done
+          # Use the audited script-lookup release for the offline SDK fixture.
+          uv_test_dir="$RUNNER_TEMP/dotfiles-uv"
+          mkdir "$uv_test_dir"
+          curl -fsSLo "$uv_test_dir/uv.tar.gz" \
+            "https://github.com/astral-sh/uv/releases/download/$UV_RELEASE/uv-aarch64-apple-darwin.tar.gz"
+          printf '%s  %s\n' "$UV_SHA256" "$uv_test_dir/uv.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$uv_test_dir/uv.tar.gz" -C "$uv_test_dir" --strip-components 1 uv-aarch64-apple-darwin/uv
+          "$uv_test_dir/uv" --version
+          echo "$uv_test_dir" >> "$GITHUB_PATH"
           # The mise acceptance test needs GNU info.
           brew install texinfo
           echo "$(brew --prefix texinfo)/bin" >> "$GITHUB_PATH"
@@ -79,7 +90,7 @@ jobs:
 
       - name: Check mandatory test tools
         run: |
-          for tool in bash python3 shellcheck vim zsh tmux mise man info; do
+          for tool in bash python3 shellcheck vim zsh tmux mise man info tic; do
             command -v "$tool"
           done
           uname -m

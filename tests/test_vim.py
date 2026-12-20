@@ -149,14 +149,23 @@ endif
 """, terminal=True)
 
     def test_direct_terminfo_rgb_capabilities(self):
+        tic = self.require_command('tic')
+        source = self.fixtures / 'direct.terminfo'
+        compiled = self.fixtures / 'terminfo'
+        source.write_text('xterm-direct|Dotfiles terminal fixture,\n\tuse=xterm-256color,\n')
+        compiled.mkdir()
+        self.run_command([tic, '-o', str(compiled), str(source)])
         self.mock_command('infocmp', r'''
 [[ $1 == -1 && $2 == -x && $3 == xterm-direct ]]
 printf 'xterm-direct|fixture,\n\tcolors#%s,\n\tsetaf=fixture,\n\tsetab=fixture,\n' "$FIXTURE_COLORS"
 ''')
-        self.env.update(TERM='xterm-direct', FIXTURE_COLORS='0x1000000')
-        self.run_vim("""
-if exists('+termguicolors') && has('job') && &term ==# $TERM
-    call assert_equal(1, &termguicolors)
+        self.env.update(TERM='xterm-direct', TERMINFO=str(compiled))
+        for colors, expected in (('0x1000000', '1'), ('256', '0')):
+            self.env.update(FIXTURE_COLORS=colors, EXPECTED_RGB=expected)
+            self.run_vim("""
+if exists('+termguicolors') && has('job')
+    call assert_equal($TERM, &term)
+    call assert_equal(str2nr($EXPECTED_RGB), &termguicolors)
 endif
 """, terminal=True)
 

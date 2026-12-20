@@ -33,7 +33,9 @@ The Ubuntu job installs `man-db` and GNU `info` with apt and the official
 mise 2026.12.7 standalone binary, verified against its published SHA-256, in
 a root-owned `/usr/local/mise/bin`. The runner image makes `/usr/local/bin`,
 `/opt` and `/usr/share` writable by everyone, and Dotfiles does not run a mise
-there. The macOS job supplies mise, uv and `texinfo` with Homebrew where needed. Because CI mode fails on
+there. The macOS job supplies mise and `texinfo` with Homebrew where needed. It
+uses the checksum-verified standalone uv 0.14.0 release in the runner's
+temporary directory for the SDK fixture. Because CI mode fails on
 unexpected skips, a local `--ci` run needs mise, `man`, GNU `info` and tmux
 too.
 
@@ -202,8 +204,9 @@ The Atuin config regressions cover byte-exact managed selection, an explicit
 empty environment override, independent native paths, verified backup,
 repeat no-op, unsafe links and errors after preparing an asset. Installer
 fixtures exercise new, force and dry-run plans with and without a verified
-asset. Vim uses a disposable PTY with direct VTE metadata and scoped tmux
-client fixtures. Existing plugin and local overrides are still tested.
+asset. Vim uses a disposable PTY with a compiled terminfo fixture, direct
+VTE metadata and scoped tmux client fixtures. Existing plugin and local
+overrides are still tested.
 On macOS, the hosted suite requires uv and uses a local wheel fixture with a
 transitive dependency. Setup, repeat, project isolation, read-only environment
 lookup, changed PEP 723 metadata and cache replacement are verified against
