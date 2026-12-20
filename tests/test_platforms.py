@@ -21,12 +21,23 @@ INSTALLS = {
 
 class PlatformEntryPoints(IsolatedTest):
     def test_synology_file_set(self):
-        files = ('.gitconfig', '.curlrc', '.wgetrc', '.tmux.conf')
+        files = {
+            '.dotfiles/theme_assets.py',
+            '.dotfiles/pager_colors.py',
+            '.dotfiles/pager-colors.sh',
+            '.gitconfig.local',
+            '.gitconfig',
+            '.curlrc',
+            '.wgetrc',
+            '.tmux.conf',
+        }
         self.simulate_platform('Linux', distro='synology')
         preview = self.run_installer('synology', '--dry-run').stdout
-        self.assertEqual(preview.count('[DRY-RUN] [NEW]'), len(files))
-        for filename in files:
-            self.assertIn(f'~/{filename}', preview)
+        planned = [
+            line.removeprefix('[DRY-RUN] [NEW] ~/').split(' (', 1)[0]
+            for line in preview.splitlines() if line.startswith('[DRY-RUN] [NEW] ~/')
+        ]
+        self.assertCountEqual(planned, files)
 
     def test_all_entry_points_apply_same_contract(self):
         if os.geteuid() == 0:
