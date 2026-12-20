@@ -418,7 +418,7 @@ def main():
             print('iTerm2 SDK environment is ready.')
             return 0
         iterm2 = sdk(prepared_root)
-        running = subprocess.run(['/usr/bin/pgrep', '-x', '-u', str(os.geteuid()), 'iTerm2'],
+        running = subprocess.run(['/usr/bin/pgrep', '-a', '-x', '-u', str(os.geteuid()), 'iTerm2'],
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=5)
         if running.returncode:
             raise Unsupported('a running local iTerm2 instance could not be verified')

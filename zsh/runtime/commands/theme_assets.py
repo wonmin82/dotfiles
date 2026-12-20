@@ -378,7 +378,7 @@ def iterm_available(home):
            for directory in (Path('/Applications'), home / 'Applications')
            for name in ('iTerm.app', 'iTerm2.app')):
         return True
-    result = run_tool(['/usr/bin/pgrep', '-x', '-u', str(os.geteuid()), 'iTerm2'],
+    result = run_tool(['/usr/bin/pgrep', '-a', '-x', '-u', str(os.geteuid()), 'iTerm2'],
                       stdin=subprocess.DEVNULL)
     return result.returncode == 0
 

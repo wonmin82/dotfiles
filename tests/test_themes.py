@@ -30,6 +30,8 @@ try:
 finally:
     sys.path.pop(0)
 
+ITERM_PGREP = ['/usr/bin/pgrep', '-a', '-x', '-u', str(os.geteuid()), 'iTerm2']
+
 
 def color(red=0.1):
     return {
@@ -70,6 +72,32 @@ printf '%s\n' "$@" >> "$TEST_CURL_TRACE"
 cat "$TEST_ASSET"
 printf '\n%s' "${TEST_HTTP_STATUS:-200}"
 '''))
+
+    def test_iterm_availability_checks_installation_before_ancestor_process(self):
+        for bundle in (Path('/Applications/iTerm.app'), self.home / 'Applications/iTerm2.app'):
+            with self.subTest(bundle=bundle), patch.object(sys, 'platform', 'darwin'), \
+                    patch.object(Path, 'is_file', autospec=True,
+                                 side_effect=lambda path: path == bundle / 'Contents/Info.plist'), \
+                    patch.object(assets.subprocess, 'run') as command:
+                self.assertTrue(assets.iterm_available(self.home))
+                command.assert_not_called()
+
+        for running in (True, False):
+            def pgrep(arguments, **kwargs):
+                return SimpleNamespace(returncode=0 if running and arguments == ITERM_PGREP else 1)
+
+            with self.subTest(running=running), patch.object(sys, 'platform', 'darwin'), \
+                    patch.object(Path, 'is_file', return_value=False), \
+                    patch.object(assets.subprocess, 'run', side_effect=pgrep) as command:
+                self.assertEqual(assets.iterm_available(self.home), running)
+                command.assert_called_once_with(ITERM_PGREP, stdin=subprocess.DEVNULL,
+                                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+
+        with patch.object(sys, 'platform', 'linux'), patch.object(Path, 'is_file') as installed, \
+                patch.object(assets.subprocess, 'run') as command:
+            self.assertFalse(assets.iterm_available(self.home))
+            installed.assert_not_called()
+            command.assert_not_called()
 
     def test_preset_get_compare_validation_and_offline_reuse(self):
         raw = plistlib.dumps(preset())
@@ -1088,7 +1116,8 @@ class ItermScriptEnvironment(IsolatedTest):
         sources = ROOT / 'zsh/runtime/commands'
         shutil.copy(sources / 'theme_assets.py', libexec)
         script = libexec / 'iterm2_apply_colors.py'
-        pgrep = self.mock_command('pgrep', 'exit 0')
+        pgrep = self.mock_command('pgrep', '[[ $# == 5 && $1 == -a && $2 == -x && $3 == -u && '
+                                        '$4 == "$EUID" && $5 == iTerm2 ]]')
         code = (sources / script.name).read_text().replace("'/usr/bin/pgrep'", repr(str(pgrep)))
         script.write_text(code)
         self.wheel('dotfiles_fixture_dep', 'READY = True\n')
@@ -1352,18 +1381,44 @@ class ItermProfiles(IsolatedTest):
             self.invoke(guid=['guid-1'])
         self.assertIn('1 could not be verified', self.output.getvalue())
 
-    def test_help_and_ssh_boundary_do_not_contact_api(self):
-        with patch.object(profiles.subprocess, 'run') as command:
+    def test_help_setup_and_nonlocal_sessions_do_not_check_processes(self):
+        with patch.object(profiles.subprocess, 'run') as command, patch.object(profiles, 'sdk') as sdk, \
+                patch.object(profiles.signal, 'signal'):
             with patch.object(sys, 'argv', ['iterm2-apply-colors', '--help']), redirect_stdout(self.output):
                 with self.assertRaises(SystemExit) as error:
                     profiles.main()
                 self.assertEqual(error.exception.code, 0)
-            with patch.object(sys, 'argv', ['iterm2-apply-colors', '--list']), \
-                    patch.object(sys, 'platform', 'darwin'), patch.dict(os.environ, SSH_TTY='/dev/ttys001'), \
-                    redirect_stderr(self.output):
-                self.assertEqual(profiles.main(), 1)
+            for platform, overrides in (('darwin', {'SSH_TTY': '/dev/ttys001'}), ('linux', {})):
+                with self.subTest(platform=platform), \
+                        patch.object(sys, 'argv', ['iterm2-apply-colors', '--list']), \
+                        patch.object(sys, 'platform', platform), \
+                        patch.dict(os.environ, {**self.env, **overrides}, clear=True), \
+                        redirect_stderr(io.StringIO()) as error:
+                    self.assertEqual(profiles.main(), 1)
+                    self.assertIn('requires a local macOS session', error.getvalue())
+            sdk.assert_not_called()
+            with patch.object(sys, 'argv', ['iterm2-apply-colors', '--setup']), \
+                    patch.object(sys, 'platform', 'darwin'), self.prepared_sdk(), redirect_stdout(self.output):
+                self.assertEqual(profiles.main(), 0)
+                self.assertIn('SDK environment is ready', self.output.getvalue())
             command.assert_not_called()
-        self.assertIn('requires a local macOS session', self.output.getvalue())
+
+    def test_process_check_failure_does_not_connect(self):
+        sdk = sys.modules['iterm2']
+        for outcome, expected in (
+            (SimpleNamespace(returncode=1), 'a running local iTerm2 instance could not be verified'),
+            (subprocess.TimeoutExpired(ITERM_PGREP, 5), 'iTerm2 connection or local process check timed out'),
+        ):
+            with self.subTest(expected=expected), patch.object(sdk, 'Connection', create=True) as connect, \
+                    patch.object(sys, 'platform', 'darwin'), patch.object(profiles.signal, 'signal'), \
+                    patch.object(sys, 'argv', ['iterm2-apply-colors', '--list']), self.prepared_sdk(), \
+                    patch.object(profiles.subprocess, 'run', side_effect=[outcome]) as command, \
+                    redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(profiles.main(), 1)
+                self.assertIn(expected, error.getvalue())
+                command.assert_called_once_with(ITERM_PGREP, stdin=subprocess.DEVNULL,
+                                                stdout=subprocess.DEVNULL, timeout=5)
+                connect.assert_not_called()
 
     def test_direct_profile_commands_require_prepared_environment_before_sdk_import(self):
         with patch.object(sys, 'platform', 'darwin'), patch.object(profiles, 'sdk') as sdk, \
@@ -1436,15 +1491,21 @@ class ItermProfiles(IsolatedTest):
         sdk = sys.modules['iterm2']
         preset_path = self.cache / 'themes/iterm2' / assets.ITERM_FILENAME
 
+        def pgrep(arguments, **kwargs):
+            return SimpleNamespace(returncode=0 if arguments == ITERM_PGREP else 1)
+
         def invoke(*arguments):
             with self.prepared_sdk(), patch.dict(os.environ, ZSHDATADIR=str(self.work)), \
                     patch.object(sys, 'argv', ['iterm2-apply-colors', *arguments]):
                 self.assertEqual(profiles.main(), 0, self.output.getvalue())
+            command.assert_called_once_with(ITERM_PGREP, stdin=subprocess.DEVNULL,
+                                            stdout=subprocess.DEVNULL, timeout=5)
+            command.reset_mock()
 
         with patch.object(sdk, 'Connection', Connection, create=True), \
                 patch.object(profiles.sys, 'platform', 'darwin'), \
                 patch.object(profiles.signal, 'signal'), \
-                patch.object(profiles.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+                patch.object(profiles.subprocess, 'run', side_effect=pgrep) as command, \
                 patch.object(assets, 'download', return_value=plistlib.dumps(preset())) as download, \
                 redirect_stdout(self.output), redirect_stderr(self.output):
             for arguments in (['--list'], ['--dry-run', '--guid', 'guid-1']):
