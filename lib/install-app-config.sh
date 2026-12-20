@@ -225,9 +225,10 @@ plan_app_configs() {
         0)
             plan_app_file "$atuin_source" "$atuin" || return 1
             atuin_target=$atuin
-            atuin_tool=$executable
             if [[ ${ATUIN_CONFIG_DIR+x} ]]; then
                 atuin_tool=$(atuin_direct_tool atuin) || atuin_tool=''
+            else
+                atuin_tool=$executable
             fi
             ;;
         1)
