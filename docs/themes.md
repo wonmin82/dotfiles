@@ -56,6 +56,9 @@ upstream licenses for [iTerm2](https://github.com/catppuccin/iterm/blob/main/LIC
   terminals keep the existing behavior. With no viable vivid cache, the
   Antidote-managed trapd00r bundle supplies its existing 256-color fallback.
   Removing vivid leaves the cache available for reuse after reinstallation.
+  Reading uses the same path and ownership checks as maintenance. A verified
+  HOME alias is supported. Links below HOME or along an external cache path,
+  unprotected directories and unsafe cache files leave the fallback in use.
 - **Overrides.** Set `LS_COLORS` in `~/.zshenv.local`, or set
   `DOTFILES_LS_COLORS_MODE=preserve` there to keep the inherited value even when
   it is empty or unset. An inherited, explicitly empty `LS_COLORS` also opts
@@ -167,6 +170,8 @@ The interactive filter applies a subset of colors only if the synthetic
 diff preserves text and line endings after removing ANSI controls. An
 effective setting such as line numbers can make the baseline filter add text.
 For that combination the original `--color-only` invocation remains in use.
+Dotfiles keeps the caller's line-number setting and delta's native
+end-of-stream behavior.
 Git system, personal, repository, worktree and included theme settings take
 precedence. Ambiguous Git config environment, `git -c`, `DELTA_FEATURES`
 and `BAT_THEME` variants keep the original invocation.
@@ -175,16 +180,27 @@ and `BAT_THEME` variants keep the original invocation.
 **bat and batcat.** Interactive Zsh commands, `bcat`, `bplain` and the
 Dotfiles fzf file preview can use built-in Mocha. The helper verifies the
 actual binary and checks for user theme, config and command-line options.
+The binary's diagnostic can establish its build-time system config path,
+including a custom prefix. Dotfiles rereads the known system and user config
+paths when deciding whether to apply Mocha. A diagnostic that omits the path
+or prints only existing file contents leaves native rendering in use.
 Custom bat theme assets and ambiguous options keep bat's own rendering.
 Other tools, explicit `command bat`, absolute-path calls, user functions
 and user fzf previews use their original execution path. Bat has no theme
-download or update target.
+download or update target. The Zsh shortcuts expand to the command chosen at
+startup, so later aliases or function definitions for that name retain their
+normal precedence.
 [bat configuration](https://github.com/sharkdp/bat#configuration-file)
 
 Both integrations check capabilities at the first eligible invocation.
 They reuse bounded local evidence for supported and unsupported behavior.
 Executable identity or asset changes invalidate that evidence. The original
 program still receives the input once when evidence is unavailable.
+The optional Python planner reads no command input. If Python cannot start,
+the helper is missing, or the result fails validation, the shell executes the
+original command with its existing arguments and execution rules. This
+preserves executable shell scripts without a shebang and the status of
+commands that fail after starting.
 
 ## Personal settings, migration and opt-out
 

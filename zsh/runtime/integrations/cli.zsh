@@ -9,17 +9,6 @@ function __dotfiles_bat()
 	fi
 }
 
-function __dotfiles_bat_shortcut()
-{
-	local bat_cmd=batcat
-	whence -p bat >/dev/null && bat_cmd=bat
-	if (( ${+functions[$bat_cmd]} )); then
-		"$bat_cmd" "$@"
-	else
-		__dotfiles_bat "$bat_cmd" "$@"
-	fi
-}
-
 () {
 	local bat_cmd fd_cmd init atuin_widget shortcut_keys keymap
 	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true
@@ -37,20 +26,15 @@ function __dotfiles_bat_shortcut()
 		bat_cmd=batcat
 	fi
 	if [[ -n $bat_cmd ]]; then
-		# Retain normal Zsh alias expansion for an existing user alias.
-		if (( ${+aliases[$bat_cmd]} )); then
-			whence bcat >/dev/null || alias bcat="$bat_cmd --paging=never"
-			whence bplain >/dev/null || alias bplain="$bat_cmd --plain --paging=never"
-		else
-			whence bcat >/dev/null || alias bcat='__dotfiles_bat_shortcut --paging=never'
-			whence bplain >/dev/null || alias bplain='__dotfiles_bat_shortcut --plain --paging=never'
-		fi
+		# Resolve aliases and functions when Zsh expands each shortcut.
+		whence bcat >/dev/null || alias bcat="$bat_cmd --paging=never"
+		whence bplain >/dev/null || alias bplain="$bat_cmd --plain --paging=never"
 	fi
-	if (( $+commands[bat] && ! $+aliases[bat] && ! $+functions[bat] )); then
-		function bat { __dotfiles_bat bat "$@"; }
+	if (( $+commands[bat] && ! $+functions[bat] )); then
+		function 'bat' { __dotfiles_bat bat "$@"; }
 	fi
-	if (( $+commands[batcat] && ! $+aliases[batcat] && ! $+functions[batcat] )); then
-		function batcat { __dotfiles_bat batcat "$@"; }
+	if (( $+commands[batcat] && ! $+functions[batcat] )); then
+		function 'batcat' { __dotfiles_bat batcat "$@"; }
 	fi
 
 	if (( $+commands[atuin] || $+commands[fzf] )) && zmodload zsh/zleparameter 2>/dev/null; then

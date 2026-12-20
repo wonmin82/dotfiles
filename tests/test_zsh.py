@@ -2077,6 +2077,74 @@ zstyle -a ':completion:x:y:-command-:anything' list-colors command_style || exit
         self.plugin_shell(verify)
         self.assertEqual(trace.read_bytes(), previous_calls)
 
+    def test_ls_colors_cache_path_policy(self):
+        data = self.home / 'data'
+        cache = data / 'cache/ls-colors'
+        cache.parent.mkdir(parents=True)
+        content = b'dotfiles vivid catppuccin-mocha v1\n24-bit di=0;38;2;1;2;3\n8-bit di=0;38;5;123\n'
+        cache.write_bytes(content)
+        cache.chmod(0o600)
+        vivid = self.mock_command('vivid', 'exit 90')
+        home_alias = self.root / 'home-alias'
+        home_alias.symlink_to(self.home)
+        middle = self.home / 'alias'
+        nested = self.home / 'nested'
+        shutil.copytree(data, nested / 'data')
+        middle.symlink_to(nested)
+        (self.home / 'data-alias').symlink_to(data)
+        cache_alias = self.home / 'cache-alias'
+        cache_alias.mkdir()
+        (cache_alias / 'cache').symlink_to(cache.parent)
+        unsafe = self.home / 'unsafe'
+        shutil.copytree(data / 'cache', unsafe / 'data/cache')
+        unsafe.chmod(0o777)
+        shell = '''
+source "$1"
+builtin zmodload -Fa zsh/terminfo -p:terminfo
+typeset -gA terminfo=(colors 256)
+ZSHDATADIR=$2
+LS_COLORS=di=33
+if [[ -n $TEST_FOREIGN ]]; then
+    zmodload zsh/stat
+    zstat() {
+        builtin zstat "$@" || return
+        if [[ ${@: -1} == "$TEST_FOREIGN" || ( $TEST_FOREIGN == file && $* == *" -f "* ) ]]; then
+            info[uid]=$((EUID + 1))
+        fi
+    }
+fi
+__dotfiles_finalize_ls_colors
+print -r -- "$LS_COLORS"
+'''
+
+        def expect(location, value, *, home=self.home, foreign=''):
+            self.env.update(HOME=str(home), TEST_FOREIGN=str(foreign))
+            result = self.run_command([self.zsh, '-dfc', shell, 'cache',
+                                       str(ROOT / 'zsh/runtime/terminal/colors.zsh'), str(location)])
+            self.assertEqual(result.stdout.strip(), value)
+            self.assertEqual(result.stderr, '')
+
+        expect(data, 'di=0;38;5;123')
+        expect(home_alias / 'data', 'di=0;38;5;123', home=home_alias)
+        expect(data, 'di=0;38;5;123', home=home_alias)
+        for location in (middle / 'data', self.home / 'data-alias', cache_alias, unsafe / 'data'):
+            with self.subTest(path=location):
+                expect(location, 'di=33')
+        expect(data, 'di=33', foreign=data)
+        expect(data, 'di=33', foreign='file')
+        original = cache.with_name('original')
+        cache.rename(original)
+        cache.symlink_to(original)
+        expect(data, 'di=33')
+        cache.unlink()
+        os.link(original, cache)
+        expect(data, 'di=33')
+        cache.unlink()
+        original.rename(cache)
+        vivid.unlink()
+        expect(data, 'di=33')
+        self.assertEqual(cache.read_bytes(), content)
+
     def test_theme_maintenance_preserves_required_failures_and_interruption(self):
         self.isolate_maintenance()
         setup = """
@@ -2870,7 +2938,7 @@ __dotfiles_uv_completions
 [[ ${_comps[uv]} == _files && ${_comps[uvx]} == _files ]] || exit 12
 [[ $widgets[fzf-history-widget] == user:fzf_fixture ]] || exit 13
 [[ $(bindkey -M emacs '^R') == *atuin-search ]] || exit 14
-[[ $aliases[ell] == eza* && $aliases[bcat] == __dotfiles_bat_shortcut* ]] || exit 15
+[[ $aliases[ell] == eza* && $aliases[bcat] == 'bat --paging=never' ]] || exit 15
 '''])
         (self.home / '.zshenv.local').write_text("""
 builtin zmodload -Fa zsh/terminfo -p:terminfo
@@ -2912,6 +2980,67 @@ print -r -- "$FZF_CTRL_T_OPTS"
 (( ! $+functions[z] && ! $+aliases[bcat] )) || exit 11
 [[ $(bindkey -M emacs '^R') != *atuin-search ]] || exit 12
 '''])
+
+    def test_bat_shortcuts_preserve_zsh_alias_and_function_priority(self):
+        cli = ROOT / 'zsh/runtime/integrations/cli.zsh'
+        first = self.mock_command('bat', 'printf "raw <%s>\n" "$*"')
+        replacement = self.work / 'replacement'
+        replacement.mkdir()
+        replaced = replacement / 'bat'
+        replaced.write_text('#!/bin/sh\nprintf "replacement <%s>\\n" "$*"\n')
+        replaced.chmod(0o755)
+        self.env.update(REPLACEMENT=str(replacement), RAW_BAT=str(first))
+        script = self.fixtures / 'bat-shortcuts.zsh'
+        script.write_text('''
+rehash
+alias bat='print -r -- early'
+source "$1"
+bcat one
+alias bat='print -r -- late'
+bat one
+bcat two
+bplain three
+unalias bat
+bcat four
+function bat { print -r -- "user-fn $*" }
+bplain five
+function bat { print -r -- "new-fn $*" }
+bcat six
+command bat direct
+"$RAW_BAT" absolute
+unfunction bat
+path=("$REPLACEMENT" "$path[@]")
+bcat seven
+''')
+        result = self.run_command([self.zsh, '-dfi', str(script), str(cli)])
+        self.assertEqual(result.stdout.splitlines(), [
+            'early --paging=never one', 'late one', 'late --paging=never two',
+            'late --plain --paging=never three', 'raw <--paging=never four>',
+            'user-fn --plain --paging=never five', 'new-fn --paging=never six',
+            'raw <direct>', 'raw <absolute>', 'replacement <--paging=never seven>',
+        ])
+        self.mock_command('batcat', 'printf "batcat <%s>\n" "$*"')
+        for both in (True, False):
+            if not both:
+                first.unlink()
+            script.write_text('''
+rehash
+function bcat { print -r -- "user bcat $*" }
+alias bplain='print -r -- user-bplain'
+source "$1"
+bcat one
+bplain two
+unfunction bcat
+unalias bplain
+source "$1"
+bcat three
+batcat four
+''')
+            result = self.run_command([self.zsh, '-dfi', str(script), str(cli)])
+            self.assertEqual(result.stdout.splitlines(), [
+                'user bcat one', 'user-bplain two',
+                ('raw' if both else 'batcat') + ' <--paging=never three>', 'batcat <four>',
+            ])
 
     def test_base_paths_keep_inherited_order_without_startup_writes(self):
         local, go = self.user_paths()
@@ -5392,7 +5521,7 @@ ls -d . && cat note
         result = self.run_command([self.zsh, '-dic', script, 'startup', str(later)])
         python = f'{tools}/bin/python3'
         self.assertEqual(result.stdout.splitlines(), [
-            f'{python} eza -lh --group-directories-first __dotfiles_bat_shortcut --paging=never user:fzf_fixture',
+            f'{python} eza -lh --group-directories-first bat --paging=never user:fzf_fixture',
             f'0 0 0 {python}', './', 'plain text', 'keys and widgets unchanged'])
         self.assertEqual((self.home / 'wrapper-trace').read_text(), f'{python}\n')
         trace = (self.home / 'startup-trace').read_text().split()

@@ -315,6 +315,7 @@ fi
         self.assertFalse(pagers.capability(path, ('replacement',), check))
         self.assertFalse(pagers.capability(path, ('replacement',), check))
         path.write_text('invalid')
+        self.assertFalse(pagers.capability(path, ('replacement',), check))
         self.assertTrue(pagers.capability(path, ('replacement',), check))
         self.assertEqual(len(calls), 3)
         self.assertEqual(list(path.parent.iterdir()), [path])
@@ -369,6 +370,159 @@ exit 39
         interrupted = subprocess.run(['/bin/sh', str(helper), 'delta'],
                                      env=self.env, input=exact, capture_output=True, timeout=5)
         self.assertEqual(interrupted.returncode, -15)
+
+    def test_optional_pager_planner_failures_execute_once(self):
+        helper = ROOT / 'common/pager-colors.sh'
+        installed = self.home / '.dotfiles'
+        installed.mkdir()
+        for name in ('pager_colors.py', 'theme_assets.py'):
+            shutil.copyfile(ROOT / 'zsh/runtime/commands' / name, installed / name)
+        trace = self.fixtures / 'executions'
+        self.env['TRACE'] = str(trace)
+        data = b'unchanged without a final newline'
+        for name in ('delta', 'bat'):
+            self.mock_command(name, r'''
+printf '%s\0' "$@" >> "$TRACE"
+cat
+printf 'original stderr\n' >&2
+exit 39
+''')
+            cmd = ['/bin/sh', str(helper), name, '--', "-a 'quote'\nline", '']
+            for python_body in (None, 'exit 71', 'exit 126',
+                                'printf "dotfiles-mocha-v1\n--pager=bad\nend\n"',
+                                'printf "dotfiles-mocha-v1\n--theme=Catppuccin Mocha\n"'):
+                with self.subTest(name=name, python=python_body):
+                    python = self.bin / 'python3'
+                    python.unlink(missing_ok=True)
+                    if python_body:
+                        self.mock_command('python3', '[[ $MISE_AUTO_INSTALL == false && $MISE_OFFLINE == true ]]\n'
+                                          'if read -r line; then exit 98; fi\n' + python_body)
+                    trace.write_bytes(b'')
+                    result = subprocess.run(cmd, env=self.env, input=data, capture_output=True, timeout=5)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (39, data, b'original stderr\n'))
+                    self.assertEqual(trace.read_bytes(), b"--\0-a 'quote'\nline\0\0")
+            self.mock_command('python3', 'printf python >> "$TRACE"; exit 71')
+            for mode in ('off', 'unknown'):
+                trace.write_bytes(b'')
+                env = dict(self.env, **{f'DOTFILES_{name.upper()}_THEME_MODE': mode})
+                result = subprocess.run(cmd, env=env, input=data, capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stdout), (39, data))
+                self.assertEqual(trace.read_bytes(), b"--\0-a 'quote'\nline\0\0")
+            options = (['--dark', '--syntax-theme=Catppuccin Mocha',
+                        '--plus-style=syntax #123456', '--minus-style=syntax #654321']
+                       if name == 'delta' else ['--theme=Catppuccin Mocha'])
+            records = ['dotfiles-mocha-v1', *options, 'end']
+            self.mock_command('python3', 'printf "%s\\n" ' + ' '.join(f"'{word}'" for word in records))
+            trace.write_bytes(b'')
+            result = subprocess.run(cmd, env=self.env, input=data, capture_output=True, timeout=5)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (39, data, b'original stderr\n'))
+            self.assertEqual(trace.read_bytes(), b''.join(word.encode() + b'\0' for word in options) +
+                             b"--\0-a 'quote'\nline\0\0")
+            (self.bin / 'python3').unlink()
+
+    def test_posix_fallback_preserves_path_and_wrapper_execution(self):
+        installed = self.home / '.dotfiles'
+        installed.mkdir()
+        for name in ('pager_colors.py', 'theme_assets.py'):
+            shutil.copyfile(ROOT / 'zsh/runtime/commands' / name, installed / name)
+        (self.bin / 'python3').symlink_to(sys.executable)
+        later = self.work / 'later'
+        later.mkdir()
+        original = later / 'original'
+        target = self.bin / 'delta'
+        helper = ROOT / 'common/pager-colors.sh'
+        body = 'printf "%s\\0" "$@"; cat; exit 41\n'
+        for kind in ('native', 'script', 'no shebang', 'symlink', 'hard link',
+                     'relative PATH', 'mise shim', 'non-executable', 'missing', 'module failure'):
+            with self.subTest(kind=kind):
+                env = self.env.copy()
+                target.unlink(missing_ok=True)
+                original.unlink(missing_ok=True)
+                original.write_text(body)
+                original.chmod(0o755)
+                if kind == 'native':
+                    shutil.copyfile(self.require_command('cat'), target)
+                    target.chmod(0o755)
+                elif kind == 'script':
+                    target.write_text('#!/bin/sh\n' + body)
+                    target.chmod(0o755)
+                elif kind in ('symlink', 'relative PATH'):
+                    target.symlink_to(original)
+                    if kind == 'relative PATH':
+                        env['PATH'] = '../bin:' + str(self.bin)
+                elif kind == 'hard link':
+                    os.link(original, target)
+                elif kind == 'mise shim':
+                    shims = later / 'shims'
+                    shims.mkdir()
+                    (shims / 'delta').symlink_to(original)
+                    env['PATH'] = f'{shims}:{self.bin}'
+                elif kind != 'missing':
+                    target.write_text(body)
+                    target.chmod(0o600 if kind == 'non-executable' else 0o755)
+                    if kind == 'module failure':
+                        (installed / 'pager_colors.py').write_text('raise ImportError("fixture")\n')
+                arguments = ['delta'] if kind == 'native' else ['delta', "file 'with'\nspaces", '']
+                expected = subprocess.run(['/bin/sh', '-c', 'exec "$@"', str(helper), *arguments],
+                                          cwd=self.work, env=env, input=b'no newline',
+                                          capture_output=True, timeout=5)
+                result = subprocess.run(['/bin/sh', str(helper), *arguments], cwd=self.work,
+                                        env=env, input=b'no newline', capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stdout),
+                                 (expected.returncode, expected.stdout))
+                if kind not in ('missing', 'non-executable'):
+                    self.assertEqual(result.stderr, expected.stderr)
+
+    def test_bat_system_config_diagnosis_is_cached_and_reread(self):
+        user = self.xdg / 'config/bat/config'
+        user.parent.mkdir(parents=True)
+        user.write_text('--paging=never\n')
+        cache_dir = self.xdg / 'cache/bat'
+        expected = ['--theme=Catppuccin Mocha']
+        for index, (report, discoverable) in enumerate((
+                ('/etc/bat/config', True), (str(self.fixtures / 'prefix/bat/config'), True),
+                ('relative/bat/config', False), (None, False))):
+            with self.subTest(system_path=report):
+                # The /etc case validates the diagnostic but reads a fixture.
+                system = self.fixtures / f'prefix-{index}/bat/config'
+                system.parent.mkdir(parents=True)
+                calls = []
+
+                def probe(argv, **kwargs):
+                    option = argv[1:]
+                    calls.append(option)
+                    if option == ['--no-config', '--diagnostic']:
+                        if report is None:
+                            return b'Diagnostic unavailable\n'
+                        return ("bat diagnostic\n#### System Config file\n\n"
+                                f"Could not read contents of '{report}': "
+                                "No such file or directory (os error 2).\n\n#### Config file\n").encode()
+                    if option == ['--config-file']:
+                        return os.fsencode(user) + b'\n'
+                    if option == ['--cache-dir']:
+                        return os.fsencode(cache_dir) + b'\n'
+                    if option == ['--no-config', '--list-themes']:
+                        return b'Catppuccin Mocha\n'
+                    return b'\x1b[31mprint("dotfiles")\x1b[0m\n'
+
+                read = pagers.bat_config_identity
+                def config_identity(path):
+                    return read(system if str(path) == report else path)
+
+                target = ('/bin/bat', '/bin/bat', index)
+                with patch.object(pagers, 'probe', probe), patch.object(pagers, 'bat_config_identity', config_identity):
+                    for _ in range(2):
+                        self.assertEqual(pagers.bat_colors('bat', target, [], self.home, self.cache),
+                                         expected if discoverable else [])
+                    self.assertEqual(calls.count(['--no-config', '--diagnostic']), 1)
+                    if discoverable:
+                        system.write_text('--theme=TwoDark\n')
+                        self.assertEqual(pagers.bat_colors('bat', target, [], self.home, self.cache), [])
+                        system.unlink()
+                        self.assertEqual(pagers.bat_colors('bat', target, [], self.home, self.cache), expected)
+                        self.assertEqual(calls.count(['--no-config', '--diagnostic']), 1)
 
     def test_priority_is_rechecked_for_git_and_bat(self):
         command = self.bin / 'git'

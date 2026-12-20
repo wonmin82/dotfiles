@@ -75,6 +75,8 @@ def work_counts(fixture, result):
         'widgets_and_keypad': r'(?:add-zle-hook-widget |zle -(?:N|C) )',
         'hook_registrations': r'add-zsh-hook (?:precmd|chpwd) ',
         'maintenance_or_external_changes': r'(?:command )?(?:zsh -df|curl |wget |git |sudo |brew |vivid |delta |bat |batcat )',
+        'theme_capability_probes': r'(?:command )?(?:(?:/bin/sh )?[^ ]*pager-colors\.sh |'
+                                   r'(?:vivid|delta|bat|batcat) .*--(?:version|list-themes|diagnostic)\b)',
     }
     counts = {key: sum(bool(re.match(pattern, command)) for command in commands)
               for key, pattern in patterns.items()}
@@ -217,6 +219,7 @@ def compare(fixture, baseline, vivid=None):
             fixture.assertEqual(counts['candidate']['compinit'], 1)
             fixture.assertEqual(counts['candidate']['external_commands']['cksum'], 1)
             fixture.assertEqual(counts['candidate']['maintenance_or_external_changes'], 0)
+            fixture.assertEqual(counts['candidate']['theme_capability_probes'], 0)
 
 
 def main():

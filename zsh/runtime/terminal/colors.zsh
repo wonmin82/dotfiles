@@ -67,24 +67,88 @@ function __dotfiles_restore_ls_colors()
 	unset _dotfiles_ls_colors_type _dotfiles_ls_colors_value
 }
 
+function __dotfiles_ls_path()
+{
+	# The caller retains the identities for a second walk after opening.
+	local current=$1 remainder=$2 aliases=$3 next target
+	local -a pending=("${(@s:/:)remainder}")
+	while (( ${#pending} )); do
+		next=$pending[1]
+		shift pending
+		[[ -n $next && $next != . ]] || continue
+		next=${current%/}/$next
+		zstat -L -H info -- "$next" || return 1
+		local identity="${info[device]}:${info[inode]}:${info[uid]}:${info[mode]}"
+		(( info[uid] == 0 || info[uid] == EUID )) || return 1
+		case $(( info[mode] & 8#170000 )) in
+			($(( 8#120000 )))
+				(( aliases > 0 )) && [[ -n $info[link] && $info[link] != *[[:cntrl:]]* ]] || return 1
+				(( --aliases ))
+				directories[$next]="$identity:$info[link]"
+				target=$info[link]
+				[[ $target == /* ]] || target=${current%/}/$target
+				target=${target:a}
+				pending=("${(@s:/:)target}" "${pending[@]}")
+				current=/
+				;;
+			($(( 8#040000 )))
+				(( !(info[mode] & 8#022) || (info[uid] == 0 && info[mode] & 8#1000) )) || return 1
+				directories[$next]="$identity:"
+				current=$next
+				;;
+			(*) return 1 ;;
+		esac
+	done
+	zstat -L -H info -- "$current" || return 1
+	(( info[uid] == EUID && !(info[mode] & 8#022) )) || return 1
+	REPLY=$current
+}
+
 function __dotfiles_read_ls_colors()
 {
 	emulate -L zsh
 	local LC_ALL=C
-	local cache=$ZSHDATADIR/cache/ls-colors header rgb indexed extra fd REPLY
-	local -A info
-	[[ -f $cache && ! -L $cache && ! -L ${cache:h} && ! -L $ZSHDATADIR ]] || return 1
+	local cache home home_lexical data=$ZSHDATADIR header rgb indexed payload count fd REPLY path identity
+	local -A info directories
 	zmodload zsh/system && zmodload zsh/stat || return 1
+	for path in "$HOME" "$data"; do
+		[[ $path == /* && $path != //* && /$path/ != */../* && $path != *[[:cntrl:]]* ]] || return 1
+	done
+	__dotfiles_ls_path / "$HOME" 16 2>/dev/null || return 1
+	home=$REPLY
+	# Only the verified HOME prefix may be substituted with its canonical path.
+	path=$HOME
+	home_lexical=${path:a}
+	data=${data:a}
+	if [[ $data == "$home_lexical" || $data == "$home_lexical/"* ]]; then
+		__dotfiles_ls_path "$home" "${data#"$home_lexical"}/cache" 0 2>/dev/null || return 1
+	else
+		__dotfiles_ls_path / "$data/cache" 0 2>/dev/null || return 1
+	fi
+	cache=$REPLY/ls-colors
 	sysopen -r -o nofollow,nonblock,cloexec -u fd -- "$cache" 2>/dev/null || return 1
 	{
 		zstat -H info -f "$fd" || return 1
 		(( (info[mode] & 8#177777) == 8#100600 && info[uid] == EUID &&
 		   info[nlink] == 1 && info[size] > 0 && info[size] <= 131072 )) || return 1
-		IFS= read -ru "$fd" header && IFS= read -ru "$fd" rgb && IFS= read -ru "$fd" indexed || return 1
-		if IFS= read -ru "$fd" extra || [[ -n $extra ]]; then return 1; fi
+		identity="${info[device]}:${info[inode]}:${info[uid]}:${info[mode]}:${info[nlink]}:${info[size]}:${info[mtime]}:${info[ctime]}"
+		sysread -c count -s 131073 -i "$fd" payload || return 1
+		(( count == info[size] )) || return 1
+		zstat -L -H info -- "$cache" 2>/dev/null || return 1
+		[[ $identity == "${info[device]}:${info[inode]}:${info[uid]}:${info[mode]}:${info[nlink]}:${info[size]}:${info[mtime]}:${info[ctime]}" ]] || return 1
+		for path in "${(@k)directories}"; do
+			zstat -L -H info -- "$path" 2>/dev/null || return 1
+			[[ $directories[$path] == "${info[device]}:${info[inode]}:${info[uid]}:${info[mode]}:$info[link]" ]] || return 1
+		done
 	} always {
 		exec {fd}<&-
 	}
+	header=${payload%%$'\n'*}
+	payload=${payload#*$'\n'}
+	rgb=${payload%%$'\n'*}
+	indexed=${payload#*$'\n'}
+	[[ $indexed == *$'\n' ]] || return 1
+	indexed=${indexed%$'\n'}
 	[[ $header == 'dotfiles vivid catppuccin-mocha v1' &&
 	   $rgb == '24-bit '* && $indexed == '8-bit '* ]] || return 1
 	rgb=${rgb#* } indexed=${indexed#* }

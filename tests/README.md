@@ -200,8 +200,17 @@ Git configuration and pseudo terminals.
 ```sh
 python3 -B tests/atuin_theme_acceptance.py /absolute/path/to/atuin
 python3 -B tests/pager_theme_acceptance.py --delta /absolute/path/to/delta \
-    --bat /absolute/path/to/bat --benchmark
+    --bat /absolute/path/to/bat --benchmark --baseline REVIEWED_GIT_REVISION
 ```
+
+The pager check records Git's actual managed filter input and output,
+requires Mocha options and RGB output in `git add -p`, and inspects the
+staged hunk. It also exercises the existing line-number fallback and
+compares terminated and unterminated input with native delta. The benchmark
+compares disposable copies of the baseline and current helpers. It reports
+direct, first automatic, repeated automatic, opt-out and user-override
+timings, plus separate probe counts. The fzf measurement times the preview
+child command.
 
 The Atuin GitHub workflow acquires official historical releases for applicable
 pull requests and manual runs. Weekly runs resolve and test the latest stable.

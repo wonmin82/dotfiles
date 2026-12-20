@@ -1,9 +1,12 @@
 """Verify real delta/bat behavior and optionally time the same in-scope entry points."""
 
 import argparse
+from collections import Counter
 import errno
+import json
 import os
 from pathlib import Path
+import platform
 import pty
 import re
 import select
@@ -12,6 +15,7 @@ import statistics
 import subprocess
 import sys
 import time
+import textwrap
 
 from support import IsolatedTest, ROOT
 
@@ -26,6 +30,7 @@ FEATURE = b'''[delta "catppuccin-mocha"]
 \tplus-style = "syntax #123456"
 \tsyntax-theme = "Catppuccin Mocha"
 '''
+SAMPLES = 15
 
 
 def tty_run(argv, cwd, env):
@@ -62,6 +67,71 @@ def tty_run(argv, cwd, env):
         if slave is not None:
             os.close(slave)
         os.close(master)
+
+
+def benchmark(fixture, args, helper, cache, run, cases):
+    paths = ('common/pager-colors.sh', 'zsh/runtime/commands/pager_colors.py',
+             'zsh/runtime/commands/theme_assets.py')
+    sources = {'candidate': [(ROOT / path).read_bytes() for path in paths]}
+    if args.baseline:
+        git = shutil.which('git', path=os.defpath)
+        sources['baseline'] = [
+            subprocess.check_output([git, 'show', f'{args.baseline}:{path}'],
+                                    cwd=ROOT, env=fixture.env, timeout=8)
+            for path in paths
+        ]
+    trace = fixture.fixtures / 'probe-counts'
+    instrumentation = textwrap.dedent('''
+
+        import os as _os
+        _record_path = _os.environ.get('DOTFILES_TEST_PROBES')
+        if _record_path:
+            with open(_record_path, 'a') as _observations:
+                _observations.write('Python planner\\n')
+            _native_probe = probe
+
+            def probe(argv, **kwargs):
+                with open(_record_path, 'a') as observations:
+                    observations.write(Path(argv[0]).name + ' ' + argv[1] + '\\n')
+                return _native_probe(argv, **kwargs)
+    ''').encode()
+
+    def install(files, extra=b''):
+        for path, content in zip(paths, files):
+            name = Path(path).name
+            (helper.parent / name).write_bytes(content + (extra if name == 'theme_assets.py' else b''))
+
+    print(f'{platform.platform()} / {SAMPLES} samples per condition / baseline {args.baseline or "none"}')
+    print(run(['delta', '--version']).decode().strip(), '/', run(['bat', '--version']).decode().strip())
+    for label, command, data, observation in cases:
+        is_delta = command[0] == 'delta'
+        direct = [*command] if command[0] != 'bat-preview' else ['bat', *command[1:]]
+        managed = ['/bin/sh', str(helper), *command]
+        mode = 'DOTFILES_DELTA_THEME_MODE' if is_delta else 'DOTFILES_BAT_THEME_MODE'
+        fallback = {'GIT_CONFIG_COUNT': '0'} if is_delta else {'BAT_THEME': 'TwoDark'}
+        steps = (('direct', direct, {}), ('first', managed, {}), ('repeat', managed, {}),
+                 ('off', managed, {mode: 'off'}), ('fallback', managed, fallback))
+        observation_file = cache / 'themes' / (observation + '.capability')
+        elapsed = {(version, key): [] for version in sources for key, _, _ in steps}
+        for sample in range(SAMPLES):
+            versions = list(sources.items())
+            for version, files in versions if sample % 2 else reversed(versions):
+                install(files)
+                observation_file.unlink(missing_ok=True)
+                for key, argv, overrides in steps:
+                    start = time.monotonic_ns()
+                    run(argv, data, **overrides)
+                    elapsed[version, key].append((time.monotonic_ns() - start) / 1e6)
+        for version, files in sources.items():
+            install(files, instrumentation)
+            observation_file.unlink(missing_ok=True)
+            print(f'{label} {version}  ' + '  '.join(
+                f'{key}={statistics.median(elapsed[version, key]):.2f}' for key, _, _ in steps))
+            for key, argv, overrides in steps:
+                trace.unlink(missing_ok=True)
+                run(argv, data, DOTFILES_TEST_PROBES=str(trace), **overrides)
+                counts = Counter(trace.read_text().splitlines()) if trace.exists() else {}
+                print(f'  {key}: {dict(counts)}')
 
 
 def exercise(fixture, args):
@@ -116,15 +186,95 @@ def exercise(fixture, args):
     pager_cache = cache / 'themes/delta-pager.capability'
     assert b'true' in pager_cache.read_bytes(), 'real pager did not support the candidate'
 
-    # Test the real managed filter on Git's diff, then exercise Git's consumer.
+    # Check standalone rendering on the same diff before instrumenting Git's call.
     diff = git('diff', '--no-color')
-    processed = run(['/bin/sh', str(helper), 'delta', '--color-only'], diff)
+    invocation = ['/bin/sh', str(helper), 'delta', '--color-only']
+    explicit = ['delta', *assets.delta_arguments(FEATURE, True), '--color-only']
+    processed = run(invocation, diff)
     assert b'\x1b[' in processed and ANSI.sub(b'', processed) == diff
-    assert b'true' in (cache / 'themes/delta-filter.capability').read_bytes()
-    git('add', '-p', data=b'y\nn\n')
+    assert processed == run(explicit, diff)
+    without_newline = diff.removesuffix(b'\n')
+    for data in (diff, without_newline):
+        themed = run(invocation, data)
+        baseline = run(['delta', '--color-only'], data)
+        # Native delta can normalize unterminated input. The helper must
+        # preserve the executable's existing end-of-stream behavior.
+        assert ANSI.sub(b'', themed) == ANSI.sub(b'', baseline)
+        assert themed.endswith(b'\n') == baseline.endswith(b'\n')
+    observation = cache / 'themes/delta-filter.capability'
+    assert json.loads(observation.read_bytes())['compatible'] is True
+
+    # Keep Git's installed diffFilter value intact. This adapter records its
+    # actual stdin, stdout and final exec while forwarding the native bytes.
+    actual = helper.with_name('pager-colors-real.sh')
+    helper.rename(actual)
+    capture = fixture.fixtures / 'capture-filter.py'
+    capture.write_text(textwrap.dedent('''
+        import os, subprocess, sys
+        from pathlib import Path
+
+        records = Path(os.environ['CAPTURE_DIR'])
+        data = sys.stdin.buffer.read()
+        result = subprocess.run(['/bin/sh', '-x', str(Path(sys.argv[1]).with_name('pager-colors-real.sh')),
+                                 *sys.argv[2:]], input=data, capture_output=True)
+        with (records / 'calls').open('a') as stream:
+            stream.write(' '.join(sys.argv[2:]) + '\\n')
+        (records / 'input').write_bytes(data)
+        (records / 'output').write_bytes(result.stdout)
+        (records / 'trace').write_bytes(result.stderr)
+        sys.stdout.buffer.write(result.stdout)
+        sys.exit(result.returncode)
+    '''))
+    helper.write_text('#!/bin/sh\nexec python3 -IB "$CAPTURE_SCRIPT" "$0" "$@"\n')
+    git('config', '--local', 'color.ui', 'always')
+    capture_env = dict(CAPTURE_SCRIPT=str(capture), CAPTURE_DIR=str(fixture.fixtures))
+    prompt = git('add', '-p', data=b'y\nn\n', **capture_env)
+    assert (fixture.fixtures / 'calls').read_text() == 'delta --color-only\n'
+    traced = (fixture.fixtures / 'trace').read_bytes()
+    executed = [line for line in traced.splitlines() if line.startswith(b'+ exec delta ')]
+    assert len(executed) == 1 and b'--syntax-theme=Catppuccin Mocha' in executed[0], traced
+    actual_input = (fixture.fixtures / 'input').read_bytes()
+    actual_output = (fixture.fixtures / 'output').read_bytes()
+    assert actual_input.endswith(b'\n') and actual_output.endswith(b'\n')
+    assert ANSI.sub(b'', actual_output) == ANSI.sub(b'', actual_input)
+    assert actual_output == run(explicit, actual_input)
+    assert b'48;2;18;52;86' in actual_output and b'48;2;18;52;86' in prompt
     index = git('show', ':lines.py')
     assert b'print("staged")' in index and b'print("unstaged")' not in index
     assert b'print("unstaged")' in git('diff', '--no-color')
+
+    # Revisit the same cached filter after restoring managed line numbers.
+    # It must run Git's original filter arguments on both attempts.
+    personal.write_text('')
+    for _ in range(2):
+        git('add', '-p', data=b'q\n', **capture_env)
+        assert json.loads(observation.read_bytes())['compatible'] is False
+        traced = (fixture.fixtures / 'trace').read_bytes()
+        assert [line for line in traced.splitlines() if line.startswith(b'+ exec delta ')] == [
+            b'+ exec delta --color-only',
+        ], traced
+        actual_input = (fixture.fixtures / 'input').read_bytes()
+        actual_output = (fixture.fixtures / 'output').read_bytes()
+        assert actual_output == run(['delta', '--color-only'], actual_input)
+    personal.write_text('[delta]\n    line-numbers = false\n')
+    run(['/bin/sh', str(actual), 'delta', '--color-only'], diff)
+    compatible = observation.read_bytes()
+    assert json.loads(compatible)['compatible'] is True
+    delta = fixture.bin / 'delta'
+    delta.unlink()
+    fixture.mock_command('delta', '[[ $* == --color-only ]] || exit 98\nexec cat')
+    git('add', '-p', data=b'q\n', **capture_env)
+    traced = (fixture.fixtures / 'trace').read_bytes()
+    assert [line for line in traced.splitlines() if line.startswith(b'+ exec delta ')] == [
+        b'+ exec delta --color-only',
+    ], traced
+    assert (fixture.fixtures / 'output').read_bytes() == (fixture.fixtures / 'input').read_bytes()
+    assert observation.read_bytes() == compatible
+    delta.unlink()
+    delta.symlink_to(Path(args.delta).resolve(strict=True))
+    assert (fixture.fixtures / 'calls').read_text().splitlines() == ['delta --color-only'] * 4
+    helper.unlink()
+    actual.rename(helper)
 
     odd = repo / "-file with 'quote'\nand space.py"
     odd.write_text('print("fixture")\n')
@@ -143,28 +293,16 @@ def exercise(fixture, args):
     assert run(['/bin/sh', str(helper), 'delta'], diff) == diff
     real.unlink()
     real.symlink_to(Path(args.delta).resolve(strict=True))
-    print('Native delta pager, exact color-only output, Git staging, bat/batcat and preview verified')
+    print('Native delta pager, Git-consumed themed and fallback filters, index staging, bat/batcat and preview verified')
 
     if args.benchmark:
-        print('Medians in milliseconds over 15 invocations per condition')
-        for label, command, data, observation in (
+        benchmark(fixture, args, helper, cache, run, (
             ('delta pager', ['delta'], diff, 'delta-pager'),
+            ('delta filter', ['delta', '--color-only'], diff, 'delta-filter'),
             ('bat', ['bat', *bat_args], None, 'bat'),
+            ('batcat', ['batcat', *bat_args], None, 'batcat'),
             ('fzf preview command', ['bat-preview', *bat_args], None, 'bat'),
-        ):
-            elapsed = {name: [] for name in ('original', 'first', 'repeat')}
-            observation_file = cache / 'themes' / (observation + '.capability')
-            direct = [*command] if command[0] != 'bat-preview' else ['bat', *command[1:]]
-            for _ in range(15):
-                observation_file.unlink(missing_ok=True)
-                steps = (('original', direct), ('first', ['/bin/sh', str(helper), *command]),
-                         ('repeat', ['/bin/sh', str(helper), *command]))
-                for key, argv in steps:
-                    start = time.monotonic_ns()
-                    run(argv, data)
-                    elapsed[key].append((time.monotonic_ns() - start) / 1e6)
-            print(label + '  ' + '  '.join(f'{key}={statistics.median(values):.2f}'
-                                           for key, values in elapsed.items()))
+        ))
 
 
 if __name__ == '__main__':
@@ -172,6 +310,7 @@ if __name__ == '__main__':
     parser.add_argument('--delta', required=True)
     parser.add_argument('--bat', required=True)
     parser.add_argument('--benchmark', action='store_true')
+    parser.add_argument('--baseline', help='Compare the named Git revision during the benchmark')
     options = parser.parse_args()
     fixture = IsolatedTest()
     try:

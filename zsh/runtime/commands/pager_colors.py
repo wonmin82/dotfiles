@@ -6,9 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import stat
-import sys
 import tempfile
 
 from theme_assets import (DELTA_FEATURE_PATH, DELTA_THEME, MAX_BYTES, ThemeError, absolute,
@@ -16,7 +14,7 @@ from theme_assets import (DELTA_FEATURE_PATH, DELTA_THEME, MAX_BYTES, ThemeError
                           fingerprint, home_relative, isolated_probe_env, probe, publish, theme_cache)
 
 
-CAPABILITY_SCHEMA = 1
+CAPABILITY_SCHEMA = 2
 FUNCTIONAL_DELTA = {'navigate', 'line-numbers', 'side-by-side'}
 RENDERING_BAT_OPTIONS = {
     '--binary', '--chop-long-lines', '--color', '--decorations', '--diff', '--diff-context',
@@ -66,22 +64,36 @@ def installed_executable(name):
     return (str(path), str(real), fingerprint(info))
 
 
-def capability(path, context, check):
-    """Keep one positive or negative observation for each entry point."""
-    signature = hashlib.sha256(repr((CAPABILITY_SCHEMA, context)).encode()).hexdigest()
+def capability_signature(context):
+    return hashlib.sha256(repr((CAPABILITY_SCHEMA, context)).encode()).hexdigest()
+
+
+def read_capability(path):
     existing = cached(path)
     if existing is not None:
         try:
             record = json.loads(existing)
-            if (isinstance(record, dict) and set(record) == {'identity', 'compatible'} and
-                    record['identity'] == signature and type(record['compatible']) is bool):
-                return record['compatible']
+            if isinstance(record, dict) and type(record.get('compatible')) is bool:
+                return record
         except (ValueError, UnicodeError, RecursionError):
             pass
-    supported = check()
-    record = {'identity': signature, 'compatible': bool(supported)}
+        return None
+    return {}
+
+
+def save_capability(path, record):
     publish(path, (json.dumps(record, sort_keys=True) + '\n').encode('ascii'))
-    return supported
+
+
+def capability(path, context, check):
+    """Keep one positive or negative observation for each entry point."""
+    signature = capability_signature(context)
+    existing = read_capability(path)
+    if existing and existing.get('identity') == signature:
+        return existing['compatible']
+    supported = check()
+    save_capability(path, {'identity': signature, 'compatible': bool(supported)})
+    return existing is not None and supported
 
 
 def delta_functional():
@@ -163,6 +175,17 @@ def bat_rendering(arguments):
 
 
 def bat_config_identity(path):
+    # Detect an ambiguous or broken parent even when the leaf is absent.
+    for parent in path.parents:
+        try:
+            info = parent.stat()
+        except FileNotFoundError:
+            if parent.is_symlink():
+                return None
+            continue
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.geteuid()) or
+                info.st_mode & 0o022 and not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX)):
+            return None
     try:
         info = path.lstat()
     except FileNotFoundError:
@@ -188,6 +211,27 @@ def bat_config_identity(path):
     return fingerprint(info)
 
 
+def bat_system_config(tool):
+    # The bugreport names an absent system file. For a readable file it
+    # displays only contents, so that report cannot establish its location.
+    with tempfile.TemporaryDirectory() as temporary:
+        output = probe([tool, '--no-config', '--diagnostic'], cwd=temporary,
+                       env=dict(isolated_probe_env(temporary), LC_ALL='C', PATH=temporary))
+    if output is None or output.count(b'\n#### System Config file\n\n') != 1:
+        return None
+    report = output.split(b'\n#### System Config file\n\n', 1)[1]
+    match = re.match(rb"Could not read contents of '(/[^'\r\n]+)': "
+                     rb"No such file or directory \(os error 2\)\.\n\n#### Config file\n", report)
+    if match:
+        try:
+            path = absolute(os.fsdecode(match[1]))
+        except ThemeError:
+            return None
+        if path.name == 'config' and path.parent.name == 'bat':
+            return path
+    return None
+
+
 def bat_colors(name, target, arguments, home, cache):
     if (any(key.startswith('BAT_THEME') or key in ('BAT_OPTS', 'BAT_SYNTAXES')
             for key in os.environ) or not bat_rendering(arguments)):
@@ -202,8 +246,8 @@ def bat_colors(name, target, arguments, home, cache):
     if any(key in os.environ and not os.environ[key] for key in ('BAT_CONFIG_DIR', 'BAT_CONFIG_PATH',
                                                                  'BAT_CACHE_PATH')):
         return []
-    configs = tuple(bat_config_identity(path) for path in (Path('/etc/bat/config'), config_path))
-    if None in configs:
+    user_config = bat_config_identity(config_path)
+    if user_config is None:
         return []
     # A built custom cache can shadow built-ins. Keep the user's normal
     # resolution when it exists, including an unrecognized custom cache.
@@ -231,40 +275,40 @@ def bat_colors(name, target, arguments, home, cache):
             return bool(output and b'\x1b[' in output and
                         re.sub(rb'\x1b\[[0-9;]*m', b'', output) == sample)
 
-    context = (target, str(config_path), str(cache_dir), tuple(map(str, watched)), configs)
-    return ['--theme=' + DELTA_THEME] if capability(
-        cache / 'themes' / (name + '.capability'), context, check) else []
+    path = cache / 'themes' / (name + '.capability')
+    record = read_capability(path)
+    existing = record or {}
+    binary = capability_signature(target)
+    if existing.get('binary') == binary and 'system_config' in existing:
+        system_path = existing['system_config']
+        system_path = absolute(system_path) if isinstance(system_path, str) else None
+    else:
+        system_path = bat_system_config(target[1])
+    system_config = bat_config_identity(system_path) if system_path is not None else None
+    context = (binary, str(config_path), str(cache_dir), user_config, str(system_path), system_config)
+    signature = capability_signature(context)
+    if existing.get('identity') == signature:
+        supported = existing['compatible'] and system_config is not None
+    else:
+        supported = system_config is not None and check()
+        save_capability(path, {'binary': binary, 'system_config': str(system_path) if system_path else None,
+                               'identity': signature, 'compatible': supported})
+    return ['--theme=' + DELTA_THEME] if record is not None and supported else []
 
 
-def main(argv):
-    name, *arguments = argv
-    target, options = None, []
+def plan(argv):
+    selected, name, *arguments = argv
     try:
-        mode = 'DELTA' if name == 'delta' else 'BAT'
-        if os.environ.get(f'DOTFILES_{mode}_THEME_MODE', 'auto') == 'auto':
-            target = installed_executable(name)
-            if target is not None:
-                home = canonical_home()
-                cache = theme_cache(home)
-                options = (delta_colors(target, arguments, cache) if name == 'delta' else
-                           bat_colors(name, target, arguments, home, cache))
-                if options and installed_executable(name) != target:
-                    options = []
-    except (KeyError, OSError, ValueError, RuntimeError, RecursionError):
-        options = []
-
-    # Python ignores these signals. Restore the usual external command behavior.
-    for name_of_signal in ('SIGPIPE', 'SIGXFZ', 'SIGXFSZ'):
-        if signum := getattr(signal, name_of_signal, None):
-            signal.signal(signum, signal.SIG_DFL)
-    try:
-        if options:
-            os.execv(target[1], [name, *options, *arguments])
-        os.execvp(name, argv)
-    except OSError as error:
-        print(f'{name}: {error.strerror}', file=sys.stderr)
-        return 127 if isinstance(error, FileNotFoundError) else 126
-
-
-if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+        target = installed_executable(name)
+        if target is None or target[0] != selected:
+            return 1
+        home = canonical_home()
+        cache = theme_cache(home)
+        options = (delta_colors(target, arguments, cache) if name == 'delta' else
+                   bat_colors(name, target, arguments, home, cache))
+        if not options or installed_executable(name) != target:
+            return 1
+    except (KeyError, OSError, ValueError, RuntimeError):
+        return 1
+    print('dotfiles-mocha-v1', *options, 'end', sep='\n')
+    return 0
