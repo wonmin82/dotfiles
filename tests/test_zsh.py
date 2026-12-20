@@ -1971,7 +1971,7 @@ source "$ZDOTDIR/.zshrc" && LS_COLORS=child command zsh -dic '[[ $LS_COLORS == "
     def test_vivid_refresh_fallback_and_post_mise_selection(self):
         self.mock_antidote()
         (self.bin / 'python3').symlink_to(sys.executable)
-        cache = self.home / '.zsh_data/cache/ls-colors'
+        cache = self.xdg / 'cache/dotfiles/themes/vivid/ls-colors'
         local_config = self.home / '.zshenv.local'
         local_config.write_text("""
 builtin zmodload -Fa zsh/terminfo -p:terminfo
@@ -2078,8 +2078,9 @@ zstyle -a ':completion:x:y:-command-:anything' list-colors command_style || exit
         self.assertEqual(trace.read_bytes(), previous_calls)
 
     def test_ls_colors_cache_path_policy(self):
-        data = self.home / 'data'
-        cache = data / 'cache/ls-colors'
+        data = self.home / "cache 'override' #[]"
+        relative = 'dotfiles/themes/vivid/ls-colors'
+        cache = data / relative
         cache.parent.mkdir(parents=True)
         content = b'dotfiles vivid catppuccin-mocha v1\n24-bit di=0;38;2;1;2;3\n8-bit di=0;38;5;123\n'
         cache.write_bytes(content)
@@ -2089,26 +2090,33 @@ zstyle -a ':completion:x:y:-command-:anything' list-colors command_style || exit
         home_alias.symlink_to(self.home)
         other = self.root / 'other-home-parent'
         (other / 'subdir').mkdir(parents=True)
-        shutil.copytree(data, other / self.home.name / 'data')
+        shutil.copytree(data, other / self.home.name / data.name)
         (self.root / 'hop').symlink_to(other / 'subdir')
         ambiguous_home = self.root / 'ambiguous-home'
         ambiguous_home.symlink_to(f'hop/../{self.home.name}')
         middle = self.home / 'alias'
         nested = self.home / 'nested'
-        shutil.copytree(data, nested / 'data')
+        shutil.copytree(data, nested / data.name)
         middle.symlink_to(nested)
         (self.home / 'data-alias').symlink_to(data)
         cache_alias = self.home / 'cache-alias'
         cache_alias.mkdir()
-        (cache_alias / 'cache').symlink_to(cache.parent)
+        (cache_alias / 'dotfiles').symlink_to(data / 'dotfiles')
         unsafe = self.home / 'unsafe'
-        shutil.copytree(data / 'cache', unsafe / 'data/cache')
+        shutil.copytree(data, unsafe / data.name)
         unsafe.chmod(0o777)
+        external = self.xdg / 'external cache'
+        shutil.copytree(data, external)
+        shutil.copytree(data, self.home / '.cache')
         shell = '''
 source "$1"
 builtin zmodload -Fa zsh/terminfo -p:terminfo
 typeset -gA terminfo=(colors 256)
-ZSHDATADIR=$2
+ZSHDATADIR=$HOME/unrelated-zsh-data
+if [[ -n $TEST_SHELL_CACHE ]]; then
+    typeset +x XDG_CACHE_HOME
+    XDG_CACHE_HOME=$TEST_SHELL_CACHE
+fi
 LS_COLORS=di=33
 if [[ -n $TEST_FOREIGN ]]; then
     zmodload zsh/stat
@@ -2123,18 +2131,27 @@ __dotfiles_finalize_ls_colors
 print -r -- "$LS_COLORS"
 '''
 
-        def expect(location, value, *, home=self.home, foreign=''):
-            self.env.update(HOME=str(home), TEST_FOREIGN=str(foreign))
+        def expect(location, value, *, home=self.home, foreign='', shell_cache=''):
+            self.env.update(HOME=str(home), TEST_FOREIGN=str(foreign), TEST_SHELL_CACHE=shell_cache)
+            if location is None:
+                self.env.pop('XDG_CACHE_HOME', None)
+            else:
+                self.env['XDG_CACHE_HOME'] = str(location)
             result = self.run_command([self.zsh, '-dfc', shell, 'cache',
-                                       str(ROOT / 'zsh/runtime/terminal/colors.zsh'), str(location)])
+                                       str(ROOT / 'zsh/runtime/terminal/colors.zsh')])
             self.assertEqual(result.stdout.strip(), value)
             self.assertEqual(result.stderr, '')
 
         expect(data, 'di=0;38;5;123')
-        expect(home_alias / 'data', 'di=0;38;5;123', home=home_alias)
+        expect(home_alias / data.name, 'di=0;38;5;123', home=home_alias)
         expect(data, 'di=0;38;5;123', home=home_alias)
-        expect(ambiguous_home / 'data', 'di=33', home=ambiguous_home)
-        for location in (middle / 'data', self.home / 'data-alias', cache_alias, unsafe / 'data'):
+        expect(ambiguous_home / data.name, 'di=33', home=ambiguous_home)
+        expect(external, 'di=0;38;5;123')
+        for location in (None, '', 'relative'):
+            expect(location, 'di=0;38;5;123')
+        expect(None, 'di=0;38;5;123', shell_cache=str(cache_alias))
+        for location in (middle / data.name, self.home / 'data-alias', cache_alias,
+                         unsafe / data.name, str(unsafe / '..' / data.name), f'/{data}'):
             with self.subTest(path=location):
                 expect(location, 'di=33')
         expect(data, 'di=33', foreign=data)
@@ -3085,7 +3102,6 @@ print -r -- "$PATH"
                 self.assertEqual(first.split(':'), expected)
                 self.assertEqual(second.split(':'), [entry for entry in expected if entry != local])
         self.assertFalse(trace.exists())
-        self.assertFalse((self.home / '.local').exists())
         self.assertEqual(before, snapshot_tree(self.home))
 
     def test_search_and_build_variables_keep_inherited_values(self):
@@ -3114,6 +3130,7 @@ done
 # An older .zshrc still uses the directory helper.
 (( $+functions[__ensure_dir_exists] ))
 '''
+        before = snapshot_tree(home)
         for state in ('unset', 'empty', 'explicit'):
             with self.subTest(state=state):
                 expected = []
@@ -3131,7 +3148,7 @@ done
                     expected.append(f'{name} unset' if value is None else f'{name}={value}')
                 result = self.startup_shell(script, *names)
                 self.assertEqual(result.stdout.splitlines(), expected)
-        self.assertFalse((self.home / '.local').exists())
+        self.assertEqual(before, snapshot_tree(home))
 
     def test_user_override_runs_once_per_shell_and_is_final(self):
         local, go = self.user_paths()

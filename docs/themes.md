@@ -6,6 +6,42 @@ with `--dry-run --verbose` and review any differing files before using
 `--force`. Installation creates no theme cache and retrieves no themes.
 The [software inventory](software.md) lists optional tools and compatibility.
 
+## Helper and cache locations
+
+The installer places the private helpers in `~/.local/libexec/dotfiles/`.
+`theme_assets.py`, `pager_colors.py` and `pager-colors.sh` are shared by
+the applicable Git and Zsh scopes. The macOS Zsh scope also installs
+`iterm2_apply_colors.py`. The integrations invoke them through Python or
+`/bin/sh` using their installed paths.
+
+Theme data and capability evidence share a lazily created cache. With the
+default environment it contains these files.
+
+```text
+~/.cache/dotfiles/
+├── themes/
+│   ├── vivid/ls-colors
+│   ├── delta/catppuccin-mocha.gitconfig
+│   └── iterm2/catppuccin-mocha.itermcolors
+└── capabilities/
+    ├── delta-pager.json
+    ├── delta-filter.json
+    ├── bat.json
+    └── batcat.json
+```
+
+Set and export `XDG_CACHE_HOME` to a protected absolute directory to use
+`$XDG_CACHE_HOME/dotfiles`. Export it from a parent environment shared by
+Zsh, Git and any preview processes that need to use the same files. An
+unset, empty or relative value uses `$HOME/.cache`. With an unsafe absolute
+value, refresh reports a failure and automatic readers use their normal
+fallback. A verified HOME alias is supported. `ZSHDATADIR` continues to
+hold Zsh history, completions and plugin data.
+
+Explicit refresh, eligible iTerm2 apply and the first eligible capability
+check create their respective cache entries. Installation, ordinary Zsh
+startup and read-only inspection do not create them.
+
 ## Prepare and refresh
 
 Install optional applications independently with your platform's package manager
@@ -117,7 +153,7 @@ profiles when recovery reports a failure. You can export a previous preset
 from the profile's Colors settings and reapply it if needed.
 
 For manual setup, import the cached
-`~/.zsh_data/cache/themes/iterm2/catppuccin-mocha.itermcolors`
+`~/.cache/dotfiles/themes/iterm2/catppuccin-mocha.itermcolors` by default
 or the official Mocha file in **Settings → Profiles → Colors → Color Presets**,
 then select it for the intended profile or mode. Theme refresh only prepares
 the preset. The existing `itp` command still switches session profiles.
@@ -204,11 +240,13 @@ The optional planner uses Python 3.9+ and system Perl at `/usr/bin/perl`.
 It reads no command input. The supervisor allows 16 seconds for the complete
 plan and collects at most 8 KiB of protocol data. On timeout or excess output,
 it stops the planner's process group. Missing tools, startup errors and invalid
-results use the original shell invocation. An interrupt stops the planner and
-the launcher. Once the pager or viewer starts, it runs once and retains its
+results use the original shell invocation. The transient record uses a safe
+absolute `TMPDIR` when available and otherwise uses `/tmp`. SIGHUP, SIGINT
+and SIGTERM cancel the launch and clean up the planner and its record.
+Once the pager or viewer starts, it runs once and retains its
 own exit status, including for executable shell scripts without a shebang.
 
-## Personal settings, migration and opt-out
+## Personal settings and opt-out
 
 The shared Git config reads `~/.gitconfig.local` after its defaults. When
 missing, the installer creates a comment-only template. Default and forced
@@ -220,12 +258,8 @@ The native meaning of `git config --global` stays the same.
 Preview installation with `--dry-run --verbose`. If a managed file differs,
 review it before using `--force` and check the backup it creates. Move
 intentional personal Git overrides to `~/.gitconfig.local` before replacing a
-modified managed file. To switch from the earlier manual delta setup to
-automatic colors, remove only your manual `catppuccin-mocha` feature
-selection and corresponding cache include. Leave intentional user selections
-in your personal config. For bat, remove only the earlier manual Mocha theme
-option if you want the conditional theme. To carry an intentional bat or
-Atuin selection forward in Zsh, set it in your user-owned `~/.zshenv.local`.
+modified managed file. Set an explicit bat or Atuin selection in your
+user-owned `~/.zshenv.local`.
 
 ```zsh
 export BAT_THEME="TwoDark"
@@ -242,9 +276,7 @@ export DOTFILES_BAT_THEME_MODE=off
 ```
 
 Unknown values also leave application behavior unchanged. To resume automatic
-selection, unset the corresponding variable or use `auto`. Use the default
-`~/.zsh_data` for shared caches or export your custom `ZSHDATADIR` to the Git
-and Zsh processes that use it.
+selection, unset the corresponding variable or use `auto`.
 
 ## Manual terminal and file manager themes
 

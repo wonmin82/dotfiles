@@ -151,9 +151,11 @@ write access. Ubuntu system files use root ownership, the root group and mode
 
 The shared Git configuration reads `~/.gitconfig.local` last. Review any
 pre-existing contents before updating the managed Git file. Git-only
-installation includes the optional pager helper. Personal settings,
-automatic colors, migration and opt-out are described in the
-[theme guide](docs/themes.md#personal-settings-migration-and-opt-out).
+installation includes private pager helpers in `~/.local/libexec/dotfiles/`.
+Theme data and capability evidence are generated as needed under
+`${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles`. Export a protected absolute
+`XDG_CACHE_HOME` to share a custom cache between Git and Zsh. See the
+[theme guide](docs/themes.md) for preparation, activation and opt-out.
 
 The Zsh and macOS installers manage the Atuin TOML and bat options. On
 Liquidprompt platforms they also manage `${XDG_CONFIG_HOME:-$HOME/.config}/liquidpromptrc`,

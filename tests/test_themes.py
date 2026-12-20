@@ -7,6 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 import importlib
 import io
 import os
+from pathlib import Path
 import plistlib
 import shutil
 import signal
@@ -55,7 +56,7 @@ class ThemeAssets(IsolatedTest):
     def setUp(self):
         super().setUp()
         self.env['XDG_CONFIG_HOME'] = str(self.xdg / 'config')
-        self.cache = self.home / '.zsh_data' / 'cache'
+        self.cache = self.xdg / 'cache/dotfiles'
         self.asset = self.fixtures / 'response'
         self.trace = self.fixtures / 'curl-calls'
         self.env.update(TEST_ASSET=str(self.asset), TEST_CURL_TRACE=str(self.trace))
@@ -111,7 +112,7 @@ printf '\n%s' "${TEST_HTTP_STATUS:-200}"
         self.assertEqual(snapshot_tree(path.parent), original)
 
     def test_publication_preserves_previous_file_and_protects_aliases(self):
-        path = self.cache / 'ls-colors'
+        path = self.cache / 'themes/vivid/ls-colors'
         self.assertEqual(assets.publish(path, b'old'), 'updated')
         old = snapshot_tree(path.parent)
         with patch.object(assets.os, 'replace', side_effect=PermissionError('fixture')):
@@ -135,7 +136,7 @@ printf '\n%s' "${TEST_HTTP_STATUS:-200}"
             assets.publish(untrusted / 'asset', b'new')
 
     def test_concurrent_publishers_keep_whole_files_visible(self):
-        path = self.cache / 'ls-colors'
+        path = self.cache / 'themes/vivid/ls-colors'
         contents = (b'previous\n' * 64, b'first\n' * 80, b'second\n' * 96)
         assets.publish(path, contents[0])
         ready, release = Event(), Event()
@@ -284,16 +285,16 @@ fi
     def test_home_alias_resolves_only_the_verified_anchor(self):
         alias = self.root / 'home-alias'
         alias.symlink_to(self.home, target_is_directory=True)
-        with patch.dict(os.environ, HOME=str(alias)):
+        with patch.dict(os.environ, HOME=str(alias), XDG_CACHE_HOME=str(alias / 'custom cache')):
             self.assertEqual(assets.canonical_home(), self.home)
-            cache = assets.theme_cache(self.home, str(alias / 'shell-data'))
+            cache = assets.theme_cache(self.home)
             self.assertEqual(assets.publish(cache / 'fixture', b'normal'), 'updated')
-            self.assertEqual((alias / 'shell-data/cache/fixture').read_bytes(), b'normal')
+            self.assertEqual((alias / 'custom cache/dotfiles/fixture').read_bytes(), b'normal')
             (cache / 'link').symlink_to(self.fixtures, target_is_directory=True)
             with self.assertRaises(OSError):
                 assets.publish(cache / 'link/unexpected', b'blocked')
             with self.assertRaises(OSError):
-                assets.publish(assets.home_relative(str(alias / 'shell-data/cache/link'), self.home)
+                assets.publish(assets.home_relative(str(alias / 'custom cache/dotfiles/link'), self.home)
                                / 'unexpected', b'blocked')
         untrusted = self.root / 'writable'
         untrusted.mkdir()
@@ -304,8 +305,36 @@ fi
             assets.canonical_home()
         self.assertFalse((self.fixtures / 'unexpected').exists())
 
+    def test_common_cache_uses_only_applicable_xdg_override(self):
+        default = self.home / '.cache/dotfiles'
+        external = self.xdg / "external cache '[]'"
+        alias = self.xdg / 'alias'
+        alias.symlink_to(external, target_is_directory=True)
+        writable = self.xdg / 'writable'
+        writable.mkdir()
+        writable.chmod(0o777)
+        for value, expected in ((None, default), ('', default), ('relative', default),
+                                (str(external), external / 'dotfiles')):
+            with self.subTest(value=value), patch.dict(os.environ, ZSHDATADIR=str(self.work)):
+                if value is None:
+                    os.environ.pop('XDG_CACHE_HOME', None)
+                else:
+                    os.environ['XDG_CACHE_HOME'] = value
+                cache = assets.theme_cache(assets.canonical_home())
+                self.assertEqual(cache, expected)
+                self.assertIsNone(assets.cached(cache / assets.DELTA_FEATURE_PATH))
+                self.assertFalse(cache.exists())
+        for value in (alias, writable, f'/{external}', str(writable / '..' / external.name)):
+            with self.subTest(value=value), patch.dict(os.environ, XDG_CACHE_HOME=str(value)):
+                with self.assertRaises((OSError, assets.ThemeError)):
+                    cache = assets.theme_cache(assets.canonical_home())
+                    assets.publish(cache / assets.DELTA_FEATURE_PATH, b'blocked')
+        self.assertFalse(default.exists())
+        self.assertFalse(external.exists())
+        self.assertFalse(list(writable.iterdir()))
+
     def test_capability_evidence_is_bounded_and_invalidated(self):
-        path = self.cache / 'themes/bat.capability'
+        path = self.cache / 'capabilities/bat.json'
         outcomes = iter((True, False, True, True))
         calls = []
 
@@ -323,7 +352,7 @@ fi
             self.assertTrue(pagers.capability(path, ('replacement',), check))
         self.assertEqual(len(calls), 4)
         self.assertEqual(list(path.parent.iterdir()), [path])
-        bad_path = path.with_name('batcat.capability')
+        bad_path = path.with_name('batcat.json')
         bad_path.symlink_to(path)
         with self.assertRaises(assets.ThemeError):
             pagers.capability(bad_path, ('replacement',), check)
@@ -377,8 +406,8 @@ exit 39
 
     def test_optional_pager_planner_failures_execute_once(self):
         helper = ROOT / 'common/pager-colors.sh'
-        installed = self.home / '.dotfiles'
-        installed.mkdir()
+        installed = self.home / '.local/libexec/dotfiles'
+        installed.mkdir(parents=True)
         for name in ('pager_colors.py', 'theme_assets.py'):
             shutil.copyfile(ROOT / 'zsh/runtime/commands' / name, installed / name)
         trace = self.fixtures / 'executions'
@@ -439,8 +468,8 @@ exit 39
                          {'dark', 'syntax-theme', 'map-styles', 'blame-palette'})
         self.assertEqual(options, ['--dark' if key == 'dark' else f'--{key}={value}'
                                   for key, value in settings.items()])
-        installed = self.home / '.dotfiles'
-        installed.mkdir()
+        installed = self.home / '.local/libexec/dotfiles'
+        installed.mkdir(parents=True)
         for name in ('pager_colors.py', 'theme_assets.py'):
             shutil.copyfile(ROOT / 'zsh/runtime/commands' / name, installed / name)
         self.mock_command('delta', r'''printf '%s\0' "$@"; exit 41''')
@@ -461,8 +490,8 @@ exit 39
 
     @unittest.skipUnless(os.access('/usr/bin/perl', os.X_OK), 'system Perl supervisor unavailable')
     def test_planner_deadline_size_and_interrupt_clean_up(self):
-        installed = self.home / '.dotfiles'
-        installed.mkdir()
+        installed = self.home / '.local/libexec/dotfiles'
+        installed.mkdir(parents=True)
         for name in ('pager_colors.py', 'theme_assets.py'):
             shutil.copyfile(ROOT / 'zsh/runtime/commands' / name, installed / name)
         # Exercise the production guard with a short fixture delay and a
@@ -470,8 +499,7 @@ exit 39
         helper = self.fixtures / 'pager-colors.sh'
         script = (ROOT / 'common/pager-colors.sh').read_text()
         self.assertIn(' + 16;', script)
-        helper.write_text(script.replace(' + 16;', ' + 2;').replace(
-            '/tmp/dotfiles-pager.XXXXXXXX', '"$TMPDIR"/dotfiles-pager.XXXXXXXX'))
+        helper.write_text(script.replace(' + 16;', ' + 2;'))
         stage = self.fixtures / 'stage'
         trace = self.fixtures / 'tool'
         payload = self.fixtures / 'plan'
@@ -487,14 +515,15 @@ exit 47
         data = b'original stdin without newline'
         self.mock_command('python3', '''
 if [[ $PLANNER_CASE == record ]]; then exec cat "$PAYLOAD"; fi
+if [[ $PLANNER_CASE == closing ]]; then exec >&-; fi
 sleep 20 &
 child=$!
 trap 'wait "$child" || :; exit 143' TERM
-printf '%s %s\n' "$$" "$child" >"$STAGE"
+printf '%s %s %s\n' "$PPID" "$$" "$child" >"$STAGE"
 case $PLANNER_CASE in
     late) sleep 5; printf 'late plan\n' ;;
     overflow) cat "$PAYLOAD"; wait "$child" ;;
-    hang) wait "$child" ;;
+    hang|closing) wait "$child" ;;
 esac
 ''')
         for scenario in ('hang', 'late', 'overflow'):
@@ -506,7 +535,7 @@ esac
                 result = subprocess.run(command, input=data, env=env, timeout=7, capture_output=True)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (47, data, b''))
                 self.assertEqual(trace.read_bytes(), original)
-                pgid, child = map(int, stage.read_text().split())
+                _, pgid, child = map(int, stage.read_text().split())
                 wait_group_exit(pgid)
                 with self.assertRaises(ProcessLookupError):
                     os.kill(child, 0)
@@ -527,29 +556,95 @@ esac
                 self.assertEqual(trace.read_bytes(), themed + original)
                 self.assertEqual(list(self.tmp.glob('dotfiles-pager.*')), [])
 
-        helper.write_text(script.replace('/tmp/dotfiles-pager.XXXXXXXX', '"$TMPDIR"/dotfiles-pager.XXXXXXXX'))
-        for interrupt in (signal.SIGINT, signal.SIGTERM):
-            for group in (False, True):
-                with self.subTest(signal=interrupt, process_group=group):
+        helper.write_text(script)
+        for interrupt in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            for target in ('launcher', 'supervisor', 'group', 'supervisor after EOF'):
+                with self.subTest(signal=interrupt, target=target):
                     stage.unlink(missing_ok=True)
                     trace.unlink(missing_ok=True)
-                    self.env['PLANNER_CASE'] = 'hang'
+                    self.env['PLANNER_CASE'] = 'closing' if target.endswith('EOF') else 'hang'
                     process = self.start_command(command)
                     deadline = time.monotonic() + 3
                     while not stage.exists() or not stage.stat().st_size:
                         self.assertLess(time.monotonic(), deadline, 'planner never started')
                         time.sleep(0.01)
-                    send = os.killpg if group else os.kill
-                    send(process.pid, interrupt)
+                    supervisor, pgid, child = map(int, stage.read_text().split())
+                    records = list(self.tmp.glob('dotfiles-pager.*'))
+                    self.assertEqual(len(records), 1)
+                    info = records[0].stat()
+                    self.assertEqual((info.st_uid, info.st_mode & 0o777, info.st_nlink),
+                                     (os.geteuid(), 0o600, 1))
+                    if target == 'group':
+                        os.killpg(process.pid, interrupt)
+                    else:
+                        os.kill(supervisor if target.startswith('supervisor') else process.pid,
+                                interrupt)
                     self.wait_command(process, 3)
                     self.assertIn(process.returncode, (-interrupt, 128 + interrupt))
                     self.assertFalse(trace.exists())
-                    wait_group_exit(int(stage.read_text().split()[0]))
+                    wait_group_exit(pgid)
+                    for pid in (supervisor, pgid, child):
+                        with self.assertRaises(ProcessLookupError):
+                            os.kill(pid, 0)
                     self.assertEqual(list(self.tmp.glob('dotfiles-pager.*')), [])
 
+    @unittest.skipUnless(os.access('/usr/bin/perl', os.X_OK), 'system Perl supervisor unavailable')
+    def test_pager_record_uses_safe_absolute_tmpdir(self):
+        installed = self.home / '.local/libexec/dotfiles'
+        installed.mkdir(parents=True)
+        for name in ('pager_colors.py', 'theme_assets.py'):
+            (installed / name).touch()
+        temporary = self.tmp / "temporary 'space' #[]"
+        temporary.mkdir()
+        fallback = self.tmp / 'fallback'
+        fallback.mkdir()
+        writable = self.tmp / 'unsafe'
+        writable.mkdir(mode=0o777)
+        writable.chmod(0o777)
+        alias = self.tmp / 'alias'
+        alias.symlink_to(temporary, target_is_directory=True)
+        helper = self.fixtures / 'pager-colors.sh'
+        # Observe the default branch without inspecting the host's /tmp.
+        helper.write_text((ROOT / 'common/pager-colors.sh').read_text().replace(
+            '/tmp/dotfiles-pager.XXXXXXXX', '"$TEST_FALLBACK"/dotfiles-pager.XXXXXXXX'))
+        self.env.update(TEST_FALLBACK=str(fallback), TEST_TEMPORARY=str(temporary),
+                        TEST_RECORD=str(self.fixtures / 'observed'),
+                        TEST_PATH_MKTEMP=str(self.fixtures / 'unexpected-mktemp'))
+        self.mock_command('python3', '''
+shopt -s nullglob
+records=("$TEST_TEMPORARY"/dotfiles-pager.* "$TEST_FALLBACK"/dotfiles-pager.*)
+printf '%s\n' "${records[@]}" > "$TEST_RECORD"
+exit 1
+''')
+        self.mock_command('bat', 'printf "%s" "$1"')
+        self.mock_command('mktemp', 'printf "unexpected" > "$TEST_PATH_MKTEMP"; exit 99')
+        cases = [(value, fallback) for value in (
+            None, '', 'relative', str(alias), str(writable), str(self.tmp / 'missing'),
+            str(temporary / '..'),
+        )]
+        cases.append((str(temporary), temporary))
+        if sys.platform == 'darwin' and temporary.is_relative_to('/private/var'):
+            system_alias = Path('/var') / temporary.relative_to('/private/var')
+            if system_alias.resolve() == temporary:
+                cases.append((str(system_alias), temporary))
+        for value, expected in cases:
+            with self.subTest(tmpdir=value):
+                env = dict(self.env)
+                if value is None:
+                    del env['TMPDIR']
+                else:
+                    env['TMPDIR'] = value
+                result = subprocess.run(['/bin/sh', str(helper), 'bat', 'original'], env=env,
+                                        capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'original', b''))
+                observed, = (self.fixtures / 'observed').read_text().splitlines()
+                self.assertTrue(observed.startswith(str(expected / 'dotfiles-pager.')), observed)
+                self.assertEqual(list(self.tmp.rglob('dotfiles-pager.*')), [])
+                self.assertFalse((self.fixtures / 'unexpected-mktemp').exists())
+
     def test_posix_fallback_preserves_path_and_wrapper_execution(self):
-        installed = self.home / '.dotfiles'
-        installed.mkdir()
+        installed = self.home / '.local/libexec/dotfiles'
+        installed.mkdir(parents=True)
         for name in ('pager_colors.py', 'theme_assets.py'):
             shutil.copyfile(ROOT / 'zsh/runtime/commands' / name, installed / name)
         (self.bin / 'python3').symlink_to(sys.executable)
@@ -654,7 +749,7 @@ esac
         system.parent.mkdir(parents=True)
         system.write_text('--theme=TwoDark\n')
         target = ('/bin/bat', '/bin/bat', 'one')
-        record_path = self.cache / 'themes/bat.capability'
+        record_path = self.cache / 'capabilities/bat.json'
         diagnostic = ['--no-config', '--diagnostic']
         calls = []
         diagnostics_supported = True
@@ -845,7 +940,7 @@ class FakeProfile:
 class ItermProfiles(IsolatedTest):
     def setUp(self):
         super().setUp()
-        self.cache = self.home / '.zsh_data/cache'
+        self.cache = self.xdg / 'cache/dotfiles'
         self.connection = SimpleNamespace(writes=[], fail=None, ignore=None, rollback_fail=None)
         self.parent = FakeProfile(self.connection, 'guid-1', 'Default')
         self.backup = FakeProfile(self.connection, 'guid-2', 'Local')
@@ -929,3 +1024,34 @@ class ItermProfiles(IsolatedTest):
                 self.assertEqual(profiles.main(), 1)
             command.assert_not_called()
         self.assertIn('requires a local macOS session', self.output.getvalue())
+
+    def test_cli_uses_xdg_for_apply_and_dry_run(self):
+        connection = self.connection
+
+        class Connection:
+            async def async_connect(self, callback, *, retry):
+                await callback(connection)
+
+        sdk = sys.modules['iterm2']
+        preset_path = self.cache / 'themes/iterm2' / assets.ITERM_FILENAME
+        with patch.object(sdk, 'Connection', Connection, create=True), \
+                patch.object(profiles.sys, 'platform', 'darwin'), \
+                patch.object(profiles.signal, 'signal'), \
+                patch.object(profiles.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+                patch.dict(os.environ, self.env, clear=True), \
+                patch.dict(os.environ, ZSHDATADIR=str(self.work)), \
+                patch.object(assets, 'download', return_value=plistlib.dumps(preset())) as download, \
+                redirect_stdout(self.output), redirect_stderr(self.output):
+            for arguments in (['--list'], ['--dry-run', '--guid', 'guid-1']):
+                with patch.object(sys, 'argv', ['iterm2-apply-colors', *arguments]):
+                    self.assertEqual(profiles.main(), 0, self.output.getvalue())
+            self.assertFalse(self.connection.writes)
+            self.assertFalse(preset_path.exists())
+            download.assert_not_called()
+            with patch.object(sys, 'argv', ['iterm2-apply-colors', '--guid', 'guid-1']):
+                self.assertEqual(profiles.main(), 0, self.output.getvalue())
+                self.assertEqual(profiles.main(), 0, self.output.getvalue())
+            self.assertTrue(self.connection.writes)
+            self.assertEqual(set(assets.iterm_colors(preset_path.read_bytes())), set(preset()))
+            download.assert_called_once()
+        self.assertEqual(list(self.work.iterdir()), [])

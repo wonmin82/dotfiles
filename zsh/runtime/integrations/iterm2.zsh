@@ -329,7 +329,7 @@ fi
 function iterm2-apply-colors()
 {
 	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true
-	local -x DOTFILES_ITERM_DATA_DIR=$ZSHDATADIR DOTFILES_ITERM_CURL=''
+	local -x DOTFILES_ITERM_CURL=''
 	local REPLY python
 	if ! __dotfiles_theme_tool python3; then
 		if (( $# == 0 )) || [[ $# == 1 && $1 == (-h|--help) ]]; then
@@ -343,5 +343,5 @@ function iterm2-apply-colors()
 	fi
 	python=$REPLY
 	__dotfiles_theme_tool curl && DOTFILES_ITERM_CURL=$REPLY || :
-	command "$python" -EB "$HOME/.dotfiles/iterm2_apply_colors.py" "$@"
+	command "$python" -EB "$HOME/.local/libexec/dotfiles/iterm2_apply_colors.py" "$@"
 }

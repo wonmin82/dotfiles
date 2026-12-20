@@ -21,9 +21,9 @@
 
 # Pick the pager from the PATH of each Git invocation.
 [core]
-	pager = "if command -v delta >/dev/null 2>&1; then if [ -r \"$HOME/.dotfiles/pager-colors.sh\" ]; then exec /bin/sh \"$HOME/.dotfiles/pager-colors.sh\" delta; fi; exec delta; elif command -v less >/dev/null 2>&1; then exec less; else exec cat; fi"
+	pager = "if command -v delta >/dev/null 2>&1; then if [ -r \"$HOME/.local/libexec/dotfiles/pager-colors.sh\" ]; then exec /bin/sh \"$HOME/.local/libexec/dotfiles/pager-colors.sh\" delta; fi; exec delta; elif command -v less >/dev/null 2>&1; then exec less; else exec cat; fi"
 [interactive]
-	diffFilter = "if command -v delta >/dev/null 2>&1; then if [ -r \"$HOME/.dotfiles/pager-colors.sh\" ]; then exec /bin/sh \"$HOME/.dotfiles/pager-colors.sh\" delta --color-only; fi; exec delta --color-only; else exec cat; fi"
+	diffFilter = "if command -v delta >/dev/null 2>&1; then if [ -r \"$HOME/.local/libexec/dotfiles/pager-colors.sh\" ]; then exec /bin/sh \"$HOME/.local/libexec/dotfiles/pager-colors.sh\" delta --color-only; fi; exec delta --color-only; else exec cat; fi"
 [delta]
 	navigate = true
 	line-numbers = true

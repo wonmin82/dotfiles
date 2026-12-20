@@ -91,9 +91,13 @@ def home_relative(value, home):
         return path
 
 
-def theme_cache(home, data_dir=None):
-    return home_relative(data_dir or os.environ.get('ZSHDATADIR') or str(home / '.zsh_data'),
-                         home) / 'cache'
+def xdg_cache_home(home):
+    value = os.environ.get('XDG_CACHE_HOME', '')
+    return home_relative(value, home) if value.startswith('/') else home / '.cache'
+
+
+def theme_cache(home):
+    return xdg_cache_home(home) / 'dotfiles'
 
 
 @contextmanager
@@ -296,7 +300,7 @@ def refresh_ls_colors(args, cache):
                     not re.fullmatch(pattern.encode('ascii'), data)):
                 raise ThemeError(f'vivid produced invalid {mode} LS_COLORS')
             lines.append(mode.encode('ascii') + b' ' + data)
-    return publish(cache / 'ls-colors', b'\n'.join(lines) + b'\n')
+    return publish(cache / 'themes/vivid/ls-colors', b'\n'.join(lines) + b'\n')
 
 
 def color_components(value):
@@ -632,7 +636,6 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('target', choices=('lscolors', 'iterm2', 'atuin', 'delta'))
-    parser.add_argument('data_dir')
     parser.add_argument('--tool', default='')
     parser.add_argument('--curl', default='')
     parser.add_argument('--git', default='')
@@ -643,17 +646,16 @@ def main():
         signal.signal(sig, terminate)
     try:
         home = canonical_home()
-        cache = theme_cache(home, args.data_dir)
-        if args.target == 'lscolors':
-            result = refresh_ls_colors(args, cache)
+        if args.target == 'atuin':
+            result = refresh_atuin(args, home)
+        elif args.target == 'lscolors':
+            result = refresh_ls_colors(args, theme_cache(home))
         elif args.target == 'iterm2':
             if not iterm_available(home):
                 raise Unsupported('an installed or running local iTerm2 could not be found')
-            _, result = prepare_iterm(cache, args.curl, refresh=True)
-        elif args.target == 'atuin':
-            result = refresh_atuin(args, home)
+            _, result = prepare_iterm(theme_cache(home), args.curl, refresh=True)
         else:
-            result = refresh_delta(args, cache)
+            result = refresh_delta(args, theme_cache(home))
     except Unsupported as error:
         print(f'{args.target}: skipped: {error}')
         return 0

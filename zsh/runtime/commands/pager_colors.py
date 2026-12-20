@@ -12,7 +12,8 @@ import time
 
 from theme_assets import (DELTA_FEATURE_PATH, DELTA_THEME, MAX_BYTES, ThemeError, absolute,
                           cached, canonical_home, delta_accepts, delta_arguments, delta_has_mocha,
-                          fingerprint, home_relative, isolated_probe_env, probe, publish, theme_cache)
+                          fingerprint, home_relative, isolated_probe_env, probe, publish, theme_cache,
+                          xdg_cache_home)
 
 
 CAPABILITY_SCHEMA = 2
@@ -161,7 +162,7 @@ def delta_colors(target, arguments, cache):
 
     mode = 'delta-filter' if color_only else 'delta-pager'
     context = (target, hashlib.sha256(asset).hexdigest(), functional)
-    return options if capability(cache / 'themes' / (mode + '.capability'), context, check) else []
+    return options if capability(cache / 'capabilities' / (mode + '.json'), context, check) else []
 
 
 def bat_rendering(arguments):
@@ -260,9 +261,8 @@ def bat_colors(name, target, arguments, home, cache):
                                str(absolute(os.environ.get('XDG_CONFIG_HOME') or str(home / '.config')) / 'bat'),
                                home)
     config_path = home_relative(os.environ.get('BAT_CONFIG_PATH') or str(config_dir / 'config'), home)
-    cache_dir = home_relative(os.environ.get('BAT_CACHE_PATH') or
-                              str(absolute(os.environ.get('XDG_CACHE_HOME') or str(home / '.cache')) / 'bat'),
-                              home)
+    cache_dir = (home_relative(os.environ['BAT_CACHE_PATH'], home)
+                 if os.environ.get('BAT_CACHE_PATH') else xdg_cache_home(home) / 'bat')
     if any(key in os.environ and not os.environ[key] for key in ('BAT_CONFIG_DIR', 'BAT_CONFIG_PATH',
                                                                  'BAT_CACHE_PATH')):
         return []
@@ -295,7 +295,7 @@ def bat_colors(name, target, arguments, home, cache):
             return bool(output and b'\x1b[' in output and
                         re.sub(rb'\x1b\[[0-9;]*m', b'', output) == sample)
 
-    path = cache / 'themes' / (name + '.capability')
+    path = cache / 'capabilities' / (name + '.json')
     record = read_capability(path)
     existing = record or {}
     binary = capability_signature(target)

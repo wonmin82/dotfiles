@@ -165,10 +165,10 @@ def compare(fixture, baseline, vivid=None):
         tool.unlink(missing_ok=True)
         if installed:
             tool.symlink_to(vivid)
-        cache = fixture.plugin_root.parent / 'cache/ls-colors'
+        cache = fixture.xdg / 'cache/dotfiles/themes/vivid/ls-colors'
         cache.unlink(missing_ok=True)
         if data:
-            cache.parent.mkdir(exist_ok=True)
+            cache.parent.mkdir(parents=True, exist_ok=True)
             cache.write_bytes(data)
             cache.chmod(0o600)
         fixture.env.update(TEST_BENCH_COLORS=colors, TEST_BENCH_MODE=mode)

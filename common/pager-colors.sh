@@ -18,8 +18,8 @@ esac
 
 planner_available()
 {
-    [ -x /usr/bin/perl ] && [ -r "$HOME/.dotfiles/pager_colors.py" ] &&
-        [ -r "$HOME/.dotfiles/theme_assets.py" ] || return 1
+    [ -x /usr/bin/perl ] && [ -r "$HOME/.local/libexec/dotfiles/pager_colors.py" ] &&
+        [ -r "$HOME/.local/libexec/dotfiles/theme_assets.py" ] || return 1
     case $1 in
         /*) ;;
         *) return 1 ;;
@@ -40,6 +40,8 @@ planner_available()
 
 theme_plan()
 {
+    planner_record=$1
+    shift
     # System Perl supervises only the optional planner. The launcher owns the
     # final exec and the program never inherits the planner pipe or stdin.
     PERL5OPT='' PERL5LIB='' PERLLIB='' MISE_AUTO_INSTALL=false MISE_OFFLINE=true \
@@ -51,9 +53,12 @@ use Time::HiRes qw(clock_gettime sleep CLOCK_MONOTONIC);
 
 my $deadline = clock_gettime(CLOCK_MONOTONIC) + 16;
 my $limit = 8192;
+my $record = shift @ARGV;
 my $interrupt = 0;
-$SIG{INT} = sub { $interrupt = 130 };
-$SIG{TERM} = sub { $interrupt = 143 };
+$SIG{HUP} = sub { $interrupt ||= 129 };
+$SIG{INT} = sub { $interrupt ||= 130 };
+$SIG{TERM} = sub { $interrupt ||= 143 };
+exit 1 unless -f $record;
 pipe(my $reader, my $writer) or exit 1;
 my $child = fork();
 defined $child or exit 1;
@@ -70,6 +75,8 @@ my ($output, $eof, $done, $status) = ("", 0, 0, 1);
 my $readable = "";
 vec($readable, fileno($reader), 1) = 1;
 while (!$interrupt && (my $left = $deadline - clock_gettime(CLOCK_MONOTONIC)) > 0) {
+    # The launcher unlinks the record to cancel without signaling a saved PID.
+    last unless -f $record;
     if ($eof) {
         my $waited = waitpid($child, WNOHANG);
         if ($waited == $child) {
@@ -81,8 +88,9 @@ while (!$interrupt && (my $left = $deadline - clock_gettime(CLOCK_MONOTONIC)) > 
         next;
     }
     my $ready = $readable;
-    my $selected = select($ready, undef, undef, $left);
-    last if $selected <= 0 || $interrupt;
+    my $selected = select($ready, undef, undef, $left < 0.05 ? $left : 0.05);
+    last if $selected < 0 || $interrupt;
+    next if $selected == 0;
     my $length = sysread($reader, my $chunk, $limit - length($output) + 1);
     last if !defined($length) || length($output) + $length > $limit;
     $output .= $chunk;
@@ -91,61 +99,123 @@ while (!$interrupt && (my $left = $deadline - clock_gettime(CLOCK_MONOTONIC)) > 
 close $reader;
 if (kill("TERM", -$child)) {
     my $grace = clock_gettime(CLOCK_MONOTONIC) + 0.1;
+    # Keep the PID of an unreaped leader reserved through group escalation.
     while (kill(0, -$child) && clock_gettime(CLOCK_MONOTONIC) < $grace) {
-        $done ||= waitpid($child, WNOHANG) == $child;
         sleep(0.005);
     }
-    kill("KILL", -$child);
+    kill("KILL", -$child) if kill(0, -$child);
 }
 waitpid($child, 0) unless $done;
 exit $interrupt if $interrupt;
 exit 1 unless !$status && $output =~ /\Adotfiles-mocha-v1\n(?:[ -~]+\n)+end\n\z/;
 print $output;
-' "$python" -IBS -c '
+exit $interrupt;
+' "$planner_record" "$python" -IBS -c '
 import signal
 import sys
 if sys.version_info < (3, 9):
     sys.exit(1)
 def terminate(signum, frame):
     raise SystemExit(128 + signum)
-signal.signal(signal.SIGTERM, terminate)
+for sig in (signal.SIGHUP, signal.SIGTERM):
+    signal.signal(sig, terminate)
 sys.path.insert(0, sys.argv[1])
 from pager_colors import plan
 sys.exit(plan(sys.argv[2:]))
-' "$HOME/.dotfiles" "$@"
+' "$HOME/.local/libexec/dotfiles" "$@"
 }
 
-cancel_plan()
+make_record()
 {
-    # wait on an asynchronous job lets the launcher handle direct signals too.
-    trap '' INT TERM
-    if [ -n "$3" ]; then
-        kill -s TERM "$3" 2>/dev/null
-        wait "$3" 2>/dev/null
+    # Finish publishing the name even if the launcher is interrupted.
+    trap '' HUP INT TERM
+    umask 077
+    case ${TMPDIR-} in
+        /*)
+            PERL5OPT='' PERL5LIB='' PERLLIB='' /usr/bin/perl -f -e '
+use strict;
+use warnings;
+use Fcntl qw(S_ISDIR S_ISLNK S_ISVTX);
+
+my ($dir) = @ARGV;
+exit 1 if $dir =~ m{\A//|(?:\A|/)\.\.(?:/|\z)|[\x00-\x1f\x7f]};
+my $path = "";
+for my $part (grep { length && $_ ne "." } split m{/}, $dir) {
+    $path .= "/$part";
+    my @info = lstat($path);
+    if ($^O eq "darwin" && ($path eq "/var" || $path eq "/tmp") &&
+        @info && $info[4] == 0 && S_ISLNK($info[2]) &&
+        (readlink($path) // "") eq "private$path") {
+        $path = "/private$path";
+        @info = lstat($path);
+        my @private = lstat("/private");
+        exit 1 unless @private && S_ISDIR($private[2]) &&
+            $private[4] == 0 && !($private[2] & 0022);
+    }
+    exit 1 unless @info && S_ISDIR($info[2]) &&
+        ($info[4] == 0 || $info[4] == $>) &&
+        (!($info[2] & 0022) || ($info[4] == 0 && ($info[2] & S_ISVTX)));
+}
+# Use a system executable even when the caller supplies a custom PATH.
+my ($mktemp) = grep { -f $_ && -x _ } ("/usr/bin/mktemp", "/bin/mktemp");
+exit 1 unless defined $mktemp;
+exec { $mktemp } $mktemp, "$path/dotfiles-pager.XXXXXXXX" or exit 1;
+' "$TMPDIR" && return 0
+            ;;
+    esac
+    command -p mktemp /tmp/dotfiles-pager.XXXXXXXX
+}
+
+interrupt_plan()
+{
+    trap '' HUP INT TERM
+    interrupt=$1
+    interrupt_status=$2
+    if [ "$planning" = true ]; then
+        command -p rm -f "$record"
     fi
-    command -p rm -f "$record"
-    trap - "$1"
-    kill -s "$1" "$$"
-    exit "$2"
+}
+
+capture_plan()
+{
+    planning=true
+    [ -z "$interrupt" ] || return
+    # Open the record before starting the job so cancellation cannot cause
+    # the asynchronous redirection to recreate a removed file.
+    theme_plan "$record" "$@" </dev/null >&3 3>&- 2>/dev/null &
+    planner_pid=$!
+    if wait "$planner_pid" 2>/dev/null; then
+        [ -n "$interrupt" ] || plan=$(command -p cat "$record")
+    else
+        status=$?
+        if [ -n "$interrupt" ]; then
+            wait "$planner_pid" 2>/dev/null
+        else
+            case $status in
+                129) interrupt_plan HUP 129 ;;
+                130) interrupt_plan INT 130 ;;
+                143) interrupt_plan TERM 143 ;;
+            esac
+        fi
+    fi
 }
 
 plan=
-if [ "$mode" = auto ] && target=$(command -v "$1") && planner_available "$target" &&
-        record=$(command -p mktemp /tmp/dotfiles-pager.XXXXXXXX 2>/dev/null); then
-    trap 'cancel_plan INT 130 "$!"' INT
-    trap 'cancel_plan TERM 143 "$!"' TERM
-    theme_plan "$target" "$@" </dev/null >"$record" 2>/dev/null &
-    planner_pid=$!
-    if wait "$planner_pid" 2>/dev/null; then
-        plan=$(command -p cat "$record")
-    else
-        case $? in
-            130) cancel_plan INT 130 '' ;;
-            143) cancel_plan TERM 143 '' ;;
-        esac
+if [ "$mode" = auto ] && target=$(command -v "$1") && planner_available "$target"; then
+    interrupt='' planning=false
+    trap 'interrupt_plan HUP 129' HUP
+    trap 'interrupt_plan INT 130' INT
+    trap 'interrupt_plan TERM 143' TERM
+    if record=$(make_record 2>/dev/null); then
+        capture_plan "$target" "$@" 3>"$record"
+        [ ! -e "$record" ] || command -p rm -f "$record"
+        planning=false
     fi
-    command -p rm -f "$record"
-    trap - INT TERM
+    trap - HUP INT TERM
+    if [ -n "$interrupt" ]; then
+        kill -s "$interrupt" "$$"
+        exit "$interrupt_status"
+    fi
 fi
 
 if [ -n "$plan" ]; then

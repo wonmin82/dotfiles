@@ -108,7 +108,7 @@ function __dotfiles_read_ls_colors()
 {
 	emulate -L zsh
 	local LC_ALL=C
-	local cache home home_lexical home_identity data=$ZSHDATADIR rgb indexed payload count fd REPLY path identity
+	local cache home home_lexical home_identity data=${1:h} rgb indexed payload count fd REPLY path identity
 	local -A info directories
 	local -a lines
 	zmodload zsh/system && zmodload zsh/stat || return 1
@@ -123,9 +123,9 @@ function __dotfiles_read_ls_colors()
 	home_lexical=${path:a}
 	data=${data:a}
 	if [[ $data == "$home_lexical" || $data == "$home_lexical/"* ]]; then
-		__dotfiles_ls_path "$home" "${data#"$home_lexical"}/cache" 0 2>/dev/null || return 1
+		__dotfiles_ls_path "$home" "${data#"$home_lexical"}" 0 2>/dev/null || return 1
 	else
-		__dotfiles_ls_path / "$data/cache" 0 2>/dev/null || return 1
+		__dotfiles_ls_path / "$data" 0 2>/dev/null || return 1
 	fi
 	cache=$REPLY/ls-colors
 	sysopen -r -o nofollow,nonblock,cloexec -u fd -- "$cache" 2>/dev/null || return 1
@@ -165,12 +165,17 @@ function __dotfiles_read_ls_colors()
 
 function __dotfiles_finalize_ls_colors()
 {
-	local REPLY
+	local REPLY cache=$HOME/.cache
+	# Match the environment inherited by the refresh and pager processes.
+	if [[ ${(t)XDG_CACHE_HOME} == *-export* && $XDG_CACHE_HOME == /* ]]; then
+		cache=$XDG_CACHE_HOME
+	fi
+	cache=${cache%/}/dotfiles/themes/vivid/ls-colors
 	if [[ ${_dotfiles_ls_colors_preserve-} != 1 &&
 	      ${DOTFILES_LS_COLORS_MODE-} != preserve && ${_dotfiles_ls_colors_local-} != 1 &&
 	      ${LS_COLORS-x} != '' ]] && (( ${terminfo[colors]:-0} >= 256 )) &&
-			[[ -f $ZSHDATADIR/cache/ls-colors ]] && __dotfiles_theme_tool vivid; then
-		__dotfiles_read_ls_colors || :
+			[[ -f $cache ]] && __dotfiles_theme_tool vivid; then
+		__dotfiles_read_ls_colors "$cache" || :
 	fi
 	unset _dotfiles_ls_colors_preserve _dotfiles_ls_colors_local
 	# Leave the command-completion workaround and specialized styles in place.

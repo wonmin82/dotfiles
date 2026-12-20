@@ -144,9 +144,9 @@ exec /usr/bin/mktemp "$@"
         result = self.run_installer('synology', '-f', code=1)
         self.assertIn('Cannot replace', result.stderr)
         installed = {
-            '.dotfiles/theme_assets.py': 'zsh/runtime/commands/theme_assets.py',
-            '.dotfiles/pager_colors.py': 'zsh/runtime/commands/pager_colors.py',
-            '.dotfiles/pager-colors.sh': 'common/pager-colors.sh',
+            '.local/libexec/dotfiles/theme_assets.py': 'zsh/runtime/commands/theme_assets.py',
+            '.local/libexec/dotfiles/pager_colors.py': 'zsh/runtime/commands/pager_colors.py',
+            '.local/libexec/dotfiles/pager-colors.sh': 'common/pager-colors.sh',
             '.gitconfig.local': 'common/.gitconfig.local',
             '.gitconfig': 'common/.gitconfig',
         }

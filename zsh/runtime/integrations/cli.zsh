@@ -2,8 +2,8 @@
 
 function __dotfiles_bat()
 {
-	if [[ -r $HOME/.dotfiles/pager-colors.sh ]]; then
-		command /bin/sh "$HOME/.dotfiles/pager-colors.sh" "$@"
+	if [[ -r $HOME/.local/libexec/dotfiles/pager-colors.sh ]]; then
+		command /bin/sh "$HOME/.local/libexec/dotfiles/pager-colors.sh" "$@"
 	else
 		command "$@"
 	fi
@@ -124,8 +124,8 @@ function __dotfiles_bat()
 				(( ! $+parameters[FZF_CTRL_T_OPTS] && ! $+parameters[FZF_DEFAULT_OPTS] &&
 				   ! $+parameters[FZF_DEFAULT_OPTS_FILE] )); then
 			local preview='file={}; [ -f "$file" ] && '
-			preview+='{ if [ -r "$HOME/.dotfiles/pager-colors.sh" ]; then '
-			preview+='/bin/sh "$HOME/.dotfiles/pager-colors.sh" bat-preview '
+			preview+='{ if [ -r "$HOME/.local/libexec/dotfiles/pager-colors.sh" ]; then '
+			preview+='/bin/sh "$HOME/.local/libexec/dotfiles/pager-colors.sh" bat-preview '
 			preview+='--color=always --style=numbers --paging=never --line-range=:300 -- "$file"; '
 			preview+='else if command -v bat >/dev/null 2>&1; then tool=bat; else tool=batcat; fi; '
 			preview+='command "$tool" --color=always --style=numbers --paging=never --line-range=:300 -- "$file"; fi; } 2>/dev/null'

@@ -2,9 +2,9 @@
 # shellcheck disable=SC2154 # Scope is set by collect_targets.
 
 if [[ $manifest_scope != ubuntu-system ]]; then
-    file zsh/runtime/commands/theme_assets.py .dotfiles/theme_assets.py
-    file zsh/runtime/commands/pager_colors.py .dotfiles/pager_colors.py
-    file common/pager-colors.sh .dotfiles/pager-colors.sh
+    file zsh/runtime/commands/theme_assets.py .local/libexec/dotfiles/theme_assets.py
+    file zsh/runtime/commands/pager_colors.py .local/libexec/dotfiles/pager_colors.py
+    file common/pager-colors.sh .local/libexec/dotfiles/pager-colors.sh
 fi
 
 if [[ $manifest_scope == zsh ]]; then

@@ -32,7 +32,7 @@ file zsh/runtime/commands/tools.zsh .zsh/runtime/commands/tools.zsh
 if [[ $manifest_platform == macos ]]; then
     file zsh/runtime/integrations/homebrew.zsh .zsh/runtime/integrations/homebrew.zsh
     file zsh/runtime/integrations/iterm2.zsh .zsh/runtime/integrations/iterm2.zsh
-    file zsh/runtime/commands/iterm2_apply_colors.py .dotfiles/iterm2_apply_colors.py
+    file zsh/runtime/commands/iterm2_apply_colors.py .local/libexec/dotfiles/iterm2_apply_colors.py
 else
     for terminal in xterm-256color screen-256color tmux-256color; do
         for mapping in ubuntu-linux-gnu pc-linux-gnu apple-darwin26.0; do

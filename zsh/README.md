@@ -401,8 +401,12 @@ fewer or unknown colors, the shell keeps any inherited `LS_COLORS` value.
 
 After installing the updated dotfiles, run `install-plugins && exec zsh` to
 rebuild an older loader. `update-plugins` maintains the fallback checkout.
-`update-lscolors` prepares both vivid modes in a data-only cache. Vivid
-availability does not require rebuilding the loader.
+`update-lscolors` prepares both vivid modes in
+`~/.cache/dotfiles/themes/vivid/ls-colors` by default. The reader and refresh
+use the same exported `XDG_CACHE_HOME` when it names a protected absolute
+directory. Vivid availability does not require rebuilding the loader.
+Private theme helpers are installed under `~/.local/libexec/dotfiles/`.
+[Theme preparation and cache paths](../docs/themes.md#helper-and-cache-locations)
 The legacy `$ZSHDATADIR/LS_COLORS` checkout stays in place
 for reference. Antidote prepares a separate checkout, and local customizations
 from the legacy checkout are not carried over automatically.

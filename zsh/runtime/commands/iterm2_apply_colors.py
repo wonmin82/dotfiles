@@ -249,7 +249,7 @@ def main():
         if running.returncode:
             raise Unsupported('a running local iTerm2 instance could not be verified')
         import iterm2
-        cache = theme_cache(canonical_home(), os.environ['DOTFILES_ITERM_DATA_DIR'])
+        cache = None if args.list else theme_cache(canonical_home())
         curl = os.environ.get('DOTFILES_ITERM_CURL', '')
         result = 1
 

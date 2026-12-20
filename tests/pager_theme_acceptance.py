@@ -18,7 +18,7 @@ import sys
 import time
 import textwrap
 
-from support import IsolatedTest, ROOT
+from support import IsolatedTest, ROOT, snapshot_tree
 
 sys.path.insert(0, str(ROOT / 'zsh/runtime/commands'))
 import theme_assets as assets
@@ -97,7 +97,7 @@ def verify_pagers(helper, repo, env, trace, feature):
     try:
         for command, marker in ((['diff'], b'staged'), (['show', 'HEAD'], b'First fixture'),
                                 (['log', '-p', '-1'], b'First fixture')):
-            git = ['git', '--paginate', *command]
+            git = ['/bin/bash', '-c', 'exec git "$@"', 'git', '--paginate', *command]
             trace.write_bytes(b'')
             themed = tty_run(git, repo, dict(env, PAGER_ARGV=str(trace)))
             explicit = tty_run(git, repo, dict(env, GIT_PAGER=shlex.join(['delta', *options])))
@@ -150,7 +150,7 @@ def benchmark(fixture, args, helper, cache, run, cases):
         fallback = {'GIT_CONFIG_COUNT': '0'} if is_delta else {'BAT_THEME': 'TwoDark'}
         steps = (('direct', direct, {}), ('first', managed, {}), ('repeat', managed, {}),
                  ('off', managed, {mode: 'off'}), ('fallback', managed, fallback))
-        observation_file = cache / 'themes' / (observation + '.capability')
+        observation_file = cache / 'capabilities' / (observation + '.json')
         elapsed = {(version, key): [] for version in sources for key, _, _ in steps}
         for sample in range(SAMPLES):
             versions = list(sources.items())
@@ -210,6 +210,7 @@ def exercise(fixture, args):
     for key in ('GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL'):
         env.pop(key)
     env.update(TERM='xterm-256color', COLORTERM='truecolor', PAGER='cat',
+               ZSHDATADIR=str(fixture.work / 'unrelated zsh data'),
                GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
                GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
     tools = {'delta': args.delta, 'bat': args.bat, 'batcat': args.bat,
@@ -219,8 +220,8 @@ def exercise(fixture, args):
         path.unlink(missing_ok=True)
         path.symlink_to(Path(tool).resolve(strict=True))
     home, repo = fixture.home, fixture.work
-    installed = home / '.dotfiles'
-    installed.mkdir()
+    installed = home / '.local/libexec/dotfiles'
+    installed.mkdir(parents=True)
     for module in ('theme_assets.py', 'pager_colors.py'):
         shutil.copyfile(ROOT / 'zsh/runtime/commands' / module, installed / module)
     helper = installed / 'pager-colors.sh'
@@ -231,7 +232,8 @@ def exercise(fixture, args):
     bat_config = home / '.config/bat/config'
     bat_config.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / 'common/.config/bat/config', bat_config)
-    cache = home / '.zsh_data/cache'
+    env['XDG_CACHE_HOME'] = str(fixture.xdg / "cache 'space' #[]")
+    cache = Path(env['XDG_CACHE_HOME']) / 'dotfiles'
     assets.publish(cache / assets.DELTA_FEATURE_PATH, FEATURE)
 
     def run(argv, data=None, *, timeout=9, **overrides):
@@ -239,7 +241,7 @@ def exercise(fixture, args):
                               capture_output=True, check=True, timeout=timeout).stdout
 
     def git(*argv, data=None, **overrides):
-        return run(['git', *argv], data, **overrides)
+        return run(['/bin/bash', '-c', 'exec git "$@"', 'git', *argv], data, **overrides)
 
     source = repo / 'lines.py'
     git('init')
@@ -257,7 +259,7 @@ def exercise(fixture, args):
         verify_pagers(helper, repo, env, trace, feature)
         print(f'Official delta asset verified with {len(assets.delta_arguments(feature))} options')
         assets.publish(cache / assets.DELTA_FEATURE_PATH, FEATURE)
-    pager_cache = cache / 'themes/delta-pager.capability'
+    pager_cache = cache / 'capabilities/delta-pager.json'
     assert b'true' in pager_cache.read_bytes(), 'real pager did not support the candidate'
 
     # Check standalone rendering on the same diff before instrumenting Git's call.
@@ -275,7 +277,7 @@ def exercise(fixture, args):
         # preserve the executable's existing end-of-stream behavior.
         assert ANSI.sub(b'', themed) == ANSI.sub(b'', baseline)
         assert themed.endswith(b'\n') == baseline.endswith(b'\n')
-    observation = cache / 'themes/delta-filter.capability'
+    observation = cache / 'capabilities/delta-filter.json'
     assert json.loads(observation.read_bytes())['compatible'] is True
 
     # Keep Git's installed diffFilter value intact. This adapter records its
@@ -356,6 +358,35 @@ def exercise(fixture, args):
     manual = run(['bat', '--theme=Catppuccin Mocha', *bat_args])
     for mode in ('bat', 'batcat', 'bat-preview'):
         assert run(['/bin/sh', str(helper), mode, *bat_args]) == manual
+    theme_files = snapshot_tree(cache / 'themes')
+    records = cache / 'capabilities'
+    observations = {'delta-pager.json', 'delta-filter.json', 'bat.json', 'batcat.json'}
+    assert {path.name for path in records.iterdir()} == observations
+    (records / 'bat.json').unlink()
+    other_records = snapshot_tree(records)
+    assert run(['/bin/sh', str(helper), 'bat-preview', *bat_args]) == manual
+    regenerated = snapshot_tree(records)
+    assert json.loads((records / 'bat.json').read_bytes())['compatible'] is True
+    del regenerated[Path('bat.json')]
+    assert regenerated == other_records and snapshot_tree(cache / 'themes') == theme_files
+
+    default = home / '.cache/dotfiles'
+    assets.publish(default / assets.DELTA_FEATURE_PATH, FEATURE)
+    for value in ('', 'relative'):
+        assert run(invocation, diff, XDG_CACHE_HOME=value) == processed
+        assert run(['/bin/sh', str(helper), 'bat-preview', *bat_args], XDG_CACHE_HOME=value) == manual
+    alias = fixture.root / "home alias"
+    alias.symlink_to(home, target_is_directory=True)
+    assert run(invocation, diff, HOME=str(alias), XDG_CACHE_HOME=str(alias / '.cache')) == processed
+    unsafe = fixture.xdg / 'unsafe'
+    unsafe.mkdir()
+    unsafe.chmod(0o777)
+    before = snapshot_tree(default)
+    assert run(invocation, diff, XDG_CACHE_HOME=str(unsafe)) == run(['delta', '--color-only'], diff)
+    assert run(['/bin/sh', str(helper), 'bat-preview', *bat_args],
+               XDG_CACHE_HOME=str(unsafe)) == run(['bat', *bat_args])
+    assert snapshot_tree(default) == before and not list(unsafe.iterdir())
+    assert not Path(env['ZSHDATADIR']).exists()
     plain = run(['bat', *bat_args], BAT_THEME='TwoDark')
     assert plain != manual
     assert run(['/bin/sh', str(helper), 'bat', *bat_args], BAT_THEME='TwoDark') == plain

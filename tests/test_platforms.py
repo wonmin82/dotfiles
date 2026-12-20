@@ -22,9 +22,9 @@ INSTALLS = {
 class PlatformEntryPoints(IsolatedTest):
     def test_synology_file_set(self):
         files = {
-            '.dotfiles/theme_assets.py',
-            '.dotfiles/pager_colors.py',
-            '.dotfiles/pager-colors.sh',
+            '.local/libexec/dotfiles/theme_assets.py',
+            '.local/libexec/dotfiles/pager_colors.py',
+            '.local/libexec/dotfiles/pager-colors.sh',
             '.gitconfig.local',
             '.gitconfig',
             '.curlrc',
@@ -58,6 +58,17 @@ class PlatformEntryPoints(IsolatedTest):
                 self.assertEqual(before, snapshot_tree(self.home))
                 self.run_installer(name)
                 self.assert_file_matches(target, source)
+                libexec = self.home / '.local/libexec/dotfiles'
+                expected = set() if name == 'vim' else {
+                    'theme_assets.py', 'pager_colors.py', 'pager-colors.sh',
+                }
+                if name == 'mac':
+                    expected.add('iterm2_apply_colors.py')
+                actual = {path.name for path in libexec.iterdir()} if libexec.exists() else set()
+                self.assertEqual(actual, expected)
+                self.assertFalse((self.home / '.dotfiles').exists())
+                self.assertFalse((self.home / '.cache/dotfiles').exists())
+                self.assertFalse((self.xdg / 'cache/dotfiles').exists())
                 before = snapshot_tree(self.home)
                 self.run_installer(name)
                 self.assertEqual(before, snapshot_tree(self.home))

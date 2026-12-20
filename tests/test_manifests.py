@@ -244,11 +244,11 @@ fi
             'integrations/homebrew.zsh', 'integrations/iterm2.zsh',
         )}
         shared = {
-            self.home / '.dotfiles/theme_assets.py': 'zsh/runtime/commands/theme_assets.py',
-            self.home / '.dotfiles/pager_colors.py': 'zsh/runtime/commands/pager_colors.py',
-            self.home / '.dotfiles/pager-colors.sh': 'common/pager-colors.sh',
+            self.home / '.local/libexec/dotfiles/theme_assets.py': 'zsh/runtime/commands/theme_assets.py',
+            self.home / '.local/libexec/dotfiles/pager_colors.py': 'zsh/runtime/commands/pager_colors.py',
+            self.home / '.local/libexec/dotfiles/pager-colors.sh': 'common/pager-colors.sh',
         }
-        iterm_command = self.home / '.dotfiles/iterm2_apply_colors.py'
+        iterm_command = self.home / '.local/libexec/dotfiles/iterm2_apply_colors.py'
         runtime_files = {runtime / path.relative_to(sources) for path in sources.glob('*/*.zsh')}
         # The generic Linux classification avoids host account lookups on macOS runners.
         for installer, kernel, distro in (
@@ -273,7 +273,7 @@ fi
                 if kernel == 'Darwin':
                     expected.add(iterm_command)
                 declared = [target for target in targets if target.startswith(
-                    (f'{runtime}/', f'{self.home}/.dotfiles/'))]
+                    (f'{runtime}/', f'{self.home}/.local/libexec/dotfiles/'))]
                 self.assertCountEqual(declared, map(str, expected))
                 self.assertLess(max(map(targets.index, declared)), min(targets.index(str(path)) for path in startup))
                 self.assertEqual(targets[-1], str(self.home / '.zshenv'))
@@ -317,18 +317,26 @@ fi
         self.assertEqual(snapshot_tree(self.home), before)
         self.run_installer('synology')
         self.assert_file_matches(personal, 'common/.gitconfig.local')
-        self.assert_file_matches(self.home / '.dotfiles/pager-colors.sh', 'common/pager-colors.sh')
-        self.assert_file_matches(self.home / '.dotfiles/pager_colors.py',
+        self.assert_file_matches(self.home / '.local/libexec/dotfiles/pager-colors.sh', 'common/pager-colors.sh')
+        self.assert_file_matches(self.home / '.local/libexec/dotfiles/pager_colors.py',
                                  'zsh/runtime/commands/pager_colors.py')
         self.assertFalse((self.home / '.zshenv').exists())
         personal.write_text('[delta]\n    syntax-theme = TwoDark\n')
+        old = self.home / '.dotfiles'
+        old.mkdir()
+        (old / 'pager-colors.sh').write_text('unmanaged data\n')
         original = snapshot_tree(self.home)
+        self.run_installer('synology')
         self.run_installer('synology', '--force')
         self.assertEqual(snapshot_tree(self.home), original)
-        self.env['BAT_CONFIG_PATH'] = str(personal)
-        result = self.run_installer('zsh', '--dry-run', code=1)
-        self.assertIn('overlaps a declared destination', result.stderr)
-        self.assertEqual(snapshot_tree(self.home), original)
+        libexec = self.home / '.local/libexec/dotfiles'
+        for path in (personal, libexec, libexec / 'pager-colors.sh',
+                     libexec / 'iterm2_apply_colors.py'):
+            with self.subTest(path=path):
+                self.env['BAT_CONFIG_PATH'] = str(path)
+                result = self.run_installer('zsh', '--dry-run', code=1)
+                self.assertIn('overlaps a declared destination', result.stderr)
+                self.assertEqual(snapshot_tree(self.home), original)
 
     def test_runtime_destination_in_catalog_outside_its_platform(self):
         self.simulate_platform('Linux')
