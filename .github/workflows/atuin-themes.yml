@@ -74,6 +74,11 @@ jobs:
           result=0
           while IFS= read -r release; do
               printf 'Testing %s\n' "$release"
-              python3 -B tests/atuin_theme_acceptance.py "$RUNNER_TEMP/atuin-$release/atuin" || result=1
+              options=()
+              case $release in
+                  v18.18.0|v18.23.0|v18.24.0) options=(--file-priority) ;;
+              esac
+              python3 -B tests/atuin_theme_acceptance.py "$RUNNER_TEMP/atuin-$release/atuin" \
+                  "${options[@]}" || result=1
           done < "$RUNNER_TEMP/atuin-releases"
           exit "$result"

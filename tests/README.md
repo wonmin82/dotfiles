@@ -205,9 +205,12 @@ python3 -B tests/pager_theme_acceptance.py --delta /absolute/path/to/delta \
 
 The Atuin GitHub workflow acquires official historical releases for applicable
 pull requests and manual runs. Weekly runs resolve and test the latest stable.
-The test checks a rendered RGB color, explicit environment selection, missing
-and malformed theme fallback, and whether preparation altered config or
-history data. CLI startup or TOML parsing alone does not supply acceptance.
+The test checks a rendered RGB color, environment selection, missing and
+malformed theme fallback, and whether preparation altered config or history
+data. Use `--file-priority` for the historical 18.18.0, 18.23.0 and 18.24.0
+releases, which give an explicit TOML value precedence over the environment.
+The latest stable check requires the environment to override the file.
+CLI startup or TOML parsing alone does not supply acceptance.
 
 For a local test run that must avoid native `mise reshim`, use a controlled
 PATH without mise. Keep the tools needed by the other selected native tests

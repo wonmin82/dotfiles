@@ -1,5 +1,6 @@
 """Exercise Atuin's actual history search and theme rendering in a disposable PTY."""
 
+import argparse
 import errno
 import fcntl
 import hashlib
@@ -65,7 +66,7 @@ def search(binary, env, directory):
         os.waitpid(pid, 0)
 
 
-def exercise(binary):
+def exercise(binary, file_priority=False):
     binary = str(Path(binary).resolve(strict=True))
     with tempfile.TemporaryDirectory(prefix='dotfiles-atuin-acceptance-') as temporary:
         home = Path(temporary).resolve()
@@ -96,8 +97,9 @@ def exercise(binary):
         curl.chmod(0o700)
 
         config = config_dir / 'config.toml'
-        settings = (f'db_path = "{db}"\nauto_sync = false\nupdate_check = false\n'
-                    'inline_height = 10\nshow_help = false\n[theme]\nname = "default"\n')
+        defaults = (f'db_path = "{db}"\nauto_sync = false\nupdate_check = false\n'
+                    'inline_height = 10\nshow_help = false\n')
+        settings = defaults + '[theme]\nname = "default"\n'
         config.write_text(settings)
         env['ATUIN_SESSION'] = atuin('uuid').decode()
         history = atuin('history', 'start', '--', RESULT.decode()).decode()
@@ -117,6 +119,12 @@ def exercise(binary):
         assert config.read_text() == settings and hashlib.sha256(db.read_bytes()).digest() == before
         assert COLOR not in search(binary, env, home), 'theme applied without opt-in'
         selected = dict(env, ATUIN_THEME__NAME=assets.ATUIN_MANAGED_NAME)
+        if file_priority:
+            # These releases layered the file after the environment. Exercise
+            # native selection with and without an explicit file value.
+            assert COLOR not in search(binary, selected, home), 'historical file override lost priority'
+            settings = defaults
+            config.write_text(settings)
         assert COLOR in search(binary, selected, home), 'selected theme did not render its RGB color'
         valid = theme.read_bytes()
         theme.write_text('malformed theme fixture')
@@ -127,10 +135,13 @@ def exercise(binary):
         assert COLOR in search(binary, selected, home), 'restored theme did not render'
         assert config.read_text() == settings
         assert RESULT in atuin('history', 'list')
-        print(f'{version.decode()} ({family}): lookup, env priority, RGB rendering and fallback verified')
+        priority = 'explicit file before env' if file_priority else 'env before explicit file'
+        print(f'{version.decode()} ({family}, {priority}): lookup, RGB rendering and fallback verified')
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2:
-        sys.exit('Usage: atuin_theme_acceptance.py /absolute/path/to/atuin')
-    exercise(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('binary')
+    parser.add_argument('--file-priority', action='store_true', help='verify historical file precedence')
+    options = parser.parse_args()
+    exercise(options.binary, options.file_priority)

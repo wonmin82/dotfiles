@@ -2882,10 +2882,22 @@ zmodload() {
     fi
 }
 """)
-        self.run_command([self.zsh, '-dic', '''
+        preview_opts = self.run_command([self.zsh, '-dic', '''
 [[ $FZF_DEFAULT_OPTS == *"prompt:#cba6f7"* ]] || exit 16
 [[ $FZF_CTRL_T_OPTS == *"bat-preview "* && $FZF_CTRL_T_OPTS != *--theme* ]] || exit 17
-'''])
+print -r -- "$FZF_CTRL_T_OPTS"
+''']).stdout.strip()
+        _, preview = shlex.split(preview_opts)
+        odd_file = self.work / "-quote's\nline.py"
+        odd_file.write_text('fixture\n')
+        preview = preview.replace('{}', shlex.quote(str(odd_file)))
+        for bat in ('bat', 'batcat'):
+            self.mock_command(bat, f'''printf '%s\\0' {bat} "$@"''')
+            self.assertEqual(self.run_command(['/bin/sh', '-c', preview]).stdout.split('\0'), [
+                bat, '--color=always', '--style=numbers', '--paging=never', '--line-range=:300',
+                '--', str(odd_file), '',
+            ])
+            (self.bin / bat).unlink()
         self.env['FZF_DEFAULT_OPTS'] = '--color=fg:blue'
         self.run_command([self.zsh, '-dic', '''
 [[ $FZF_DEFAULT_OPTS == '--color=fg:blue' && ! -v FZF_CTRL_T_OPTS ]]
@@ -2894,7 +2906,7 @@ zmodload() {
         self.env['FZF_DEFAULT_OPTS_FILE'] = str(self.fixtures / 'user-fzf')
         self.run_command([self.zsh, '-dic', '[[ ! -v FZF_DEFAULT_OPTS && ! -v FZF_CTRL_T_OPTS ]]'])
         del self.env['FZF_DEFAULT_OPTS_FILE']
-        for cmd in ('atuin', 'eza', 'bat', 'zoxide'):
+        for cmd in ('atuin', 'eza', 'zoxide'):
             (self.bin / cmd).unlink()
         self.run_command([self.zsh, '-dic', '''
 (( ! $+functions[z] && ! $+aliases[bcat] )) || exit 11

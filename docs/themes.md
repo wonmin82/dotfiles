@@ -142,10 +142,13 @@ export ATUIN_THEME__NAME="dotfiles-catppuccin-mocha-mauve"
 ```
 
 For processes that do not inherit this environment, select the same name in
-Atuin's own `[theme]` config. The environment selection takes precedence where
-Atuin supports it. Restore the previous value or unset your override to return
-to the earlier selection. Updates keep earlier theme paths after an upgrade
-or downgrade and protect edited or unidentified files.
+Atuin's own `[theme]` config. Current Atuin gives the environment precedence.
+Historical releases including 18.18.0, 18.23.0 and 18.24.0 give an explicit
+config setting precedence. On those releases, remove a conflicting setting
+from your own config to use the environment selection, or set the intended
+theme directly in that config. Restore the previous value or unset your
+override to return to the earlier selection. Updates keep earlier theme
+paths after an upgrade or downgrade and protect edited or unidentified files.
 [Atuin theming](https://docs.atuin.sh/main/guide/theming/)
 
 ## Automatic delta and bat colors

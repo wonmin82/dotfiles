@@ -9,6 +9,7 @@ import io
 import os
 import plistlib
 import shutil
+import subprocess
 import sys
 from threading import Event
 from types import SimpleNamespace
@@ -351,6 +352,23 @@ fi
             (shims / 'delta').symlink_to(later / 'delta')
             with patch.dict(os.environ, PATH=f'{shims}:{later}'):
                 self.assertIsNone(pagers.installed_executable('delta'))
+
+    def test_fallback_exec_preserves_stream_and_exit(self):
+        helper = ROOT / 'common/pager-colors.sh'
+        self.mock_command('delta', r'''
+printf '%s\n' "$*" >&2
+cat
+exit 39
+''')
+        exact = b'line one\nline two has no final newline'
+        result = subprocess.run(['/bin/sh', str(helper), 'delta', '--color-only'],
+                                env=self.env, input=exact, capture_output=True, timeout=5)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (39, exact, b'--color-only\n'))
+        self.mock_command('delta', 'kill -TERM "$$"')
+        interrupted = subprocess.run(['/bin/sh', str(helper), 'delta'],
+                                     env=self.env, input=exact, capture_output=True, timeout=5)
+        self.assertEqual(interrupted.returncode, -15)
 
     def test_priority_is_rechecked_for_git_and_bat(self):
         command = self.bin / 'git'
