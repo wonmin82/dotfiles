@@ -339,6 +339,7 @@ function iterm2-apply-colors()
 	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true
 	local -x DOTFILES_ITERM_CURL='' DOTFILES_ITERM_UV=''
 	local REPLY python compatibility python_error=''
+	local -i probe_status
 	if __dotfiles_theme_tool python3 /usr/bin/python3; then
 		python=$REPLY
 		if compatibility=$(command "$python" -EBS -c \
@@ -350,7 +351,11 @@ function iterm2-apply-colors()
 				(*) python_error="Python at $python returned an unexpected version check result." ;;
 			esac
 		else
-			python_error="Could not check Python at $python (exit $?)."
+			probe_status=$?
+			case $probe_status in
+				(129|130|143) return "$probe_status" ;;
+			esac
+			python_error="Could not check Python at $python (exit $probe_status)."
 		fi
 	else
 		python_error='No installed direct Python interpreter was found.'

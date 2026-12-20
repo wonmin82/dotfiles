@@ -157,18 +157,34 @@ class ZshRegression(IsolatedTest):
         script = '''
 source "$HOME/.zsh/runtime/terminal/colors.zsh"
 source "$HOME/.zsh/runtime/integrations/iterm2.zsh"
+functions[fixture_theme_tool]=$functions[__dotfiles_theme_tool]
+__dotfiles_theme_tool() {
+    print -r -- "$1" >> "$HOME/tool-lookups"
+    fixture_theme_tool "$@"
+}
 iterm2-apply-colors "$@"
 '''
         args = [self.zsh, '-dfc', script, 'fixture']
         self.env['FIXTURE_PYTHON'] = sys.executable
-        self.assertIn('--setup', self.run_command(args + ['--list'], code=1).stderr)
+        missing = self.run_command(args + ['--list'], code=1)
+        self.assertIn('No installed direct Python interpreter', missing.stderr)
+        self.assertIn('--setup', missing.stderr)
+        lookups = self.home / 'tool-lookups'
+        lookups.unlink()
+        for options in ([], ['--help'], ['-h']):
+            self.assertIn('Usage:', self.run_command(args + options).stdout)
+            self.assertFalse(lookups.exists())
         self.mock_command('python3', r'''
 [[ $MISE_AUTO_INSTALL == false && $MISE_OFFLINE == true ]]
 if [[ $2 == -c ]]; then
     printf 'probe\n' >> "$HOME/python-calls"
     [[ $FIXTURE_PYTHON_VERSION != broken ]] || exit 60
     exec "$FIXTURE_PYTHON" -EBs -c '
-import ast, sys
+import ast, os, signal, sys
+if os.environ.get("FIXTURE_PYTHON_SIGNAL"):
+    signum = getattr(signal, "SIG" + os.environ["FIXTURE_PYTHON_SIGNAL"])
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
 version = tuple(map(int, sys.argv[1].split(".")))
 ast.parse(sys.argv[2], feature_version=version)
 sys.version_info = version
@@ -194,6 +210,8 @@ printf 'helper %s\n' "$3" >> "$HOME/python-calls"
                 self.assertIn('Python 3.9+', result.stderr)
                 self.assertIn('Could not check Python' if version == 'broken' else 'older than Python 3.9',
                               result.stderr)
+                if version == 'broken':
+                    self.assertIn('(exit 60)', result.stderr)
                 self.assertIn('--setup', result.stderr)
                 self.assertIn('https://github.com/catppuccin/iterm', result.stderr)
                 self.assertEqual(calls.read_text().splitlines(), ['probe'])
@@ -202,6 +220,17 @@ printf 'helper %s\n' "$3" >> "$HOME/python-calls"
         self.run_command(args + ['--list'])
         self.assertEqual(calls.read_text().splitlines(), ['probe', 'helper --list'])
         self.assertFalse((self.home / 'shim-invoked').exists())
+        for signal_name, status in (('HUP', 129), ('INT', 130), ('TERM', 143)):
+            with self.subTest(signal=signal_name):
+                calls.write_text('')
+                lookups.write_text('')
+                self.env['FIXTURE_PYTHON_SIGNAL'] = signal_name
+                result = self.run_command(args + ['--setup'], code=None)
+                self.assertEqual(lookups.read_text().splitlines(), ['python3'])
+                self.assertEqual(calls.read_text().splitlines(), ['probe'])
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(result.stderr, '')
 
     def isolate_startup(self, on_plugins='', *, loader=True):
         self.plugin_root = self.home / '.zsh_data/antidote'
