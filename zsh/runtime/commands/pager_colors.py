@@ -73,8 +73,16 @@ def read_capability(path):
     if existing is not None:
         try:
             record = json.loads(existing)
-            if isinstance(record, dict) and type(record.get('compatible')) is bool:
-                return record
+            if (isinstance(record, dict) and type(record.get('compatible')) is bool and
+                    isinstance(record.get('identity'), str) and
+                    re.fullmatch('[0-9a-f]{64}', record['identity'])):
+                fields = set(record) - {'identity', 'compatible'}
+                if not fields:
+                    return record
+                if (fields == {'binary', 'system_config'} and isinstance(record['binary'], str) and
+                        re.fullmatch('[0-9a-f]{64}', record['binary']) and
+                        (record['system_config'] is None or isinstance(record['system_config'], str))):
+                    return record
         except (ValueError, UnicodeError, RecursionError):
             pass
         return None

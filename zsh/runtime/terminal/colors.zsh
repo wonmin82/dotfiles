@@ -108,8 +108,9 @@ function __dotfiles_read_ls_colors()
 {
 	emulate -L zsh
 	local LC_ALL=C
-	local cache home home_lexical data=$ZSHDATADIR header rgb indexed payload count fd REPLY path identity
+	local cache home home_lexical data=$ZSHDATADIR rgb indexed payload count fd REPLY path identity
 	local -A info directories
+	local -a lines
 	zmodload zsh/system && zmodload zsh/stat || return 1
 	for path in "$HOME" "$data"; do
 		[[ $path == /* && $path != //* && /$path/ != */../* && $path != *[[:cntrl:]]* ]] || return 1
@@ -143,15 +144,11 @@ function __dotfiles_read_ls_colors()
 	} always {
 		exec {fd}<&-
 	}
-	header=${payload%%$'\n'*}
-	payload=${payload#*$'\n'}
-	rgb=${payload%%$'\n'*}
-	indexed=${payload#*$'\n'}
-	[[ $indexed == *$'\n' ]] || return 1
-	indexed=${indexed%$'\n'}
-	[[ $header == 'dotfiles vivid catppuccin-mocha v1' &&
-	   $rgb == '24-bit '* && $indexed == '8-bit '* ]] || return 1
-	rgb=${rgb#* } indexed=${indexed#* }
+	lines=("${(@f)payload}")
+	(( ${#lines} == 4 )) &&
+		[[ $lines[1] == 'dotfiles vivid catppuccin-mocha v1' &&
+		   $lines[2] == '24-bit '* && $lines[3] == '8-bit '* && -z $lines[4] ]] || return 1
+	rgb=${lines[2]#* } indexed=${lines[3]#* }
 	__dotfiles_ls_colors_pattern 24-bit
 	[[ $rgb == *';38;2;'* && $rgb =~ $REPLY ]] || return 1
 	__dotfiles_ls_colors_pattern 8-bit

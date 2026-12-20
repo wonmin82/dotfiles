@@ -303,7 +303,7 @@ fi
 
     def test_capability_evidence_is_bounded_and_invalidated(self):
         path = self.cache / 'themes/bat.capability'
-        outcomes = iter((True, False, True))
+        outcomes = iter((True, False, True, True))
         calls = []
 
         def check():
@@ -314,10 +314,11 @@ fi
         self.assertTrue(pagers.capability(path, ('one',), check))
         self.assertFalse(pagers.capability(path, ('replacement',), check))
         self.assertFalse(pagers.capability(path, ('replacement',), check))
-        path.write_text('invalid')
-        self.assertFalse(pagers.capability(path, ('replacement',), check))
-        self.assertTrue(pagers.capability(path, ('replacement',), check))
-        self.assertEqual(len(calls), 3)
+        for corrupt in ('invalid', '{"compatible": true}'):
+            path.write_text(corrupt)
+            self.assertFalse(pagers.capability(path, ('replacement',), check))
+            self.assertTrue(pagers.capability(path, ('replacement',), check))
+        self.assertEqual(len(calls), 4)
         self.assertEqual(list(path.parent.iterdir()), [path])
         bad_path = path.with_name('batcat.capability')
         bad_path.symlink_to(path)
