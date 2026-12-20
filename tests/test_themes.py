@@ -18,6 +18,7 @@ from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import zipfile
 
 from support import IsolatedTest, ROOT, snapshot_tree, wait_group_exit
 
@@ -1016,6 +1017,126 @@ exit 1
         self.assertEqual(snapshot_tree(config_dir), edited)
         self.assertEqual(config.read_text(), '[theme]\nname = "user"\n')
 
+    def test_atuin_activates_exact_base_with_backup_and_separate_paths(self):
+        try:
+            importlib.import_module('tomllib')
+        except ImportError:
+            return
+        tool = self.mock_command('atuin', 'printf "atuin 19.0.0\\n"')
+        args = SimpleNamespace(tool=str(tool), curl=self.curl)
+        config = self.home / '.config/alternate/config.toml'
+        config.parent.mkdir(parents=True)
+        base = (ROOT / 'common/.config/atuin/config.toml').read_bytes()
+        config.write_bytes(base)
+        config.chmod(0o640)
+        os.environ.update(ATUIN_CONFIG_DIR=str(config.parent), ATUIN_HOME=str(self.home / 'data'))
+        history = config.parent / 'history.db'
+        history.write_bytes(b'user history')
+        self.asset.write_text('[theme]\nname = "catppuccin-mocha-mauve"\n[colors]\n' +
+                              ''.join(f'{key} = "#123456"\n' for key in sorted(assets.ATUIN_CORE_COLORS)))
+        with patch.dict(os.environ, ATUIN_THEME__NAME=''):
+            self.assertIn('ATUIN_THEME__NAME preserved', assets.refresh_atuin(args, self.home))
+        self.assertEqual(config.read_bytes(), base)
+        with patch.object(assets, 'backup_atuin_config', side_effect=PermissionError('fixture')):
+            with self.assertRaisesRegex(assets.ThemeError, 'asset unchanged.*activation failed'):
+                assets.refresh_atuin(args, self.home)
+        self.assertEqual(config.read_bytes(), base)
+        self.assertIn('managed theme activated', assets.refresh_atuin(args, self.home))
+        self.assertEqual(config.read_bytes(), base + assets.ATUIN_SELECTION)
+        self.assertEqual(config.stat().st_mode & 0o777, 0o640)
+        backup, = self.backup_runs()
+        self.assertEqual((backup / 'config.toml').read_bytes(), base)
+        self.assertEqual(history.read_bytes(), b'user history')
+        snapshot = snapshot_tree(self.home)
+        self.assertIn('already selected', assets.refresh_atuin(args, self.home))
+        self.assertEqual(snapshot_tree(self.home), snapshot)
+
+        config.write_bytes(base)
+        with patch.object(assets.os, 'replace', side_effect=OSError('rename fixture')):
+            with self.assertRaisesRegex(assets.ThemeError, 'asset unchanged.*activation failed.*rename fixture'):
+                assets.refresh_atuin(args, self.home)
+        self.assertEqual(config.read_bytes(), base)
+        config.unlink()
+        alternate = self.work / 'user-config'
+        alternate.write_bytes(base)
+        for link in (lambda: config.symlink_to(alternate), lambda: os.link(alternate, config)):
+            link()
+            self.assertIn('not eligible', assets.refresh_atuin(args, self.home))
+            self.assertEqual(alternate.read_bytes(), base)
+            config.unlink()
+
+
+@unittest.skipUnless(sys.platform == 'darwin', 'native uv lookup guard requires macOS')
+class ItermScriptEnvironment(IsolatedTest):
+    def wheel(self, name, body, dependency=''):
+        directory = self.fixtures / 'wheels'
+        directory.mkdir(exist_ok=True)
+        info = f'{name}-1.0.dist-info'
+        with zipfile.ZipFile(directory / f'{name}-1.0-py3-none-any.whl', 'w') as wheel:
+            wheel.writestr(name + '/__init__.py', body)
+            wheel.writestr(info + '/METADATA', f'Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n'
+                           + (f'Requires-Dist: {dependency}\n' if dependency else ''))
+            wheel.writestr(info + '/WHEEL', 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n')
+            wheel.writestr(info + '/RECORD', f'{info}/RECORD,,\n')
+        return directory
+
+    def test_uv_sdk_setup_and_guarded_offline_reuse(self):
+        uv = self.require_command('uv')
+        libexec = self.home / '.local/libexec/dotfiles'
+        libexec.mkdir(parents=True)
+        sources = ROOT / 'zsh/runtime/commands'
+        shutil.copy(sources / 'theme_assets.py', libexec)
+        script = libexec / 'iterm2_apply_colors.py'
+        pgrep = self.mock_command('pgrep', 'exit 0')
+        code = (sources / script.name).read_text().replace("'/usr/bin/pgrep'", repr(str(pgrep)))
+        script.write_text(code)
+        self.wheel('dotfiles_fixture_dep', 'READY = True\n')
+        wheels = self.wheel('iterm2', '''\
+from dotfiles_fixture_dep import READY
+assert READY
+class Color:
+    pass
+class Profile:
+    @staticmethod
+    async def async_get(connection, guids):
+        assert guids is None
+        return []
+class Connection:
+    async def async_connect(self, callback, retry=False):
+        await callback(None)
+''', 'dotfiles-fixture-dep')
+        cache = self.xdg / 'uv cache'
+        self.env.update(DOTFILES_ITERM_UV=uv, UV_CACHE_DIR=str(cache),
+                        UV_OFFLINE='1', UV_NO_INDEX='1', UV_FIND_LINKS=str(wheels),
+                        VIRTUAL_ENV=str(self.work / '.venv'), UV_PROJECT_ENVIRONMENT=str(self.work / 'wrong'))
+        (self.work / 'pyproject.toml').write_text('[project]\nname = "unrelated"\nrequires-python = ">=99"\n')
+        (self.work / '.python-version').write_text('99\n')
+        command = [sys.executable, '-EBs', str(script)]
+        for bad in ('--list', '--all', '--dry-run', '--profile=Default', '--guid=example'):
+            self.run_command(command + ['--setup', bad], code=2)
+        self.assertIn('--setup', self.run_command(command + ['--list'], code=1).stderr)
+        self.assertFalse(cache.exists())
+        ready = self.run_command(command + ['--setup'])
+        self.assertIn('SDK environment is ready', ready.stdout)
+        self.assertIn('SDK environment is ready', self.run_command(command + ['--setup']).stdout)
+        before = snapshot_tree(self.root)
+        self.run_command(command + ['--list'])
+        self.assertIn('no eligible', self.run_command(command + ['--all', '--dry-run'], code=1).stderr)
+        self.assertEqual(snapshot_tree(self.root), before)
+        self.assertFalse((self.work / '.venv').exists())
+        script.write_text(code.replace('dependencies = ["iterm2"]',
+                                       'dependencies = ["iterm2", "missing-fixture-package"]'))
+        before = snapshot_tree(self.root)
+        self.assertIn('requirements changed', self.run_command(command + ['--list'], code=1).stderr)
+        self.assertEqual(snapshot_tree(self.root), before)
+        self.assertIn('could not prepare the SDK', self.run_command(command + ['--setup'], code=1).stderr)
+        shutil.rmtree(cache)
+        self.assertIn('--setup', self.run_command(command + ['--list'], code=1).stderr)
+        self.assertFalse(cache.exists())
+        self.env['UV_CACHE_DIR'] = str(self.xdg / 'new empty cache')
+        self.assertIn('--setup', self.run_command(command + ['--list'], code=1).stderr)
+        self.assertFalse((self.xdg / 'new empty cache').exists())
+
 
 class FakeColor:
     def from_dict(self, values):
@@ -1152,6 +1273,50 @@ class ItermProfiles(IsolatedTest):
                 self.assertEqual(profiles.main(), 1)
             command.assert_not_called()
         self.assertIn('requires a local macOS session', self.output.getvalue())
+
+    def test_sdk_permission_and_connection_errors_have_separate_diagnostics(self):
+        sdk = sys.modules['iterm2']
+        denied = RuntimeError('fixture denied')
+        denied.status_code = 401
+        for fault, expected in (
+            (denied, 'Python API permission was denied'),
+            (TimeoutError(), 'connection or local process check timed out'),
+            (ConnectionRefusedError(), 'Could not connect to the local iTerm2 Python API'),
+        ):
+            class Connection:
+                async def async_connect(self, callback, *, retry):
+                    raise fault
+
+            with self.subTest(expected=expected), patch.object(sdk, 'Connection', Connection, create=True), \
+                    patch.object(sys, 'platform', 'darwin'), \
+                    patch.object(sys, 'argv', ['iterm2-apply-colors', '--list']), \
+                    patch.dict(os.environ, self.env, clear=True), \
+                    patch.object(profiles.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+                    redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(profiles.main(), 1)
+                self.assertIn(expected, error.getvalue())
+                self.assertNotIn('--setup', error.getvalue())
+        with patch.dict(sys.modules, iterm2=None), self.assertRaisesRegex(
+            assets.Unsupported, 'SDK import failed.*--setup'
+        ):
+            profiles.sdk()
+
+    def test_prepared_sdk_evidence_rejects_replaced_base_python(self):
+        environment = self.work / 'uv environment'
+        environment.mkdir()
+        (environment / 'pyvenv.cfg').write_text('include-system-site-packages = false\n')
+        base = self.work / 'base-python'
+        base.write_text('first installation')
+        script = ROOT / 'zsh/runtime/commands/iterm2_apply_colors.py'
+        with patch.object(sys, 'prefix', str(environment)), \
+                patch.object(sys, '_base_executable', str(base)), patch.object(profiles, 'sdk'):
+            profiles.sdk_environment(script, self.work, setup=True)
+            self.assertEqual(profiles.sdk_environment(script, self.work), environment)
+            replacement = self.work / 'new-python'
+            replacement.write_text('second installation')
+            replacement.replace(base)
+            with self.assertRaisesRegex(assets.Unsupported, 'requirements changed.*--setup'):
+                profiles.sdk_environment(script, self.work)
 
     def test_cli_uses_xdg_for_apply_and_dry_run(self):
         connection = self.connection

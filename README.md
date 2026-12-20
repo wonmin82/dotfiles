@@ -163,7 +163,7 @@ including when the plugin is absent. Synology DSM uses Risto and omits
 that file. [Prompt styles and configuration](zsh/README.md#prompt-styles)
 
 Set `ATUIN_CONFIG_DIR` to an absolute directory to select its `config.toml` for any
-Atuin version. This also skips executable lookup and ignores `ATUIN_HOME`.
+Atuin version. This takes precedence over `ATUIN_HOME` for the config file.
 Otherwise, the installer applies the following rules.
 
 | Atuin release family | Configuration path |
@@ -179,14 +179,21 @@ legacy file exists, the 18.24+ rules still select the current XDG legacy path.
 The 18.24+ existence checks follow Atuin and treat dangling symlinks as missing.
 The installer rejects symlinks at the actual installation target. [Atuin configuration paths](https://github.com/atuinsh/atuin/blob/v18.24.0/crates/atuin-common/src/dirs.rs)
 
-The installer may run the PATH executable with `atuin --version` once while
-planning, including during dry-run. It accepts version output with optional
-prerelease and build suffixes and a parenthesized Git SHA or `NO_GIT`. A failed
-or unrecognized response uses the unknown-version rules. As root, the installer
-uses those rules for an installed executable without running it. This is the
-only application subprocess. Dry-run assumes a trusted `PATH` and normal Atuin
-behavior. It performs no installer writes, backups, locks, or login-shell changes
-and does not sandbox the executable's side effects.
+The installer can query `atuin --version` while planning, including during
+dry-run. It accepts version output with optional prerelease and build suffixes
+and a parenthesized Git SHA or `NO_GIT`. A failed or unrecognized response uses
+the unknown-version rules. Running as root does not execute Atuin or select
+a theme. Dry-run applies the same checks without installer writes, backups,
+locks, or login-shell changes. Use a trusted PATH.
+
+`update-themes atuin` automatically selects the Catppuccin theme in the exact
+managed config after preparing a valid asset. An existing config is preserved
+on ordinary installation. For new files and force replacements, an optional
+Python 3.11+ validator can select a verified asset already in Atuin's active
+theme directory. A valid selected variant is idempotent, including with
+`--force`. Force uses the standard verified backup policy, including when it
+restores the base template because the asset cannot be verified. Installation
+never downloads themes. [Atuin activation and recovery](docs/themes.md#atuin-theme-selection)
 
 An invalid applicable environment override or unsafe installation target stops
 installation before any changes.

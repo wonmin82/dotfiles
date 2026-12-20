@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import secrets
 import selectors
+import shlex
 import signal
 import stat
 import subprocess
@@ -23,6 +24,9 @@ ITERM_URL = UPSTREAM + 'iterm/main/colors/' + ITERM_FILENAME
 ATUIN_NAME = 'catppuccin-mocha-mauve'
 ATUIN_MANAGED_NAME = 'dotfiles-' + ATUIN_NAME
 ATUIN_FILENAME = ATUIN_MANAGED_NAME + '.toml'
+# Exact base template: common/.config/atuin/config.toml.
+ATUIN_CONFIG_DIGEST = 'd038a8d968395beb57af7d3b2bcf1c486c4da364014ee5a28f7118a7305c5ebf'
+ATUIN_SELECTION = f'\n[theme]\nname = "{ATUIN_MANAGED_NAME}"\n'.encode('ascii')
 ATUIN_URL = UPSTREAM + 'atuin/main/themes/mocha/' + ATUIN_NAME + '.toml'
 DELTA_URL = UPSTREAM + 'delta/main/catppuccin.gitconfig'
 DELTA_THEME = 'Catppuccin Mocha'
@@ -136,13 +140,15 @@ def fingerprint(info):
             info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def read_file(parent, name):
+def read_file(parent, name, *, config=False):
     try:
         info = os.stat(name, dir_fd=parent, follow_symlinks=False)
     except FileNotFoundError:
         return None, None
+    mode = stat.S_IMODE(info.st_mode)
+    safe_mode = not mode & 0o7022 if config else mode == 0o600
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or
-            stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1 or info.st_size > MAX_BYTES):
+            not safe_mode or info.st_nlink != 1 or info.st_size > MAX_BYTES):
         raise ThemeError(f'unsafe existing file: {name}')
     identity = fingerprint(info)
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -163,15 +169,18 @@ def cached(path):
         return None
 
 
-def publish(path, data, verify_existing=None):
+def publish(path, data, verify_existing=None, *, replace_config=None, before_replace=None):
     if not 0 < len(data) <= MAX_BYTES:
         raise ThemeError('invalid publication size')
     if not os.geteuid():
         raise ThemeError('theme publication requires a regular user')
-    with directory(path.parent, create=True) as parent:
+    config = replace_config is not None
+    with directory(path.parent, create=not config) as parent:
         # The advisory lock serializes publishers without persistent lock files.
         fcntl.flock(parent, fcntl.LOCK_EX)
-        old, identity = read_file(parent, path.name)
+        old, identity = read_file(parent, path.name, config=config)
+        if config and identity != replace_config:
+            raise ThemeError(f'configuration changed: {path}')
         if old is not None and verify_existing is not None:
             verify_existing(old)
         if old == data:
@@ -182,7 +191,15 @@ def publish(path, data, verify_existing=None):
             try:
                 output.write(data)
                 output.flush()
+                if config:
+                    original = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+                    if fingerprint(original) != identity:
+                        raise ThemeError(f'configuration changed: {path}')
+                    os.fchown(output.fileno(), -1, original.st_gid)
+                    os.fchmod(output.fileno(), stat.S_IMODE(original.st_mode))
                 os.fsync(output.fileno())
+                if before_replace is not None:
+                    before_replace(original)
                 # Reopen the directory chain before publication in case it moved.
                 with directory(path.parent) as current:
                     before, now = os.fstat(parent), os.fstat(current)
@@ -376,12 +393,12 @@ ATUIN_COLOR_KEYS = ATUIN_CORE_COLORS | {
 HEX_COLOR = r'#[0-9a-fA-F]{6}'
 
 
-def atuin_theme(data, tomllib):
+def atuin_theme(data, tomllib, name=ATUIN_NAME):
     theme = tomllib.loads(data.decode('utf-8'))
     if set(theme) != {'theme', 'colors'}:
         raise ThemeError('unexpected Atuin TOML sections')
     definition, colors = theme['theme'], theme['colors']
-    if (not isinstance(definition, dict) or definition.get('name') != ATUIN_NAME or
+    if (not isinstance(definition, dict) or definition.get('name') != name or
             definition.keys() - {'name', 'parent'} or
             definition.get('parent', 'default') not in ('default', 'marine', 'autumn')):
         raise ThemeError('invalid Atuin theme name or unsupported parent')
@@ -433,6 +450,134 @@ def atuin_owned(content):
         raise ThemeError('existing Atuin theme was edited or has unknown ownership')
 
 
+def atuin_config_path(home, modern):
+    def override(name):
+        value = os.environ.get(name)
+        return home_relative(value, home) if value is not None else None
+
+    def exists(path):
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ThemeError(f'ambiguous Atuin configuration: {path}')
+        return path.is_file()
+
+    if config := override('ATUIN_CONFIG_DIR'):
+        return config / 'config.toml'
+    default_legacy = home / '.config/atuin/config.toml'
+    if modern:
+        if custom := override('ATUIN_HOME'):
+            return custom / 'config.toml'
+        standard = home / '.atuin/config.toml'
+        if exists(standard):
+            return standard
+    xdg = os.environ.get('XDG_CONFIG_HOME')
+    legacy = home_relative(xdg, home) / 'atuin/config.toml' if xdg else default_legacy
+    if not modern or exists(legacy) or exists(default_legacy):
+        return legacy
+    return standard
+
+
+def validated_atuin_asset(path, tomllib):
+    data = cached(path)
+    if data is None:
+        raise ThemeError('managed Atuin theme is missing')
+    atuin_owned(data)
+    payload = data.partition(b'\n')[2]
+    if atuin_theme(payload, tomllib, ATUIN_MANAGED_NAME) != payload:
+        raise ThemeError('managed Atuin theme does not match its validated format')
+
+
+def installed_atuin_selection(args, home):
+    target = home_relative(args.install_atuin_config, home)
+    selected = False
+    try:
+        with directory(target.parent) as parent:
+            content, _ = read_file(parent, target.name, config=True)
+        selected = bool(content and content.endswith(ATUIN_SELECTION) and
+                        hashlib.sha256(content[:-len(ATUIN_SELECTION)]).hexdigest() == ATUIN_CONFIG_DIGEST)
+    except FileNotFoundError:
+        pass
+    except (OSError, ThemeError):
+        return 1
+
+    try:
+        import tomllib
+
+        modern = get_atuin_family(args.tool) == 'modern'
+        if target != atuin_config_path(home, modern) or (
+            'ATUIN_THEME__NAME' in os.environ and not selected
+        ):
+            raise Unsupported('Atuin selection is inapplicable')
+        validated_atuin_asset(atuin_theme_dir(home, modern) / ATUIN_FILENAME, tomllib)
+    except (ImportError, OSError, Unsupported, ValueError, subprocess.TimeoutExpired):
+        if selected:
+            sys.stdout.buffer.write(ATUIN_SELECTION)
+            return 3
+        return 1
+    sys.stdout.buffer.write(ATUIN_SELECTION)
+    return 0
+
+
+def backup_atuin_config(home, path, data, original):
+    root = home / '.dotfiles-backup'
+    with directory(root, create=True) as parent:
+        if stat.S_IMODE(os.fstat(parent).st_mode) != 0o700:
+            raise ThemeError(f'backup directory must have mode 0700: {root}')
+        run = 'run.' + secrets.token_hex(12)
+        os.mkdir(run, 0o700, dir_fd=parent)
+        fd = os.open(run, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        try:
+            flags = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            with os.fdopen(os.open(path.name, os.O_RDWR | flags, 0o600, dir_fd=fd), 'w+b') as copy:
+                copy.write(data)
+                copy.flush()
+                os.fchown(copy.fileno(), -1, original.st_gid)
+                os.fchmod(copy.fileno(), stat.S_IMODE(original.st_mode))
+                os.utime(copy.fileno(), ns=(original.st_atime_ns, original.st_mtime_ns))
+                os.fsync(copy.fileno())
+                copy.seek(0)
+                info = os.fstat(copy.fileno())
+                if (copy.read() != data or info.st_uid != original.st_uid or
+                        info.st_gid != original.st_gid or info.st_mode != original.st_mode or
+                        info.st_mtime_ns != original.st_mtime_ns):
+                    raise ThemeError(f'could not verify Atuin backup in {root / run}')
+            with os.fdopen(os.open('manifest.txt', os.O_WRONLY | flags, 0o600, dir_fd=fd), 'w') as manifest:
+                location = root / run / path.name
+                manifest.write('type\toriginal (shell quoted)\tbackup (shell quoted)\n')
+                manifest.write(f'file\t{shlex.quote(str(path))}\t{shlex.quote(str(location))}\n')
+                manifest.flush()
+                os.fsync(manifest.fileno())
+        finally:
+            os.close(fd)
+    print(f'atuin: verified configuration backup: {location}', flush=True)
+
+
+def activate_atuin(home, modern, theme, payload):
+    if 'ATUIN_THEME__NAME' in os.environ:
+        return 'ATUIN_THEME__NAME preserved'
+    try:
+        path = atuin_config_path(home, modern)
+        with directory(path.parent) as parent:
+            config, identity = read_file(parent, path.name, config=True)
+    except (OSError, ThemeError) as error:
+        return f'configuration was not eligible for automatic selection ({error})'
+    if config is None:
+        return 'configuration missing'
+    base = config[:-len(ATUIN_SELECTION)] if config.endswith(ATUIN_SELECTION) else config
+    if hashlib.sha256(base).hexdigest() != ATUIN_CONFIG_DIGEST:
+        return 'existing user configuration preserved'
+    if base != config:
+        return 'managed theme already selected'
+
+    def prepare_replacement(original):
+        backup_atuin_config(home, path, config, original)
+        if (atuin_config_path(home, modern) != path or
+                atuin_theme_dir(home, modern) / ATUIN_FILENAME != theme or cached(theme) != payload):
+            raise ThemeError('active configuration path or verified theme changed')
+
+    publish(path, base + ATUIN_SELECTION, replace_config=identity, before_replace=prepare_replacement)
+    return f'managed theme activated in {path}'
+
+
 def atuin_theme_family(version):
     # Match the numeric components and suffixes in the Bash installer.
     parsed = re.fullmatch(
@@ -444,17 +589,22 @@ def atuin_theme_family(version):
     return 'modern' if family >= (18, 24) else 'legacy'
 
 
-def refresh_atuin(args, home):
-    if not args.tool:
+def get_atuin_family(tool):
+    if not tool:
         raise Unsupported('Atuin executable unavailable')
+    version = run_tool([tool, '--version'], stdin=subprocess.DEVNULL)
+    if version.returncode:
+        raise Unsupported('Atuin version query failed')
+    return atuin_theme_family(version.stdout)
+
+
+def refresh_atuin(args, home):
     try:
         import tomllib
     except ImportError as error:
         raise Unsupported('Python 3.11+ is required for Atuin TOML validation') from error
-    version = run_tool([args.tool, '--version'], stdin=subprocess.DEVNULL)
-    if version.returncode:
-        raise Unsupported('Atuin version query failed')
-    path = atuin_theme_dir(home, atuin_theme_family(version.stdout) == 'modern') / ATUIN_FILENAME
+    modern = get_atuin_family(args.tool) == 'modern'
+    path = atuin_theme_dir(home, modern) / ATUIN_FILENAME
     existing = cached(path)
     if existing is not None:
         atuin_owned(existing)
@@ -463,7 +613,12 @@ def refresh_atuin(args, home):
     # Keep ownership evidence in the same publication unit as the consumer data.
     payload = b'# Dotfiles theme content: ' + hashlib.sha256(data).hexdigest().encode() + b'\n' + data
     result = publish(path, payload, atuin_owned)
-    return f'{result} {path} (theme name: {ATUIN_MANAGED_NAME})'
+    prepared = f'theme asset {result} {path}'
+    try:
+        selection = activate_atuin(home, modern, path, payload)
+    except (OSError, ThemeError) as error:
+        raise ThemeError(f'{prepared}; configuration activation failed: {error}') from error
+    return f'{prepared}; {selection}'
 
 
 DELTA_FLAVORS = dict(latte='Latte', frappe='Frappe', macchiato='Macchiato', mocha='Mocha')
@@ -641,12 +796,15 @@ def main():
     parser.add_argument('--git', default='')
     parser.add_argument('--rgb')
     parser.add_argument('--indexed')
+    parser.add_argument('--install-atuin-config', help=argparse.SUPPRESS)
     args = parser.parse_args()
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, terminate)
     try:
         home = canonical_home()
-        if args.target == 'atuin':
+        if args.target == 'atuin' and args.install_atuin_config:
+            return installed_atuin_selection(args, home)
+        elif args.target == 'atuin':
             result = refresh_atuin(args, home)
         elif args.target == 'lscolors':
             result = refresh_ls_colors(args, theme_cache(home))
@@ -657,9 +815,10 @@ def main():
         else:
             result = refresh_delta(args, theme_cache(home))
     except Unsupported as error:
-        print(f'{args.target}: skipped: {error}')
-        return 0
-    except (KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+        if not args.install_atuin_config:
+            print(f'{args.target}: skipped: {error}')
+        return int(bool(args.install_atuin_config))
+    except (ImportError, KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(f'{args.target}: refresh failed: {error}', file=sys.stderr)
         return 1
     print(f'{args.target}: {result}')

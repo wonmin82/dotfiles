@@ -1,5 +1,10 @@
+import os
+import pty
 import re
+import select
+import signal
 import sys
+import time
 
 from support import IsolatedTest, ROOT
 
@@ -30,7 +35,7 @@ printf '%s\\n' "$@" >> "$HOME/git-calls"
 exit 99
 ''')
 
-    def run_vim(self, commands, *, vimrc=None):
+    def run_vim(self, commands, *, vimrc=None, terminal=False):
         fixture = self.fixtures / 'assertions.vim'
         fixture.write_text(commands + '''
 if !empty(v:errors)
@@ -45,16 +50,115 @@ qall!
         trace.unlink(missing_ok=True)
         self.env['ASSERTIONS'] = str(error_file)
         try:
-            self.run_command([
+            args = [
                 self.vim, '-N', '-es', '-i', 'NONE', '-n', '-U', 'NONE',
                 '-u', str(vimrc or self.home / '.vimrc'), f'-V1{trace}', '-S', str(fixture),
-            ])
+            ]
+            if terminal:
+                args[2] = '-X'
+                self.run_vim_pty(args)
+            else:
+                self.run_command(args)
         except AssertionError as error:
             diagnostics = '\n'.join(
                 path.read_text(errors='replace') for path in (error_file, trace) if path.exists()
             )
             self.fail(f'{error}\n{diagnostics}')
         self.assertFalse((self.home / 'git-calls').exists(), 'Vim invoked Git during offline startup')
+
+    def run_vim_pty(self, args):
+        pid, master = pty.fork()
+        if pid == 0:
+            os.chdir(self.work)
+            env = dict(self.env, FIXTURE_PANE_TTY=os.ttyname(0))
+            os.execve(self.vim, args, env)
+        status = None
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                done, result = os.waitpid(pid, os.WNOHANG)
+                if done:
+                    status = result
+                    break
+                if select.select([master], [], [], 0.03)[0]:
+                    try:
+                        os.read(master, 4096)
+                    except OSError:
+                        pass
+        finally:
+            os.close(master)
+            if status is None:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+        self.assertEqual(status, 0, 'Vim PTY failed or timed out')
+
+    def test_terminal_rgb_default_and_local_precedence(self):
+        local = self.local.read_text()
+        fixture = """
+if exists('+termguicolors')
+    call assert_equal(str2nr($EXPECTED_RGB), &termguicolors)
+endif
+"""
+        for term, vte, color, ssh, expected in (
+            ('xterm-256color', '', '', '', 0),
+            ('xterm-256color', '7600', 'truecolor', '', 1),
+            ('xterm-256color', '7600', 'truecolor', '/dev/fixture', 0),
+            ('dumb', '7600', 'truecolor', '', 0),
+            ('linux', '7600', 'truecolor', '', 0),
+        ):
+            with self.subTest(term=term, vte=vte, ssh=ssh):
+                self.env.update(TERM=term, VTE_VERSION=vte, COLORTERM=color, SSH_TTY=ssh,
+                                EXPECTED_RGB=str(expected))
+                self.run_vim(fixture, terminal=True)
+        self.env.update(TERM='xterm-256color', SSH_TTY='', EXPECTED_RGB='0')
+        self.local.write_text(local + """if exists('+termguicolors')
+    call assert_equal(1, &termguicolors)
+    set notermguicolors
+endif
+""")
+        self.run_vim(fixture, terminal=True)
+        self.assertIn('set notermguicolors', self.local.read_text())
+
+    def test_tmux_rgb_requires_all_clients_in_the_current_pane_session(self):
+        self.mock_command('tmux', r'''
+[[ $1 == -N && $2 == -S && $3 == /fixture/socket ]]
+[[ $4 == display-message && $7 == %14 && $9 == ';' &&
+   ${10} == list-clients && ${12} == '$9' ]]
+printf '123|$9|%%14|%s|%s\n' "$LINKED" "$FIXTURE_PANE_TTY"
+printf '%s' "$CLIENTS"
+''')
+        self.env.update(TERM='tmux-256color', TMUX='/fixture/socket,123,9', TMUX_PANE='%14',
+                        LINKED='0')
+        for clients, linked, ssh, expected in (
+            ('$9|xterm-256color|RGB,mouse\n', '0', '', 1),
+            ('$9|xterm-256color|RGB\n$9|xterm-256color|mouse\n', '0', '', 0),
+            ('$8|xterm-256color|RGB\n', '0', '', 0),
+            ('$9|tmux-256color|RGB\n', '0', '', 0),
+            ('$9|xterm-256color|\n', '0', '', 0),
+            ('', '0', '', 0),
+            ('$9|xterm-256color|RGB\n', '1', '', 0),
+            ('$9|xterm-256color|RGB\n', '0', '/dev/fixture', 0),
+        ):
+            with self.subTest(clients=clients, linked=linked, ssh=ssh):
+                self.env.update(CLIENTS=clients, LINKED=linked, SSH_TTY=ssh,
+                                EXPECTED_RGB=str(expected))
+                self.run_vim("""
+if exists('+termguicolors') && has('job')
+    call assert_equal(str2nr($EXPECTED_RGB), &termguicolors)
+endif
+""", terminal=True)
+
+    def test_direct_terminfo_rgb_capabilities(self):
+        self.mock_command('infocmp', r'''
+[[ $1 == -1 && $2 == -x && $3 == xterm-direct ]]
+printf 'xterm-direct|fixture,\n\tcolors#%s,\n\tsetaf=fixture,\n\tsetab=fixture,\n' "$FIXTURE_COLORS"
+''')
+        self.env.update(TERM='xterm-direct', FIXTURE_COLORS='0x1000000')
+        self.run_vim("""
+if exists('+termguicolors') && has('job') && &term ==# $TERM
+    call assert_equal(1, &termguicolors)
+endif
+""", terminal=True)
 
     def test_local_files_and_missing_coc_after_force(self):
         user_files = {

@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
+import pty
 import re
+import shlex
 import stat
 import tempfile
 import time
@@ -116,6 +118,57 @@ class TmuxRegression(IsolatedTest):
         self.assertIn('select-pane', query('list-keys'))
         self.assertNotIn('tmux-mem-cpu-load', query('show-options', '-gv', 'status-right'))
         self.assert_title_options(query)
+
+    def test_vim_rgb_follows_native_tmux_clients(self):
+        vim = self.require_command('vim')
+        tmux = self.require_command('tmux')
+        self.run_installer('vim')
+        self.add_command('tmux')
+        self.env['TERM'] = 'xterm-256color'
+        (self.home / '.vimrc.local').write_text('let g:dotvim_auto_install_plugins = 0\n')
+        # Create the usual Vim runtime directories before starting a detached
+        # Vim so a first-run hit-enter prompt cannot consume terminal input.
+        vimrc = str(self.home / '.vimrc')
+        self.run_command([vim, '-N', '-es', '-i', 'NONE', '-n', '-U', 'NONE', '-u', vimrc, '+qall!'])
+        query = self.launch('ubuntu', pane_command=('/bin/sh',))
+        version = re.search(r'(\d+)\.(\d+)', query('display-message', '-p', '#{version}'))
+        if version is None or tuple(map(int, version.groups())) < (3, 2):
+            return
+        socket = (self.root / 'tmux-socket').read_text().splitlines()[0]
+        report = self.fixtures / 'vim-rgb'
+        script = self.fixtures / 'check.vim'
+        self.env['FIXTURE_REPORT'] = str(report)
+        query('set-environment', '-t', 'dotfiles', 'FIXTURE_REPORT', str(report))
+        script.write_text("call writefile([exists('+termguicolors') && &termguicolors ? 'yes' : 'no'],"
+                          " $FIXTURE_REPORT)\nqall!\n")
+        args = [vim, '-N', '-X', '-i', 'NONE', '-n', '-U', 'NONE', '-u', vimrc, '-S', str(script)]
+
+        def verify(expected):
+            report.unlink(missing_ok=True)
+            query('respawn-pane', '-k', '-t', 'dotfiles', '/bin/sh', '-c',
+                  shlex.join(args) + '; /bin/sleep 30')
+            deadline = time.monotonic() + 5
+            while not report.exists() and time.monotonic() < deadline:
+                time.sleep(0.025)
+            self.assertTrue(report.exists(), query('capture-pane', '-p', '-t', 'dotfiles'))
+            self.assertEqual(report.read_text().strip(), expected)
+
+        verify('no')
+        pid, master = pty.fork()
+        if pid == 0:
+            os.execve(tmux, [tmux, '-S', socket, '-T', 'RGB', 'attach-session', '-t', 'dotfiles'],
+                      self.env)
+        try:
+            deadline = time.monotonic() + 5
+            while not query('list-clients', '-t', 'dotfiles') and time.monotonic() < deadline:
+                time.sleep(0.025)
+            self.assertIn('RGB', query('list-clients', '-t', 'dotfiles', '-F', '#{client_termfeatures}'))
+            version_info = self.run_command([vim, '--version']).stdout
+            expected = 'yes' if '+termguicolors' in version_info and '+job' in version_info else 'no'
+            verify(expected)
+        finally:
+            os.close(master)
+            os.waitpid(pid, 0)
 
     def test_window_names_and_pane_titles_are_independent(self):
         query = self.launch('ubuntu', pane_command=('/bin/bash', '--noprofile', '--norc'))

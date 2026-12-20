@@ -45,20 +45,22 @@ let &showbreak="\u2026"
 let s:local_colors = exists('g:colors_name')
 let s:legacy_scheme = 'molokai'
 if !has('gui_running')
-	if $TERM =~ '256color'
-		set t_Co=256
-	elseif $TERM =~ '^xterm'
-		set t_Co=256
-	elseif $TERM =~ '^screen-bce'
-		set t_Co=256            " just guessing
-	elseif $TERM =~ '^screen'
-		set t_Co=256            " just guessing, too
-	elseif $TERM =~ '^rxvt'
-		set t_Co=88
-	elseif $TERM =~ '^linux'
-		set t_Co=8
-	else
-		set t_Co=16
+	if &t_Co <= 256
+		if $TERM =~ '256color'
+			set t_Co=256
+		elseif $TERM =~ '^xterm'
+			set t_Co=256
+		elseif $TERM =~ '^screen-bce'
+			set t_Co=256            " just guessing
+		elseif $TERM =~ '^screen'
+			set t_Co=256            " just guessing, too
+		elseif $TERM =~ '^rxvt'
+			set t_Co=88
+		elseif $TERM =~ '^linux'
+			set t_Co=8
+		else
+			set t_Co=16
+		endif
 	endif
 
 	function! OverrideColorScheme()
@@ -149,9 +151,18 @@ endif
 "}}}
 " Plugin: airline {{{
 if !exists('g:airline_theme')
-	let g:airline_theme = get(g:, 'colors_name', '') ==# 'catppuccin_mocha'
-				\ && !empty(globpath(&runtimepath, 'autoload/airline/themes/catppuccin_mocha.vim'))
-				\ ? 'catppuccin_mocha' : 'solarized'
+	let g:airline_theme = 'solarized'
+	if get(g:, 'colors_name', '') ==# 'catppuccin_mocha'
+		let s:airline_mocha = globpath(&runtimepath, 'autoload/airline/themes/catppuccin_mocha.vim', 0, 1)
+		if !empty(s:airline_mocha)
+			try
+				execute 'source ' . fnameescape(s:airline_mocha[0])
+				let g:airline_theme = 'catppuccin_mocha'
+			catch /^Vim/
+				" Keep the compatible theme if the installed palette fails to load.
+			endtry
+		endif
+	endif
 endif
 
 let g:airline#extensions#whitespace#enabled = 1

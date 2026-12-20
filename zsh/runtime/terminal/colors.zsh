@@ -26,7 +26,7 @@ function __dotfiles_theme_tool()
 		real=${tool:A}
 		[[ ${directory:A} != ${user_shims:A} && ${directory:A} != ${system_shims:A} &&
 		   $real != */shims/* && ${real:t} != mise(|-*) ]] || continue
-		[[ -z $mise || ! $real -ef $mise ]] || continue
+		[[ $real != "${2-}" && ( -z $mise || ! $real -ef $mise ) ]] || continue
 		REPLY=$real
 		return 0
 	done

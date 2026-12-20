@@ -58,7 +58,7 @@ executable on PATH or select an existing direct installation.
 | `update-lscolors` | Generate both vivid color depths locally, without network access |
 | `update-themes` | Refresh applicable iTerm2, Atuin and delta assets independently, then run `update-lscolors` once |
 | `update-themes iterm2` | Refresh the validated preset when iTerm2 is installed in an Applications directory or running locally on macOS |
-| `update-themes atuin` | Prepare the managed TOML in Atuin's active theme search directory |
+| `update-themes atuin` | Prepare the managed TOML and select it in an eligible Atuin configuration |
 | `update-themes delta` | Prepare the validated Mocha feature for use with supported delta |
 
 The commands run in interactive Dotfiles Zsh. Standalone updates report updated,
@@ -112,11 +112,17 @@ upstream licenses for [iTerm2](https://github.com/catppuccin/iterm/blob/main/LIC
 - **Vim.** Dein installs and updates `catppuccin/vim` using the existing plugin
   policy. Use the existing `dotvim_auto_install_plugins` opt-out and
   `:DotVimInstall` when managing plugin retrieval explicitly. Restart Vim after
-  installation. The default selects Mocha when the scheme is available and
-  Vim is a GUI or has enabled `termguicolors`. Enable `termguicolors` in
-  `~/.vimrc.local` only in terminals you know support it. A local colorscheme
-  or airline theme stays in effect. Without usable RGB support or the plugin,
-  the established terminal and airline themes apply.
+  installation. Vim defaults to `termguicolors` with affirmative RGB evidence
+  from Vim, direct-color terminfo or known local iTerm2 or VTE sessions.
+  Ordinary 256-color TERM values alone are insufficient. In tmux, the
+  current pane and session must match and every attached client must report
+  RGB. Mixed clients, detached sessions, linked windows, nested terminals,
+  and unverified SSH paths use the compatible fallback. The decision is made
+  at startup. In `~/.vimrc.local`, use `set termguicolors` or
+  `set notermguicolors` to override it. A local colorscheme or airline theme
+  takes precedence. A GUI or usable RGB terminal can select Mocha when
+  available. The established Vim and airline themes cover missing or broken
+  Mocha files and limited terminals.
 - **tmux.** Reload the managed configuration in your tmux server or start a new
   server. Existing decorations use Mocha values. tmux translates style colors
   for each client's advertised capabilities. The existing terminal overrides,
@@ -124,12 +130,20 @@ upstream licenses for [iTerm2](https://github.com/catppuccin/iterm/blob/main/LIC
 
 ## iTerm2 saved profiles
 
-The command uses the official Python SDK with an already running local macOS
-iTerm2 and a usable, authorized Python API. It works with the installed
-`python3` that can import `iterm2`. Run these commands from interactive Zsh.
+From interactive Zsh on macOS, run `iterm2-apply-colors --setup` with optional
+uv 0.14 or later and a compatible installed Python 3.9 or later on PATH. uv
+reads the PEP 723 dependencies from the installed script, isolates the SDK
+and its dependencies in its script cache, and uses the selected Python
+without downloading another interpreter. Setup verifies the SDK import and
+can be repeated. It does not contact iTerm2 or fetch a preset.
+
+For profile operations, start iTerm2, turn on **Enable Python API** under
+**Settings → General → Magic**, and approve the connection if iTerm2 asks.
+Review permissions there if access was denied. [iTerm2 API security](https://iterm2.com/python-api-auth.html)
 
 ```sh
 iterm2-apply-colors --help
+iterm2-apply-colors --setup
 iterm2-apply-colors --list
 iterm2-apply-colors --profile "Default" --dry-run
 iterm2-apply-colors --profile "Local" --profile "Remote"
@@ -144,7 +158,16 @@ be established are excluded. A selected parent or default profile can change
 what Dynamic Profiles inherit. The command reports known relationships and
 calls out uncertainty.
 
-List and dry-run do not download, write cache files or change profiles.
+List, dry-run and apply locate the prepared interpreter offline and execute
+it directly with Python environment variables, user site packages and bytecode
+writes disabled. The macOS lookup guard allows uv's cache lock bookkeeping.
+It blocks network access and writes to SDK packages or the script environment.
+List and dry-run inspect profiles and local preset data without changing them.
+Run `--setup` again if uv's cache was cleaned, its location changed, the base
+Python was removed or replaced, the script requirements changed, or the SDK
+can no longer import. If setup fails, check uv, the available Python and your
+package source or use manual preset import.
+
 Actual apply validates every target first and reuses the verified local
 preset if it is available. It writes differing supported colors and reads
 them back. If a write or verification fails, it attempts to restore only
@@ -172,22 +195,24 @@ validates the same schema for each version and prints the path it prepares.
 | 18.18–18.23 | `ATUIN_THEME_DIR`, `ATUIN_CONFIG_DIR/themes` or the XDG Atuin themes directory |
 | 18.24 and later | `ATUIN_HOME/themes` when set, existing `~/.atuin/themes`, `ATUIN_THEME_DIR`, existing legacy config or XDG themes directory, then `~/.atuin/themes` |
 
-Atuin's config file follows its separate [installer path policy](../README.md#file-policy).
-After the theme is prepared, add your selection to `~/.zshenv.local` if you
-want processes started from Zsh to inherit it.
+Atuin finds its config file separately from the theme directory. A successful
+refresh selects `dotfiles-catppuccin-mocha-mauve` in the exact Dotfiles base
+template. It saves a verified copy under `~/.dotfiles-backup/` before
+replacement and leaves an already selected config untouched. Custom
+configs, including explicit selections of `default` or `(none)`, and any
+exported `ATUIN_THEME__NAME` are preserved. Read the asset and activation
+messages separately. An activation error can leave a valid new asset ready
+for the next attempt.
 
-```zsh
-export ATUIN_THEME__NAME="dotfiles-catppuccin-mocha-mauve"
-```
-
-For processes that do not inherit this environment, select the same name in
-Atuin's own `[theme]` config. Current Atuin gives the environment precedence.
-Historical releases including 18.18.0, 18.23.0 and 18.24.0 give an explicit
-config setting precedence. On those releases, remove a conflicting setting
-from your own config to use the environment selection, or set the intended
-theme directly in that config. Restore the previous value or unset your
-override to return to the earlier selection. Updates keep earlier theme
-paths after an upgrade or downgrade and protect edited or unidentified files.
+For a custom config, choose the name under Atuin's `[theme]` table or use
+`ATUIN_THEME__NAME` where the release gives it precedence. Current Atuin
+prefers the environment. Releases 18.18.0, 18.23.0 and 18.24.0 prefer an
+explicit file value. If a previously selected asset is removed, refresh it
+or restore the prior exact config using the run's `manifest.txt`. When an
+edited asset blocks refresh, preserve it in a separate location before
+refreshing again, or select another theme in your own config. Existing
+legacy paths, data, and authentication remain in place.
+[Installer config path and force rules](../README.md#file-policy)
 [Atuin theming](https://docs.atuin.sh/main/guide/theming/)
 
 ## Automatic delta and bat colors

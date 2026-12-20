@@ -1,7 +1,9 @@
+import hashlib
 import os
 import shlex
+import sys
 
-from support import IsolatedTest, snapshot_tree
+from support import IsolatedTest, ROOT, snapshot_tree
 
 
 class ApplicationConfigs(IsolatedTest):
@@ -49,6 +51,50 @@ exit {code}
         self.run_installer('zsh')
         for source in ('atuin/config.toml', 'bat/config', 'liquidpromptrc'):
             self.assert_file_matches(self.xdg / 'config' / source, f'common/.config/{source}')
+
+    def test_atuin_installation_selects_only_verified_native_asset(self):
+        if sys.version_info < (3, 11):
+            return
+        self.mock_atuin_version('atuin 18.29.0')
+        (self.bin / 'python3').symlink_to(sys.executable)
+        name = 'dotfiles-catppuccin-mocha-mauve'
+        theme = self.home / f'.atuin/themes/{name}.toml'
+        from test_themes import assets
+
+        colors = ''.join(f'{key} = "#123456"\n' for key in sorted(assets.ATUIN_CORE_COLORS))
+        value = f'[theme]\nname = "{name}"\n\n[colors]\n{colors}'.encode()
+        theme.parent.mkdir(parents=True)
+        theme.write_bytes(b'# Dotfiles theme content: ' + hashlib.sha256(value).hexdigest().encode() +
+                          b'\n' + value)
+        theme.chmod(0o600)
+        base = (ROOT / 'common/.config/atuin/config.toml').read_bytes()
+        before = snapshot_tree(self.home)
+        preview = self.run_installer('zsh', '--dry-run')
+        self.assertIn('selects verified managed theme', preview.stdout)
+        self.assertEqual(snapshot_tree(self.home), before)
+        self.run_installer('zsh')
+        self.assertEqual(self.modern.read_bytes(), base + assets.ATUIN_SELECTION)
+        before = snapshot_tree(self.home)
+        self.run_installer('zsh', '--force')
+        self.assertEqual(snapshot_tree(self.home), before)
+        theme.unlink()
+        self.run_installer('zsh')
+        self.assertEqual(self.modern.read_bytes(), base + assets.ATUIN_SELECTION)
+        self.run_installer('zsh', '--force')
+        self.assertEqual(self.modern.read_bytes(), base)
+        backup, = self.backup_runs()
+        self.assertEqual((backup / 'home/.atuin/config.toml').read_bytes(), base + assets.ATUIN_SELECTION)
+        # A protected theme directory does not make a separate config safe.
+        config_dir = self.home / 'shared-atuin'
+        config_dir.mkdir(mode=0o777)
+        config_dir.chmod(0o777)
+        self.env['ATUIN_CONFIG_DIR'] = str(config_dir)
+        theme.write_bytes(b'# Dotfiles theme content: ' + hashlib.sha256(value).hexdigest().encode() +
+                          b'\n' + value)
+        theme.chmod(0o600)
+        self.assertNotIn('selects verified managed theme', self.run_installer('zsh', '--dry-run').stdout)
+        self.run_installer('zsh')
+        self.assertEqual((config_dir / 'config.toml').read_bytes(), base)
 
     def test_empty_xdg_uses_the_same_defaults_as_unset_xdg(self):
         unset = self.run_installer('zsh', '--force', '--dry-run')

@@ -50,6 +50,36 @@ plan_app_file() {
     validate_app_file "$2" "${3-}" && plan_entry 'Application configuration' app "$repo_dir/$1" "$2"
 }
 
+atuin_direct_tool() (
+    local tool relative depth=0 mise
+    tool=$(builtin type -P "$1") || return 1
+    mise=$(builtin type -P mise) || mise=''
+    while :; do
+        case $tool in /*) ;; *) return 1 ;; esac
+        relative=$(cd -P -- "${tool%/*}" && pwd -P) || return 1
+        tool="$relative/${tool##*/}"
+        case $tool in */shims/*|*/mise|*/mise-*) return 1 ;; esac
+        [[ -z $mise || ! $tool -ef $mise ]] || return 1
+        [[ -L $tool ]] || break
+        (( depth < 20 )) || return 1
+        depth=$((depth + 1))
+        relative=$(readlink "$tool") || return 1
+        case $relative in /*) tool=$relative ;; *) tool="${tool%/*}/$relative" ;; esac
+    done
+    [[ -f $tool && -x $tool ]] && printf '%s\n' "$tool"
+)
+
+atuin_install_selection() {
+    (( EUID != 0 )) || return 1
+    local python helper="$repo_dir/zsh/runtime/commands/theme_assets.py"
+    inspect_source "$helper" file || return 1
+    python=$(atuin_direct_tool python3) || return 1
+    # The macOS system stub can request Command Line Tools installation.
+    [[ $platform != macos || $python != /usr/bin/python3 ]] || return 1
+    MISE_AUTO_INSTALL=false MISE_OFFLINE=true "$python" -IB "$helper" atuin \
+        --tool "$atuin_tool" --install-atuin-config "$atuin_target" </dev/null 2>/dev/null
+}
+
 atuin_config_layout() {
     local executable=$1 version major minor
     local LC_ALL=C
@@ -179,7 +209,7 @@ plan_app_configs() {
         return 1
     fi
     if [[ -z $atuin ]]; then
-        executable=$(builtin type -P atuin) || executable=''
+        executable=$(atuin_direct_tool atuin) || executable=''
         if [[ -n $executable ]] && (( EUID != 0 )); then
             # Inspect the unconditional entries and a temporary bat entry
             # before probing. Keep the final plan in declaration order.
@@ -195,6 +225,10 @@ plan_app_configs() {
         0)
             plan_app_file "$atuin_source" "$atuin" || return 1
             atuin_target=$atuin
+            atuin_tool=$executable
+            if [[ ${ATUIN_CONFIG_DIR+x} ]]; then
+                atuin_tool=$(atuin_direct_tool atuin) || atuin_tool=''
+            fi
             ;;
         1)
             if (( force )); then

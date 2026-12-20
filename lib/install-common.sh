@@ -53,7 +53,7 @@ installer_init() {
     sections=() kinds=() sources=() targets=() declared_targets=()
     actions=() reasons=() stamps=() backup_files=()
     stage_dir='' stage_file='' lock='' lock_identity=''
-    backup_run='' atuin_target=''
+    backup_run='' atuin_target='' atuin_tool='' atuin_selection=''
     readonly system_backup_root=/var/backups/dotfiles
     stat_style=gnu
 }

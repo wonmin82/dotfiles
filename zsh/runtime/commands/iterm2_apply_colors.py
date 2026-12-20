@@ -1,20 +1,155 @@
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["iterm2"]
+# ///
 """Apply the Catppuccin Mocha preset to selected ordinary iTerm2 profiles."""
 
 import argparse
 import asyncio
+import hashlib
+from importlib.util import find_spec
 import os
+from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
 
 from theme_assets import (ITERM_CORE, ITERM_OPTIONAL, ITERM_URL, ThemeError, Unsupported,
-                          cached, canonical_home, color_components, iterm_colors, prepare_iterm,
+                          cached, canonical_home, color_components, directory, iterm_colors,
+                          prepare_iterm, probe, publish, read_file,
                           terminate, theme_cache, ITERM_FILENAME)
 
 
 SPLIT_COLORS = 'Use Separate Colors for Light and Dark Mode'
 MANUAL = ('Import the official .itermcolors preset in iTerm2 Settings > Profiles > Colors > '
           f'Color Presets, then select it for the intended profile.\n{ITERM_URL}')
+SETUP = 'Run iterm2-apply-colors --setup with uv 0.14+ and an installed compatible Python.'
+ENV_ATTESTATION = '.dotfiles-iterm2-setup'
+# uv opens its cache lock, a transient lock file and an existing Git cache
+# sentinel during lookup. Deny cache creation, package and environment writes.
+UV_LOOKUP_SANDBOX = r'''(version 1)
+    (allow default)
+    (deny network*)
+    (deny file-write*)
+    (allow file-write-data file-write-create file-write-unlink
+        (literal (string-append (param "UV_CACHE") "/.lock"))
+        (require-all (subpath (param "UV_CACHE")) (regex #"/[.]tmp[A-Za-z0-9]+$")))
+    (allow file-write-data
+        (require-all (subpath (param "UV_CACHE")) (regex #"/[.]git$")))'''
+
+
+def sdk(environment=None):
+    try:
+        if environment is not None:
+            spec = find_spec('iterm2')
+            if spec is None or not spec.origin or not Path(spec.origin).resolve().is_relative_to(environment):
+                raise ImportError('SDK package was not found in the prepared script environment')
+        import iterm2
+
+        if not all(callable(getattr(iterm2, name, None)) for name in ('Connection', 'Profile', 'Color')):
+            raise ImportError('SDK profile API is unavailable')
+        return iterm2
+    except Exception as error:
+        raise Unsupported(f'iTerm2 SDK import failed ({error}). {SETUP}') from error
+
+
+def sdk_environment(script, cache, *, setup=False):
+    root = Path(sys.prefix).resolve()
+    if sys.prefix == sys.base_prefix or not root.is_relative_to(cache):
+        raise Unsupported(f'PEP 723 script environment is unprepared. {SETUP}')
+    base = Path(sys._base_executable).resolve(strict=True)
+    info = base.stat()
+    metadata = re.search(rb'^# /// script\n.*?^# ///$', script.read_bytes(), re.M | re.S)
+    if metadata is None:
+        raise Unsupported('PEP 723 metadata is missing. Restore the helper with the Dotfiles installer.')
+    cfg = (root / 'pyvenv.cfg').read_text()
+    if not re.search(r'^include-system-site-packages\s*=\s*false$', cfg, re.M | re.I):
+        raise Unsupported(f'Python script environment is not isolated. {SETUP}')
+    # Evidence stays in the uv-owned environment it describes. It carries no
+    # interpreter location. uv still locates the environment on every call.
+    identity = (str(script), str(base), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    evidence = hashlib.sha256(metadata[0] + repr(identity).encode()).hexdigest().encode()
+    if setup:
+        sdk(root)
+        publish(root / ENV_ATTESTATION, evidence)
+    elif cached(root / ENV_ATTESTATION) != evidence:
+        raise Unsupported(f'PEP 723 environment is unprepared or Python or script requirements changed. {SETUP}')
+    return root
+
+
+def uv_environment(args, uv):
+    if not uv:
+        raise Unsupported(f'uv is unavailable. {SETUP}')
+    if sys.version_info < (3, 9) or sys.prefix != sys.base_prefix:
+        raise Unsupported(f'A direct Python 3.9+ is required. {SETUP}')
+    home = canonical_home()
+    script = Path(__file__).resolve(strict=True)
+    python = Path(sys.executable).resolve(strict=True)
+    # Discard project, active-venv and interpreter hints. Preserve explicit
+    # user package sources and TLS settings only for the opt-in setup.
+    allowed = {'UV_CACHE_DIR'}
+    if args.setup:
+        allowed.update(('UV_INDEX', 'UV_DEFAULT_INDEX', 'UV_INDEX_URL', 'UV_EXTRA_INDEX_URL',
+                        'UV_FIND_LINKS', 'UV_NO_INDEX', 'UV_OFFLINE', 'UV_SYSTEM_CERTS',
+                        'UV_TLS_CA_STORE', 'UV_KEYRING_PROVIDER'))
+    env = {key: value for key, value in os.environ.items()
+           if (not key.startswith('UV_') or key in allowed or
+               args.setup and key.startswith('UV_INDEX_') and
+               key.endswith(('_USERNAME', '_PASSWORD'))) and
+           key not in ('VIRTUAL_ENV', 'CONDA_PREFIX', 'PYTHONHOME', 'PYTHONPATH', '__PYVENV_LAUNCHER__')}
+    env['PATH'] = str(python.parent) + ':/usr/bin:/bin'
+    env['UV_PYTHON_DOWNLOADS'] = 'never'
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
+    config = ['--no-config']
+    xdg = os.environ.get('XDG_CONFIG_HOME', '')
+    user_config = (Path(xdg) if xdg.startswith('/') else home / '.config') / 'uv/uv.toml'
+    if user_config.exists():
+        with directory(user_config.parent) as parent:
+            read_file(parent, user_config.name, config=True)
+        config = ['--config-file', str(user_config)]
+    if env.get('UV_CACHE_DIR'):
+        env['UV_CACHE_DIR'] = str(Path(env['UV_CACHE_DIR']).absolute())
+
+    version = probe([uv, '--version'], cwd=home, env=env)
+    parsed = re.match(rb'uv (\d+)\.(\d+)\.', version or b'')
+    if parsed is None or tuple(map(int, parsed.groups())) < (0, 14):
+        raise Unsupported(f'uv script environment lookup is unsupported. {SETUP}')
+    raw_cache = probe([uv, 'cache', 'dir', *config], cwd=home, env=env)
+    if not raw_cache:
+        raise Unsupported(f'uv cache location is unavailable. {SETUP}')
+    cache = Path(os.fsdecode(raw_cache.rstrip(b'\n')))
+    if not cache.is_absolute():
+        raise Unsupported(f'uv returned an invalid cache location. {SETUP}')
+    if args.setup:
+        result = subprocess.run([uv, 'sync', '--script', str(script), '--no-python-downloads',
+                                 '--python', str(python), *config], cwd=home, env=env,
+                                stdin=subprocess.DEVNULL, timeout=300)
+        if result.returncode:
+            if result.returncode < 0:
+                raise SystemExit(128 - result.returncode)
+            raise Unsupported(f'uv could not prepare the SDK. Check the package source and Python compatibility. {SETUP}')
+    if not cache.is_dir() or not os.access(cache / '.lock', os.F_OK):
+        raise Unsupported(f'PEP 723 script environment is unprepared. {SETUP}')
+    cache = cache.resolve(strict=True)
+    env['UV_CACHE_DIR'] = str(cache)
+    find = [uv, 'python', 'find', '--script', str(script), '--offline',
+            '--no-python-downloads', '--no-config']
+    if not args.setup:
+        find = ['/usr/bin/sandbox-exec', '-D', f'UV_CACHE={cache}', '-p', UV_LOOKUP_SANDBOX, *find]
+    found = probe(find, cwd=home, env=env)
+    if not found:
+        raise Unsupported(f'Could not verify the prepared PEP 723 environment with uv. {SETUP}')
+    interpreter = Path(os.fsdecode(found.rstrip(b'\n')))
+    root = interpreter.parent.parent
+    if (not interpreter.is_absolute() or not root.resolve().is_relative_to(cache) or
+            root.resolve() == cache or not (root / 'pyvenv.cfg').is_file() or
+            not os.access(interpreter, os.X_OK)):
+        raise Unsupported(f'uv did not find a prepared PEP 723 environment. {SETUP}')
+    env = dict(os.environ, DOTFILES_ITERM_ENVIRONMENT=str(cache))
+    env.pop('DOTFILES_ITERM_UV', None)
+    env.pop('__PYVENV_LAUNCHER__', None)
+    os.execve(interpreter, [str(interpreter), '-EBs', str(script), *sys.argv[1:]], env)
 
 
 def exclusion(profile):
@@ -224,6 +359,7 @@ async def process(connection, args, cache, curl):
 
 def main():
     parser = argparse.ArgumentParser(prog='iterm2-apply-colors', description=__doc__, epilog=MANUAL)
+    parser.add_argument('--setup', action='store_true', help='prepare and verify the isolated SDK environment')
     parser.add_argument('--list', action='store_true', help='list saved profiles and eligibility')
     parser.add_argument('--profile', action='append', default=[], metavar='NAME')
     parser.add_argument('--guid', action='append', default=[], metavar='GUID')
@@ -231,33 +367,54 @@ def main():
     parser.add_argument('--dry-run', action='store_true', help='verify selection and inspect local preset')
     args = parser.parse_args()
     explicit = bool(args.profile or args.guid)
+    if args.setup and (args.list or explicit or args.all or args.dry_run):
+        parser.error('--setup must be used by itself')
     if (args.all and explicit) or (args.list and (explicit or args.all or args.dry_run)):
         parser.error('use either --list, explicit selectors, or --all')
-    if not (args.list or explicit or args.all):
+    if args.dry_run and not (explicit or args.all):
+        parser.error('--dry-run requires a profile, GUID, or --all')
+    if not (args.setup or args.list or explicit or args.all):
         parser.print_help()
         return 0
     for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, terminate)
 
+    connected_to_api = False
+    prepared_root = None
     try:
         if sys.platform != 'darwin' or any(
             os.environ.get(key) for key in ('SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY')
         ):
             raise Unsupported('requires a local macOS session')
+        if 'DOTFILES_ITERM_UV' in os.environ:
+            uv_environment(args, os.environ['DOTFILES_ITERM_UV'])
+        elif environment := os.environ.pop('DOTFILES_ITERM_ENVIRONMENT', ''):
+            try:
+                prepared_root = sdk_environment(Path(__file__).resolve(), Path(environment), setup=args.setup)
+            except (OSError, ValueError) as error:
+                raise Unsupported(f'Could not verify the prepared PEP 723 environment ({error}). {SETUP}') from error
+            if args.setup:
+                print('iTerm2 SDK environment is ready.')
+                return 0
+        elif args.setup:
+            raise Unsupported(f'Use the Dotfiles command to prepare the PEP 723 environment. {SETUP}')
+        iterm2 = sdk(prepared_root)
         running = subprocess.run(['/usr/bin/pgrep', '-x', '-u', str(os.geteuid()), 'iTerm2'],
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=5)
         if running.returncode:
             raise Unsupported('a running local iTerm2 instance could not be verified')
-        import iterm2
         cache = None if args.list else theme_cache(canonical_home())
         curl = os.environ.get('DOTFILES_ITERM_CURL', '')
         result = 1
 
         async def connected(connection):
-            nonlocal result
+            nonlocal result, connected_to_api
+            connected_to_api = True
             # Keep API failures in the command's diagnostic path.
             try:
                 await process(connection, args, cache, curl)
+            except asyncio.TimeoutError:
+                print('iterm2-apply-colors: iTerm2 profile API timed out.', file=sys.stderr)
             except Exception as error:
                 print(f'iterm2-apply-colors: {error}', file=sys.stderr)
             else:
@@ -273,11 +430,27 @@ def main():
         return result
     except KeyboardInterrupt:
         return 130
-    except (asyncio.TimeoutError, ImportError, AttributeError, KeyError, OSError, ValueError,
-            Unsupported, RuntimeError, SystemExit, subprocess.TimeoutExpired) as error:
+    except (Exception, SystemExit) as error:
         if isinstance(error, SystemExit) and isinstance(error.code, int) and error.code >= 128:
             return error.code
-        print(f'iterm2-apply-colors: {error}\n{MANUAL}', file=sys.stderr)
+        response = getattr(error, 'response', None)
+        status = getattr(error, 'status_code', getattr(response, 'status_code', None))
+        if isinstance(error, Unsupported):
+            message = str(error)
+        elif isinstance(error, subprocess.TimeoutExpired) and args.setup:
+            message = f'uv SDK preparation timed out. {SETUP}'
+        elif isinstance(error, (asyncio.TimeoutError, TimeoutError, subprocess.TimeoutExpired)):
+            message = 'iTerm2 connection or local process check timed out.'
+        elif status in (401, 403) or type(error).__name__ == 'AuthenticationException':
+            message = 'iTerm2 Python API permission was denied. Check Settings > General > Magic > Permissions.'
+        elif isinstance(error, (ConnectionError, PermissionError)) and not connected_to_api:
+            message = ('Could not connect to the local iTerm2 Python API. Verify Enable Python API '
+                       'in Settings > General > Magic and check API permissions.')
+        elif isinstance(error, OSError) and ('DOTFILES_ITERM_UV' in os.environ or args.setup):
+            message = f'Python or uv could not open the prepared script environment ({error}). {SETUP}'
+        else:
+            message = f'iTerm2 command failed: {error}'
+        print(f'iterm2-apply-colors: {message}\n{MANUAL}', file=sys.stderr)
         return 1
 
 

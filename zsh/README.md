@@ -1250,7 +1250,10 @@ configurations when applying `--force`. The installer selects the Atuin
 configuration path using the installed release family. If the path cannot be
 determined, set `ATUIN_CONFIG_DIR` to an absolute directory. The root installation
 guide covers path precedence, environment overrides, and restoration using the
-backup manifest. [Root installation guide](../README.md)
+backup manifest. After a valid `update-themes atuin` refresh, an eligible
+managed config selects Mocha automatically. Existing assets can also be
+verified during install. [Root installation guide](../README.md) ·
+[Theme activation and recovery](../docs/themes.md#atuin-theme-selection)
 
 ```sh
 ./install-zsh-config.sh --force --dry-run
@@ -1275,6 +1278,10 @@ otherwise passes the patch through cat. Install optional packages separately
 using the package manager for your system.
 
 ## iTerm2 profiles
+
+Use `iterm2-apply-colors --setup` once to prepare the isolated official SDK
+with uv and an installed Python. The command can then inspect or apply Mocha
+to eligible saved profiles. [Setup, API permissions and manual import](../docs/themes.md#iterm2-saved-profiles)
 
 `itp` switches the profile of the iTerm2 session running your interactive
 macOS Zsh shell. By default it requests the profile's saved Rows and Columns

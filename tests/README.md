@@ -33,7 +33,7 @@ The Ubuntu job installs `man-db` and GNU `info` with apt and the official
 mise 2026.12.7 standalone binary, verified against its published SHA-256, in
 a root-owned `/usr/local/mise/bin`. The runner image makes `/usr/local/bin`,
 `/opt` and `/usr/share` writable by everyone, and Dotfiles does not run a mise
-there. The macOS job installs mise and `texinfo` with Homebrew. Because CI mode fails on
+there. The macOS job supplies mise, uv and `texinfo` with Homebrew where needed. Because CI mode fails on
 unexpected skips, a local `--ci` run needs mise, `man`, GNU `info` and tmux
 too.
 
@@ -198,6 +198,17 @@ Read and write checks cover the default and custom
 `$XDG_CACHE_HOME/dotfiles/{themes,capabilities}` paths, including HOME aliases
 and unsafe overrides.
 
+The Atuin config regressions cover byte-exact managed selection, an explicit
+empty environment override, independent native paths, verified backup,
+repeat no-op, unsafe links and errors after preparing an asset. Installer
+fixtures exercise new, force and dry-run plans with and without a verified
+asset. Vim uses a disposable PTY with direct VTE metadata and scoped tmux
+client fixtures. Existing plugin and local overrides are still tested.
+On macOS, the hosted suite requires uv and uses a local wheel fixture with a
+transitive dependency. Setup, repeat, project isolation, read-only environment
+lookup, changed PEP 723 metadata and cache replacement are verified against
+the actual uv binary. The fixture does not authorize or contact iTerm2.
+
 Run native Atuin rendering and delta/bat acceptance with binaries already
 available in the test environment. The commands use disposable HOME, XDG,
 Git configuration and pseudo terminals.
@@ -233,7 +244,7 @@ interrupt exit codes, including a probe that keeps the planner pipe open.
 The Atuin GitHub workflow acquires official historical releases for applicable
 pull requests and manual runs. Weekly runs resolve and test the latest stable.
 The test checks a rendered RGB color, environment selection, missing and
-malformed theme fallback, and whether preparation altered config or history
+malformed theme fallback, automatic managed selection without a shell export, and whether preparation altered history
 data. Use `--file-priority` for the historical 18.18.0, 18.23.0 and 18.24.0
 releases, which give an explicit TOML value precedence over the environment.
 The latest stable check requires the environment to override the file.

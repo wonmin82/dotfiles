@@ -328,20 +328,29 @@ fi
 
 function iterm2-apply-colors()
 {
+	emulate -L zsh
+	if (( $# == 0 )) || [[ $# == 1 && $1 == (-h|--help) ]]; then
+		print -r -- 'Usage: iterm2-apply-colors --setup'
+		print -r -- '       iterm2-apply-colors [--list | (--profile NAME | --guid GUID)... | --all] [--dry-run]'
+		print -r -- 'Run --setup with uv 0.14+ and an installed Python 3.9+ to prepare the iTerm2 SDK.'
+		print -r -- 'Manual preset import: https://github.com/catppuccin/iterm'
+		return 0
+	fi
 	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true
-	local -x DOTFILES_ITERM_CURL=''
+	local -x DOTFILES_ITERM_CURL='' DOTFILES_ITERM_UV=''
 	local REPLY python
-	if ! __dotfiles_theme_tool python3; then
-		if (( $# == 0 )) || [[ $# == 1 && $1 == (-h|--help) ]]; then
-			print -r -- 'Usage: iterm2-apply-colors [--list | (--profile NAME | --guid GUID)... | --all] [--dry-run]'
-			print -r -- 'Saved-profile access requires Python 3.9+ and the official iTerm2 SDK.'
-			return 0
-		fi
-		print -ru2 -- 'iterm2-apply-colors: Python 3.9+ and the official iTerm2 SDK are required.'
-		print -ru2 -- 'Manual import: https://github.com/catppuccin/iterm'
+	if ! __dotfiles_theme_tool python3 /usr/bin/python3; then
+		print -ru2 -- 'iterm2-apply-colors: Select an installed direct Python 3.9+ on PATH, then run iterm2-apply-colors --setup.'
+		print -ru2 -- 'Manual preset import: https://github.com/catppuccin/iterm'
 		return 1
 	fi
 	python=$REPLY
+	__dotfiles_theme_tool uv && DOTFILES_ITERM_UV=$REPLY || :
 	__dotfiles_theme_tool curl && DOTFILES_ITERM_CURL=$REPLY || :
-	command "$python" -EB "$HOME/.local/libexec/dotfiles/iterm2_apply_colors.py" "$@"
+	local script="$HOME/.local/libexec/dotfiles/iterm2_apply_colors.py"
+	[[ -r $script ]] || {
+		print -ru2 -- 'iterm2-apply-colors: Restore the helper with the Dotfiles installer.'
+		return 1
+	}
+	command "$python" -EBs "$script" "$@"
 }
