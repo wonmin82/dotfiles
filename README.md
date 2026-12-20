@@ -139,7 +139,7 @@ manifests.
 | Type | Default | With `--force` |
 | --- | --- | --- |
 | Managed regular files and links | Install missing files and links. Skip exact matches and preserve existing differences | Back up differences before replacing them. Skip exact matches |
-| Initialize-only `~/.vimrc.local` and `~/.vim/coc-settings.json` | Create from the template if absent | Preserve existing paths |
+| Initialize-only `~/.vimrc.local`, `~/.vim/coc-settings.json` and `~/.gitconfig.local` | Create from the template if absent | Preserve existing paths |
 | Unmanaged data | Installer leaves these paths alone | Same policy |
 
 New regular files use mode `0644`. For existing user files, content determines
@@ -148,6 +148,12 @@ group ownership, including a restrictive mode such as `0600`. The installer
 rejects managed files with foreign ownership, special mode bits or group/other
 write access. Ubuntu system files use root ownership, the root group and mode
 `0644`. Symlinks are compared by their literal destination.
+
+The shared Git configuration reads `~/.gitconfig.local` last. Review any
+pre-existing contents before updating the managed Git file. Git-only
+installation includes the optional pager helper. Personal settings,
+automatic colors, migration and opt-out are described in the
+[theme guide](docs/themes.md#personal-settings-migration-and-opt-out).
 
 The Zsh and macOS installers manage the Atuin TOML and bat options. On
 Liquidprompt platforms they also manage `${XDG_CONFIG_HOME:-$HOME/.config}/liquidpromptrc`,

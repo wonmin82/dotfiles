@@ -23,7 +23,7 @@ collect_targets() {
             load_manifest common 'Synology configuration' && load_manifest synology 'Synology configuration'
             ;;
         vim) load_manifest vim 'Vim configuration' ;;
-        zsh) load_manifest zsh 'Zsh configuration' ;;
+        zsh) load_manifest common 'Theme helpers' && load_manifest zsh 'Zsh configuration' ;;
     esac
 }
 

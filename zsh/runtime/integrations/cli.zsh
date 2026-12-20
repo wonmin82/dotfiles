@@ -1,5 +1,25 @@
 [[ -o interactive ]] || return 0
 
+function __dotfiles_bat()
+{
+	if [[ -r $HOME/.dotfiles/pager-colors.sh ]]; then
+		command /bin/sh "$HOME/.dotfiles/pager-colors.sh" "$@"
+	else
+		command "$@"
+	fi
+}
+
+function __dotfiles_bat_shortcut()
+{
+	local bat_cmd=batcat
+	whence -p bat >/dev/null && bat_cmd=bat
+	if (( ${+functions[$bat_cmd]} )); then
+		"$bat_cmd" "$@"
+	else
+		__dotfiles_bat "$bat_cmd" "$@"
+	fi
+}
+
 () {
 	local bat_cmd fd_cmd init atuin_widget shortcut_keys keymap
 	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true
@@ -17,8 +37,20 @@
 		bat_cmd=batcat
 	fi
 	if [[ -n $bat_cmd ]]; then
-		whence bcat >/dev/null || alias bcat="$bat_cmd --paging=never"
-		whence bplain >/dev/null || alias bplain="$bat_cmd --plain --paging=never"
+		# Retain normal Zsh alias expansion for an existing user alias.
+		if (( ${+aliases[$bat_cmd]} )); then
+			whence bcat >/dev/null || alias bcat="$bat_cmd --paging=never"
+			whence bplain >/dev/null || alias bplain="$bat_cmd --plain --paging=never"
+		else
+			whence bcat >/dev/null || alias bcat='__dotfiles_bat_shortcut --paging=never'
+			whence bplain >/dev/null || alias bplain='__dotfiles_bat_shortcut --plain --paging=never'
+		fi
+	fi
+	if (( $+commands[bat] && ! $+aliases[bat] && ! $+functions[bat] )); then
+		function bat { __dotfiles_bat bat "$@"; }
+	fi
+	if (( $+commands[batcat] && ! $+aliases[batcat] && ! $+functions[batcat] )); then
+		function batcat { __dotfiles_bat batcat "$@"; }
 	fi
 
 	if (( $+commands[atuin] || $+commands[fzf] )) && zmodload zsh/zleparameter 2>/dev/null; then
@@ -104,11 +136,15 @@
 			(( $+parameters[FZF_CTRL_T_COMMAND] )) || export FZF_CTRL_T_COMMAND="$fd_files"
 			(( $+parameters[FZF_ALT_C_COMMAND] )) || export FZF_ALT_C_COMMAND="$fd_dirs"
 		fi
-		if [[ -n $bat_cmd && -z ${FZF_DEFAULT_OPTS-} && -z ${FZF_DEFAULT_OPTS_FILE-} ]] &&
-				(( ! $+parameters[FZF_CTRL_T_OPTS] )); then
+		if [[ -n $bat_cmd ]] &&
+				(( ! $+parameters[FZF_CTRL_T_OPTS] && ! $+parameters[FZF_DEFAULT_OPTS] &&
+				   ! $+parameters[FZF_DEFAULT_OPTS_FILE] )); then
 			local preview='file={}; [ -f "$file" ] && '
-			preview+="command $bat_cmd --color=always --style=numbers --paging=never --line-range=:300"
-			preview+=' -- "$file" 2>/dev/null'
+			preview+='{ if [ -r "$HOME/.dotfiles/pager-colors.sh" ]; then '
+			preview+='/bin/sh "$HOME/.dotfiles/pager-colors.sh" bat-preview '
+			preview+='--color=always --style=numbers --paging=never --line-range=:300 -- "$file"; '
+			preview+='else if command -v bat >/dev/null 2>&1; then tool=bat; else tool=batcat; fi; '
+			preview+='command "$tool" --color=always --style=numbers --paging=never --line-range=:300 -- "$file"; fi; } 2>/dev/null'
 			export FZF_CTRL_T_OPTS="--preview '$preview'"
 		fi
 		# The successful --zsh integration already establishes support for

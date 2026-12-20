@@ -2870,7 +2870,7 @@ __dotfiles_uv_completions
 [[ ${_comps[uv]} == _files && ${_comps[uvx]} == _files ]] || exit 12
 [[ $widgets[fzf-history-widget] == user:fzf_fixture ]] || exit 13
 [[ $(bindkey -M emacs '^R') == *atuin-search ]] || exit 14
-[[ $aliases[ell] == eza* && $aliases[bcat] == bat* ]] || exit 15
+[[ $aliases[ell] == eza* && $aliases[bcat] == __dotfiles_bat_shortcut* ]] || exit 15
 '''])
         (self.home / '.zshenv.local').write_text("""
 builtin zmodload -Fa zsh/terminfo -p:terminfo
@@ -2884,7 +2884,7 @@ zmodload() {
 """)
         self.run_command([self.zsh, '-dic', '''
 [[ $FZF_DEFAULT_OPTS == *"prompt:#cba6f7"* ]] || exit 16
-[[ $FZF_CTRL_T_OPTS == *"bat --color=always"* && $FZF_CTRL_T_OPTS != *--theme* ]] || exit 17
+[[ $FZF_CTRL_T_OPTS == *"bat-preview "* && $FZF_CTRL_T_OPTS != *--theme* ]] || exit 17
 '''])
         self.env['FZF_DEFAULT_OPTS'] = '--color=fg:blue'
         self.run_command([self.zsh, '-dic', '''
@@ -5380,7 +5380,7 @@ ls -d . && cat note
         result = self.run_command([self.zsh, '-dic', script, 'startup', str(later)])
         python = f'{tools}/bin/python3'
         self.assertEqual(result.stdout.splitlines(), [
-            f'{python} eza -lh --group-directories-first bat --paging=never user:fzf_fixture',
+            f'{python} eza -lh --group-directories-first __dotfiles_bat_shortcut --paging=never user:fzf_fixture',
             f'0 0 0 {python}', './', 'plain text', 'keys and widgets unchanged'])
         self.assertEqual((self.home / 'wrapper-trace').read_text(), f'{python}\n')
         trace = (self.home / 'startup-trace').read_text().split()

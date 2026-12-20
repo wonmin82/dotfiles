@@ -1344,3 +1344,13 @@ available, a separate acceptance test also runs the real mise with linked
 fixture tools, real `man` and GNU `info` lookups and real Tab completion in a
 private tmux server. Hosted CI installs them. Native tmux tests use a
 separate socket and server.
+
+### Automatic CLI colors
+
+Interactive `bat`, `batcat`, `bcat`, `bplain` and the managed fzf preview
+can select the installed built-in Mocha theme at invocation time. An existing
+user alias, function or preview keeps precedence. Git uses the optional
+pager helper from the common installation, including Git-only shells.
+Color capability checks run on demand and keep the selected executable's
+original invocation when compatibility or user priority is unclear.
+[Theme preparation, personal settings and opt-out](../docs/themes.md)

@@ -1,19 +1,19 @@
 """Validate and publish the data consumed by Dotfiles' theme integrations."""
 
-import argparse
 from contextlib import contextmanager
 import fcntl
 import hashlib
 import os
 from pathlib import Path
-import plistlib
 import re
 import secrets
+import selectors
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 
 MAX_BYTES = 131072
@@ -51,6 +51,51 @@ def absolute(value):
     return Path(value)
 
 
+def protected_directory(info):
+    return (info.st_uid in (0, os.geteuid()) and
+            (not info.st_mode & 0o022 or info.st_uid == 0 and info.st_mode & stat.S_ISVTX))
+
+
+def canonical_home():
+    """Verify HOME's aliases; subsequent paths still use no-follow traversal."""
+    home = absolute(os.environ['HOME'])
+    pending = list(home.parts[1:])
+    path = Path('/')
+    links = []
+    while pending:
+        child = path / pending.pop(0)
+        info = child.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            if info.st_uid not in (0, os.geteuid()) or len(links) >= 16:
+                raise ThemeError('untrusted HOME alias')
+            links.append((child, fingerprint(info)))
+            target = absolute(os.path.normpath(path / os.readlink(child)))
+            pending = list(target.parts[1:]) + pending
+            path = Path('/')
+        elif stat.S_ISDIR(info.st_mode) and protected_directory(info):
+            path = child
+        else:
+            raise ThemeError('untrusted HOME directory')
+    with directory(path) as fd:
+        if (fingerprint(home.stat()) != fingerprint(os.fstat(fd)) or
+                any(fingerprint(link.lstat()) != identity for link, identity in links)):
+            raise ThemeError('HOME changed during verification')
+    return path
+
+
+def home_relative(value, home):
+    path = absolute(value)
+    try:
+        return home / path.relative_to(absolute(os.environ['HOME']))
+    except ValueError:
+        return path
+
+
+def theme_cache(home, data_dir=None):
+    return home_relative(data_dir or os.environ.get('ZSHDATADIR') or str(home / '.zsh_data'),
+                         home) / 'cache'
+
+
 @contextmanager
 def directory(path, create=False):
     """Walk to a directory without following path components through links."""
@@ -72,8 +117,7 @@ def directory(path, create=False):
             os.close(fd)
             fd = child
             info = os.fstat(fd)
-            if (info.st_uid not in (0, uid) or
-                    (info.st_mode & 0o022 and not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX))):
+            if not protected_directory(info):
                 raise ThemeError(f'unsafe directory in {path}: {part}')
         info = os.fstat(fd)
         if info.st_uid != uid or info.st_mode & 0o022:
@@ -187,6 +231,47 @@ def run_tool(arguments, **kwargs):
     return result
 
 
+def probe(arguments, *, data=None, timeout=3, **kwargs):
+    """Bound both streams and time without attaching to the caller's stdin."""
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(arguments, stdin=subprocess.PIPE if data else subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs) as process:
+        try:
+            if data:
+                try:
+                    process.stdin.write(data)
+                    process.stdin.close()
+                except BrokenPipeError:
+                    return None
+            outputs = {process.stdout: bytearray(), process.stderr: bytearray()}
+            with selectors.DefaultSelector() as readers:
+                for stream in outputs:
+                    readers.register(stream, selectors.EVENT_READ)
+                while readers.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return None
+                    for key, _ in readers.select(remaining):
+                        chunk = os.read(key.fd, 4096)
+                        output = outputs[key.fileobj]
+                        if not chunk:
+                            readers.unregister(key.fileobj)
+                        elif len(output) + len(chunk) > MAX_BYTES:
+                            return None
+                        else:
+                            output.extend(chunk)
+            if process.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+                return None
+            if outputs[process.stderr]:
+                return None
+            return bytes(outputs[process.stdout])
+        except subprocess.TimeoutExpired:
+            return None
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
 def refresh_ls_colors(args, cache):
     if not args.tool:
         raise Unsupported('vivid executable unavailable')
@@ -231,6 +316,8 @@ def color_components(value):
 
 
 def iterm_colors(data):
+    import plistlib
+
     class UniqueKeys(dict):
         def __setitem__(self, key, value):
             if key in self:
@@ -310,36 +397,47 @@ def atuin_theme(data, tomllib):
 def atuin_theme_dir(home, modern):
     def override(name, *, allow_empty=False):
         value = os.environ.get(name)
-        return absolute(value) if value is not None and (value or not allow_empty) else None
+        return home_relative(value, home) if value is not None and (value or not allow_empty) else None
 
     def present(path):
         if path.is_symlink() or (path.exists() and not path.is_dir()):
             raise ThemeError(f'ambiguous Atuin theme directory: {path}')
         return path.is_dir()
 
-    config = override('ATUIN_CONFIG_DIR')
     if not modern:
-        theme = override('ATUIN_THEME_DIR')
-        legacy = (override('XDG_CONFIG_HOME', allow_empty=True) or home / '.config') / 'atuin' / 'themes'
-        return theme or (config / 'themes' if config else legacy)
-    if custom_home := override('ATUIN_HOME'):
+        if theme := override('ATUIN_THEME_DIR'):
+            return theme
+        if config := override('ATUIN_CONFIG_DIR'):
+            return config / 'themes'
+        return (override('XDG_CONFIG_HOME', allow_empty=True) or home / '.config') / 'atuin' / 'themes'
+    if custom_home := override('ATUIN_HOME', allow_empty=True):
         return custom_home / 'themes'
     standard = home / '.atuin' / 'themes'
     if present(standard):
         return standard
     if theme := override('ATUIN_THEME_DIR', allow_empty=True):
         return theme
+    if (config := override('ATUIN_CONFIG_DIR', allow_empty=True)) and present(config / 'themes'):
+        return config / 'themes'
     legacy = (override('XDG_CONFIG_HOME', allow_empty=True) or home / '.config') / 'atuin' / 'themes'
-    for candidate in (config / 'themes' if config else None, legacy):
-        if candidate and present(candidate):
-            return candidate
-    return standard
+    return legacy if present(legacy) else standard
 
 
 def atuin_owned(content):
     marker, _, payload = content.partition(b'\n')
     if marker != b'# Dotfiles theme content: ' + hashlib.sha256(payload).hexdigest().encode('ascii'):
         raise ThemeError('existing Atuin theme was edited or has unknown ownership')
+
+
+def atuin_theme_family(version):
+    # Match the numeric components and suffixes in the Bash installer.
+    parsed = re.fullmatch(
+        rb'atuin[ \t]+([0-9]{1,9})\.([0-9]{1,9})\.[0-9]{1,9}'
+        rb'(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?'
+        rb'([ \t]+\(([0-9a-fA-F]+|NO_GIT)\))?[ \t]*', version.rstrip(b'\n'))
+    if not parsed or (family := (int(parsed[1]), int(parsed[2]))) < (18, 18):
+        raise Unsupported('Atuin version has no verified theme schema/search path')
+    return 'modern' if family >= (18, 24) else 'legacy'
 
 
 def refresh_atuin(args, home):
@@ -350,11 +448,9 @@ def refresh_atuin(args, home):
     except ImportError as error:
         raise Unsupported('Python 3.11+ is required for Atuin TOML validation') from error
     version = run_tool([args.tool, '--version'], stdin=subprocess.DEVNULL)
-    parsed = re.fullmatch(rb'atuin 18\.(\d+)\.\d+(?: \([a-zA-Z0-9_]+\))?\s*', version.stdout)
-    if version.returncode or not parsed or not 18 <= (minor := int(parsed[1])) <= 29:
-        raise Unsupported('Atuin version has no verified theme schema/search path')
-    # Atuin 18.18–18.29 provides default, autumn and marine, with no built-in Mocha Mauve.
-    path = atuin_theme_dir(home, minor >= 24) / ATUIN_FILENAME
+    if version.returncode:
+        raise Unsupported('Atuin version query failed')
+    path = atuin_theme_dir(home, atuin_theme_family(version.stdout) == 'modern') / ATUIN_FILENAME
     existing = cached(path)
     if existing is not None:
         atuin_owned(existing)
@@ -459,30 +555,72 @@ def delta_feature(git, data):
     return data
 
 
+DELTA_FEATURE_PATH = Path('themes/delta/catppuccin-mocha.gitconfig')
+DELTA_SAMPLE = (b'diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n'
+                b'@@ -1,2 +1,2 @@\n-print(1)\n+print(2)\n x = 3\n'
+                b'@@ -9 +9 @@\n-print(4)\n+print(5)\n')
+DELTA_FILTER_STYLES = {'minus-style', 'minus-emph-style', 'plus-style', 'plus-emph-style',
+                       'syntax-theme', 'dark'}
+
+
+def delta_arguments(data, color_only=False):
+    # Runtime accepts the exact, quoted format generated by delta_feature.
+    header, *lines = data.decode('ascii').split('\n')
+    settings = {}
+    if header != '[delta "catppuccin-mocha"]' or not lines or lines.pop() != '':
+        raise ThemeError('invalid prepared delta feature section')
+    for line in lines:
+        entry = re.fullmatch(r'\t([a-z-]+) = "([^"]+)"', line)
+        if not entry or entry[1] in settings or not delta_value('mocha', entry[1], entry[2]):
+            raise ThemeError('invalid prepared delta feature entry')
+        settings[entry[1]] = entry[2]
+    if not {'dark', 'syntax-theme', 'plus-style', 'minus-style'} <= settings.keys():
+        raise ThemeError('incomplete prepared delta feature')
+    return [f'--{key}' if key == 'dark' else f'--{key}={value}'
+            for key, value in settings.items() if not color_only or key in DELTA_FILTER_STYLES]
+
+
+def delta_has_mocha(tool, env, directory):
+    themes = probe([tool, '--no-gitconfig', '--list-syntax-themes'], cwd=directory, env=env)
+    return themes is not None and any(line.split(b'\t')[-1].strip() == DELTA_THEME.encode()
+                                      for line in themes.splitlines())
+
+
+def delta_accepts(tool, arguments, color_only, env, directory, functional=()):
+    argv = [tool, '--no-gitconfig', '--paging=never', '--true-color=always',
+            *functional, *arguments]
+    if color_only:
+        argv.append('--color-only')
+    output = probe(argv, data=DELTA_SAMPLE, cwd=directory, env=env)
+    if output is None or b'\x1b[' not in output:
+        return False
+    if color_only:
+        return re.sub(rb'\x1b\[(?:[0-9;]*m|0K)', b'', output) == DELTA_SAMPLE
+    return b'print(1)' in re.sub(rb'\x1b\[[0-9;]*m', b'', output)
+
+
+def isolated_probe_env(temporary):
+    env = {key: value for key, value in git_environment().items()
+           if not key.startswith(('XDG_', 'ATUIN_'))}
+    return dict(env, HOME=temporary, XDG_CONFIG_HOME=temporary, XDG_CACHE_HOME=temporary,
+                XDG_DATA_HOME=temporary, MISE_AUTO_INSTALL='false', MISE_OFFLINE='true')
+
+
 def refresh_delta(args, cache):
     if not args.tool or not args.git:
         raise Unsupported('installed delta and Git executables are required')
     with tempfile.TemporaryDirectory() as temporary:
-        env = dict(git_environment(), HOME=temporary, XDG_CONFIG_HOME=temporary,
-                   XDG_CACHE_HOME=temporary, XDG_DATA_HOME=temporary)
-        themes = run_tool([args.tool, '--no-gitconfig', '--list-syntax-themes'],
-                          stdin=subprocess.DEVNULL, cwd=temporary, env=env)
-        if themes.returncode or not any(line.split(b'\t')[-1].strip() == DELTA_THEME.encode()
-                                        for line in themes.stdout.splitlines()):
+        env = isolated_probe_env(temporary)
+        if not delta_has_mocha(args.tool, env, temporary):
             raise Unsupported('delta has no verified built-in Catppuccin Mocha syntax theme')
         data = delta_feature(args.git, download(args.curl, DELTA_URL))
-        config = Path(temporary) / 'config'
-        config.write_bytes(data)
-        env['GIT_CONFIG_GLOBAL'] = str(config)
-        sample = b'diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-print(1)\n+print(2)\n'
-        checked = run_tool([args.tool, '--paging=never', '--features=catppuccin-mocha',
-                            '--color-only'], input=sample, cwd=temporary, env=env)
-        if checked.returncode or checked.stderr or not all(
-            fragment in checked.stdout for fragment in (b'print', b'@@')
-        ):
-            raise ThemeError('delta could not consume the prepared feature')
-    path = cache / 'themes' / 'delta' / 'catppuccin-mocha.gitconfig'
-    return f'{publish(path, data)} {path} (manual feature selection)'
+        if not delta_accepts(args.tool, delta_arguments(data), False, env, temporary):
+            raise ThemeError('delta could not consume the prepared color options')
+        # A failed filter proof is independent of pager preparation.
+        filter_ready = delta_accepts(args.tool, delta_arguments(data, True), True, env, temporary)
+    path = cache / DELTA_FEATURE_PATH
+    filter_status = 'filter sample verified' if filter_ready else 'filter retains its original behavior'
+    return f'{publish(path, data)} {path} ({filter_status})'
 
 
 def terminate(signum, _frame):
@@ -490,6 +628,8 @@ def terminate(signum, _frame):
 
 
 def main():
+    import argparse
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('target', choices=('lscolors', 'iterm2', 'atuin', 'delta'))
     parser.add_argument('data_dir')
@@ -502,8 +642,8 @@ def main():
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, terminate)
     try:
-        home = absolute(os.environ['HOME'])
-        cache = absolute(args.data_dir) / 'cache'
+        home = canonical_home()
+        cache = theme_cache(home, args.data_dir)
         if args.target == 'lscolors':
             result = refresh_ls_colors(args, cache)
         elif args.target == 'iterm2':

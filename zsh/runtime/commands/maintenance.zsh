@@ -154,11 +154,11 @@ function __dotfiles_refresh_theme()
 		return 0
 	fi
 	(( ! version_status )) || return "$version_status"
-	[[ -r ${ZDOTDIR:-$HOME}/runtime/commands/theme_assets.py ]] || {
+	[[ -r $HOME/.dotfiles/theme_assets.py ]] || {
 		print -ru2 -- "$1: restore theme_assets.py with the Dotfiles installer."
 		return 1
 	}
-	command "$python" -IB "${ZDOTDIR:-$HOME}/runtime/commands/theme_assets.py" "$1" "$ZSHDATADIR" \
+	command "$python" -IB "$HOME/.dotfiles/theme_assets.py" "$1" "$ZSHDATADIR" \
 		--tool "$tool" --curl "$curl" --git "$git" "${options[@]}"
 }
 

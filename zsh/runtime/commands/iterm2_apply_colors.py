@@ -8,8 +8,8 @@ import subprocess
 import sys
 
 from theme_assets import (ITERM_CORE, ITERM_OPTIONAL, ITERM_URL, ThemeError, Unsupported,
-                          absolute, cached, color_components, iterm_colors, prepare_iterm,
-                          terminate, ITERM_FILENAME)
+                          cached, canonical_home, color_components, iterm_colors, prepare_iterm,
+                          terminate, theme_cache, ITERM_FILENAME)
 
 
 SPLIT_COLORS = 'Use Separate Colors for Light and Dark Mode'
@@ -249,7 +249,7 @@ def main():
         if running.returncode:
             raise Unsupported('a running local iTerm2 instance could not be verified')
         import iterm2
-        cache = absolute(os.environ['DOTFILES_ITERM_DATA_DIR']) / 'cache'
+        cache = theme_cache(canonical_home(), os.environ['DOTFILES_ITERM_DATA_DIR'])
         curl = os.environ.get('DOTFILES_ITERM_CURL', '')
         result = 1
 

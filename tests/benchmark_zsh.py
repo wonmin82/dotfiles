@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 import json
+from pathlib import Path
 import platform
 import re
 import shlex
@@ -18,6 +19,16 @@ SAMPLES = 24
 STARTUP = r'''
 zmodload zsh/datetime
 PS4='+ %N:%i> '
+if [[ -n ${TEST_BENCH_COLORS-} ]]; then
+    builtin zmodload -Fa zsh/terminfo -p:terminfo
+    zmodload() {
+        if [[ $# == 1 && $1 == zsh/terminfo ]]; then
+            typeset -gA terminfo=(colors "$TEST_BENCH_COLORS")
+        else
+            builtin zmodload "$@"
+        fi
+    }
+fi
 [[ $1 != trace ]] || setopt xtrace
 typeset -F 9 start=$EPOCHREALTIME
 builtin source "$HOME/.zshenv"
@@ -36,6 +47,11 @@ if [[ $1 == trace ]]; then
     unsetopt xtrace
 fi
 [[ ${_comps[uv]} == _files && ${_comps[uvx]} == _files ]] || exit 72
+case ${TEST_BENCH_MODE-} in
+    rgb) [[ $LS_COLORS == *";38;2;"* ]] || exit 73 ;;
+    indexed) [[ $LS_COLORS == *";38;5;"* && $LS_COLORS != *";38;2;"* ]] || exit 74 ;;
+    fallback) [[ ${LS_COLORS-} != *"di=0;38;"* ]] || exit 75 ;;
+esac
 print -r -- "$((1000*(startup-start))) $((1000*(first-start))) $((100*(later-first)))"
 print -rl -- "${(j: :)precmd_functions}" "${(j: :)chpwd_functions}"
 '''
@@ -58,7 +74,7 @@ def work_counts(fixture, result):
         'bindkey': r'bindkey\b',
         'widgets_and_keypad': r'(?:add-zle-hook-widget |zle -(?:N|C) )',
         'hook_registrations': r'add-zsh-hook (?:precmd|chpwd) ',
-        'maintenance_or_external_changes': r'(?:command )?(?:zsh -df|curl |wget |git |sudo |brew )',
+        'maintenance_or_external_changes': r'(?:command )?(?:zsh -df|curl |wget |git |sudo |brew |vivid |delta |bat |batcat )',
     }
     counts = {key: sum(bool(re.match(pattern, command)) for command in commands)
               for key, pattern in patterns.items()}
@@ -68,7 +84,7 @@ def work_counts(fixture, result):
     return counts
 
 
-def compare(fixture, baseline):
+def compare(fixture, baseline, vivid=None):
     fixture.setUp()
     fixture.isolate_startup()
     fixture.mise_fixture('legacy', startup=False)
@@ -125,26 +141,60 @@ def compare(fixture, baseline):
         fixture.assertEqual(result.stderr, '')
         return [float(value) for value in result.stdout.splitlines()[0].split()]
 
-    version = fixture.run_command([fixture.zsh, '--version']).stdout.strip()
-    print(f'{platform.platform()} / {version} / {WARMUPS} warm-ups / {SAMPLES} samples per case')
-    for _ in range(WARMUPS):
-        for name in slots:
-            sample(name)
+    scenarios = {'no-vivid': (False, None, '', '')}
+    if vivid:
+        vivid = Path(vivid).resolve(strict=True)
+        results = []
+        for mode in ('24-bit', '8-bit'):
+            data = fixture.run_command([str(vivid), '--color-mode', mode,
+                                        'generate', 'catppuccin-mocha']).stdout.rstrip('\n')
+            results.append(f'{mode} {data}\n')
+        data = ('dotfiles vivid catppuccin-mocha v1\n' + ''.join(results)).encode()
+        scenarios.update({
+            'vivid-uncached': (True, None, '256', 'fallback'),
+            'vivid-indexed': (True, data, '256', 'indexed'),
+            'vivid-rgb': (True, data, '16777216', 'rgb'),
+            'vivid-corrupt': (True, data + b'corrupt\n', '256', 'fallback'),
+        })
 
+    def prepare(scenario):
+        installed, data, colors, mode = scenarios[scenario]
+        tool = fixture.bin / 'vivid'
+        tool.unlink(missing_ok=True)
+        if installed:
+            tool.symlink_to(vivid)
+        cache = fixture.plugin_root.parent / 'cache/ls-colors'
+        cache.unlink(missing_ok=True)
+        if data:
+            cache.parent.mkdir(exist_ok=True)
+            cache.write_bytes(data)
+            cache.chmod(0o600)
+        fixture.env.update(TEST_BENCH_COLORS=colors, TEST_BENCH_MODE=mode)
+        return cache
+
+    version = fixture.run_command([fixture.zsh, '--version']).stdout.strip()
+    print(f'{platform.platform()} / {version} / {WARMUPS} warm-ups / {SAMPLES} samples per case', flush=True)
     conditions = ('warm', 'cold')
-    for condition in conditions:
-        samples = {name: [] for name in slots}
-        for index in range(SAMPLES):
-            order = tuple(slots) if index % 2 == 0 else tuple(reversed(slots))
-            for name in order:
-                samples[name].append(sample(name, cold=condition == 'cold'))
-        for phase, base, candidate in zip(('startup', 'first_precmd', 'later_precmd'),
-                                          summary(samples['baseline']), summary(samples['candidate'])):
-            delta = candidate[0] - base[0]
-            print(f'{condition} {phase}: '
-                  f'{base[0]:.3f} [{base[1][0]:.3f}, {base[1][1]:.3f}] -> '
-                  f'{candidate[0]:.3f} [{candidate[1][0]:.3f}, {candidate[1][1]:.3f}] ms '
-                  f'({delta:+.3f} ms, {100 * delta / base[0]:+.2f}%)', flush=True)
+    for scenario in scenarios:
+        cache = prepare(scenario)
+        before = (cache.read_bytes(), cache.stat().st_mtime_ns) if cache.exists() else None
+        for _ in range(WARMUPS):
+            for name in slots:
+                sample(name)
+        for condition in conditions:
+            samples = {name: [] for name in slots}
+            for index in range(SAMPLES):
+                order = tuple(slots) if index % 2 == 0 else tuple(reversed(slots))
+                for name in order:
+                    samples[name].append(sample(name, cold=condition == 'cold'))
+            for phase, base, candidate in zip(('startup', 'first_precmd', 'later_precmd'),
+                                              summary(samples['baseline']), summary(samples['candidate'])):
+                delta = candidate[0] - base[0]
+                print(f'{scenario} {condition} {phase}: '
+                      f'{base[0]:.3f} [{base[1][0]:.3f}, {base[1][1]:.3f}] -> '
+                      f'{candidate[0]:.3f} [{candidate[1][0]:.3f}, {candidate[1][1]:.3f}] ms '
+                      f'({delta:+.3f} ms, {100 * delta / base[0]:+.2f}%)', flush=True)
+        fixture.assertEqual((cache.read_bytes(), cache.stat().st_mtime_ns) if cache.exists() else None, before)
 
     # Count external commands in separate traced samples so the wrappers and
     # tracing stay out of the timing samples.
@@ -154,21 +204,25 @@ def compare(fixture, baseline):
             executable = shlex.quote(str(path.readlink()))
             fixture.mock_command(command, f'printf "%s\\n" {command} >> "$HOME/process-trace"\n'
                                           f'exec {executable} "$@"')
-    for condition in conditions:
-        counts = {}
-        for name in slots:
-            (fixture.home / 'process-trace').unlink(missing_ok=True)
-            counts[name] = sample(name, cold=condition == 'cold', trace=True)
-            print(f'{condition} {name} work: {json.dumps(counts[name], sort_keys=True)}', flush=True)
-        fixture.assertEqual(counts['baseline'], counts['candidate'])
-        fixture.assertEqual(counts['candidate']['compinit'], 1)
-        fixture.assertEqual(counts['candidate']['external_commands']['cksum'], 1)
-        fixture.assertEqual(counts['candidate']['maintenance_or_external_changes'], 0)
+    for scenario in scenarios:
+        prepare(scenario)
+        for condition in conditions:
+            counts = {}
+            for name in slots:
+                (fixture.home / 'process-trace').unlink(missing_ok=True)
+                counts[name] = sample(name, cold=condition == 'cold', trace=True)
+                print(f'{scenario} {condition} {name} work: {json.dumps(counts[name], sort_keys=True)}',
+                      flush=True)
+            fixture.assertEqual(counts['baseline'], counts['candidate'])
+            fixture.assertEqual(counts['candidate']['compinit'], 1)
+            fixture.assertEqual(counts['candidate']['external_commands']['cksum'], 1)
+            fixture.assertEqual(counts['candidate']['maintenance_or_external_changes'], 0)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('baseline', help='the revision to compare with HEAD')
+    parser.add_argument('--vivid', help='installed vivid binary for real-cache comparisons')
     args = parser.parse_args()
     baseline = git('rev-parse', '--verify', '--end-of-options', f'{args.baseline}^{{commit}}')
     candidate = git('rev-parse', 'HEAD')
@@ -177,7 +231,7 @@ def main():
     print(f'baseline {baseline}\ncandidate {candidate}', flush=True)
     fixture = ZshRegression()
     try:
-        compare(fixture, baseline)
+        compare(fixture, baseline, args.vivid)
     finally:
         if not fixture.doCleanups():
             raise RuntimeError('benchmark fixture cleanup failed')

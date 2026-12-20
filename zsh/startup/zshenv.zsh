@@ -15,7 +15,7 @@ umask 022
 # Variables {{{
 ZDOTDIR="$HOME/.zsh"
 
-ZSHDATADIR="$HOME/.zsh_data"
+ZSHDATADIR="${ZSHDATADIR:-$HOME/.zsh_data}"
 HISTFILE="$ZSHDATADIR/.zsh_history"
 
 skip_global_compinit=1

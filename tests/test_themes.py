@@ -8,6 +8,7 @@ import importlib
 import io
 import os
 import plistlib
+import shutil
 import sys
 from threading import Event
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ sys.path.insert(0, str(ROOT / 'zsh/runtime/commands'))
 try:
     import iterm2_apply_colors as profiles
     import theme_assets as assets
+    import pager_colors as pagers
 finally:
     sys.path.pop(0)
 
@@ -181,10 +183,11 @@ printf '\n%s' "${TEST_HTTP_STATUS:-200}"
 [[ $MISE_AUTO_INSTALL == false && $MISE_OFFLINE == true ]] || exit 42
 if [[ $* == '--no-gitconfig --list-syntax-themes' ]]; then
     printf 'dark\t%s\n' "${TEST_SYNTAX:-Catppuccin Mocha}"
-elif [[ $* == '--paging=never --features=catppuccin-mocha --color-only' ]]; then
-    [[ -r $GIT_CONFIG_GLOBAL ]] || exit 44
-    grep -q 'delta "catppuccin-mocha"' "$GIT_CONFIG_GLOBAL" || exit 45
+elif [[ " $* " == *' --syntax-theme=Catppuccin Mocha '* ]]; then
+    [[ " $* " == *' --dark '* && $GIT_CONFIG_GLOBAL == /dev/null ]] || exit 44
+    printf '\033[31m'
     cat
+    printf '\033[0m'
 else
     exit 43
 fi
@@ -250,6 +253,131 @@ fi
             self.assertEqual(assets.atuin_theme_dir(home, modern=True), themes)
             (home / '.atuin/themes').mkdir(parents=True)
             self.assertEqual(assets.atuin_theme_dir(home, modern=True), home / '.atuin/themes')
+
+    def test_atuin_release_boundaries_and_applicable_overrides(self):
+        for version, expected in (
+            ('18.17.9', None), ('18.18.0', 'legacy'), ('18.23.9 (NO_GIT)', 'legacy'),
+            ('18.24.0-rc.1+build.2 (aBc789)', 'modern'), ('18.29.0', 'modern'),
+            ('18.30.0', 'modern'), ('19.0.0', 'modern'), ('20.1.2-alpha+meta', 'modern'),
+            ('20.1.2 (INVALID)', None), ('20.1', None), ('development', None),
+        ):
+            with self.subTest(version=version):
+                if expected is None:
+                    with self.assertRaises(assets.Unsupported):
+                        assets.atuin_theme_family(f'atuin {version}\n'.encode())
+                else:
+                    self.assertEqual(assets.atuin_theme_family(f'atuin {version}\n'.encode()), expected)
+        with patch.dict(os.environ, ATUIN_HOME=str(self.home / 'modern'),
+                        ATUIN_THEME_DIR='relative', ATUIN_CONFIG_DIR='relative', XDG_CONFIG_HOME='relative'):
+            self.assertEqual(assets.atuin_theme_dir(self.home, True), self.home / 'modern/themes')
+        with patch.dict(os.environ, ATUIN_CONFIG_DIR='relative', XDG_CONFIG_HOME='relative',
+                        ATUIN_THEME_DIR=str(self.home / 'legacy')):
+            self.assertEqual(assets.atuin_theme_dir(self.home, False), self.home / 'legacy')
+        with patch.dict(os.environ, ATUIN_THEME_DIR='relative'):
+            with self.assertRaises(assets.ThemeError):
+                assets.atuin_theme_dir(self.home, False)
+
+    def test_home_alias_resolves_only_the_verified_anchor(self):
+        alias = self.root / 'home-alias'
+        alias.symlink_to(self.home, target_is_directory=True)
+        with patch.dict(os.environ, HOME=str(alias)):
+            self.assertEqual(assets.canonical_home(), self.home)
+            cache = assets.theme_cache(self.home, str(alias / 'shell-data'))
+            self.assertEqual(assets.publish(cache / 'fixture', b'normal'), 'updated')
+            self.assertEqual((alias / 'shell-data/cache/fixture').read_bytes(), b'normal')
+            (cache / 'link').symlink_to(self.fixtures, target_is_directory=True)
+            with self.assertRaises(OSError):
+                assets.publish(cache / 'link/unexpected', b'blocked')
+            with self.assertRaises(OSError):
+                assets.publish(assets.home_relative(str(alias / 'shell-data/cache/link'), self.home)
+                               / 'unexpected', b'blocked')
+        untrusted = self.root / 'writable'
+        untrusted.mkdir()
+        untrusted.chmod(0o777)
+        other = untrusted / 'home'
+        other.symlink_to(self.home, target_is_directory=True)
+        with patch.dict(os.environ, HOME=str(other)), self.assertRaises(assets.ThemeError):
+            assets.canonical_home()
+        self.assertFalse((self.fixtures / 'unexpected').exists())
+
+    def test_capability_evidence_is_bounded_and_invalidated(self):
+        path = self.cache / 'themes/bat.capability'
+        outcomes = iter((True, False, True))
+        calls = []
+
+        def check():
+            calls.append(None)
+            return next(outcomes)
+
+        self.assertTrue(pagers.capability(path, ('one',), check))
+        self.assertTrue(pagers.capability(path, ('one',), check))
+        self.assertFalse(pagers.capability(path, ('replacement',), check))
+        self.assertFalse(pagers.capability(path, ('replacement',), check))
+        path.write_text('invalid')
+        self.assertTrue(pagers.capability(path, ('replacement',), check))
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(list(path.parent.iterdir()), [path])
+        bad_path = path.with_name('batcat.capability')
+        bad_path.symlink_to(path)
+        with self.assertRaises(assets.ThemeError):
+            pagers.capability(bad_path, ('replacement',), check)
+
+    def test_real_executable_identity_and_legacy_mise_shim(self):
+        real = shutil.which('true', path=os.defpath)
+        first = self.root / 'first'
+        later = self.root / 'later'
+        first.mkdir()
+        later.mkdir()
+        tool = first / 'delta'
+        shutil.copy(real, tool)
+        shutil.copy(real, later / 'delta')
+        with patch.dict(os.environ, PATH=f'{first}:{later}'):
+            one = pagers.installed_executable('delta')
+            self.assertEqual(one[1], str(tool))
+            temp = first / 'replacement'
+            shutil.copy(real, temp)
+            temp.replace(tool)
+            self.assertNotEqual(pagers.installed_executable('delta'), one)
+            tool.unlink()
+            tool.symlink_to(later / 'delta')
+            self.assertEqual(pagers.installed_executable('delta')[1], str(later / 'delta'))
+            tool.unlink()
+            shutil.copy(real, first / 'mise')
+            os.link(first / 'mise', tool)
+            self.assertIsNone(pagers.installed_executable('delta'))
+            tool.unlink()
+            shims = self.root / 'shims'
+            shims.mkdir()
+            (shims / 'delta').symlink_to(later / 'delta')
+            with patch.dict(os.environ, PATH=f'{shims}:{later}'):
+                self.assertIsNone(pagers.installed_executable('delta'))
+
+    def test_priority_is_rechecked_for_git_and_bat(self):
+        command = self.bin / 'git'
+        command.unlink()
+        command.symlink_to(self.git)
+        config = self.home / '.gitconfig'
+        config.write_text('[delta]\n  navigate = true\n  line-numbers = false\n')
+        with patch.dict(os.environ, clear=True, HOME=str(self.home), PATH=str(self.bin)):
+            self.assertEqual(pagers.delta_functional(), ('--line-numbers=false', '--navigate'))
+            personal = self.home / '.gitconfig.local'
+            personal.write_text('[delta]\n  syntax-theme =\n')
+            with config.open('a') as stream:
+                stream.write('[include]\n  path = ~/.gitconfig.local\n')
+            self.assertIsNone(pagers.delta_functional())
+            personal.unlink()
+            for key in ('GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT', 'DELTA_FEATURES', 'BAT_THEME'):
+                with patch.dict(os.environ, {key: ''}):
+                    self.assertIsNone(pagers.delta_functional())
+        self.assertTrue(pagers.bat_rendering(['--paging=never', '--', '-a \'quote\'\nfile']))
+        for argv in (['--theme='], ['--theme-dark', 'Mocha'], ['--no-config'], ['cache'],
+                     ['--list-themes'], ['--diagnostic'], ['--help'], ['-V']):
+            self.assertFalse(pagers.bat_rendering(argv))
+        bat_config = self.home / 'bat.config'
+        bat_config.write_text('# user settings\n--color=always\n')
+        self.assertTrue(pagers.bat_config_identity(bat_config))
+        bat_config.write_text('--theme="TwoDark"\n')
+        self.assertIsNone(pagers.bat_config_identity(bat_config))
 
     def test_atuin_publishes_owned_data_without_changing_selection(self):
         atuin = str(self.mock_command('atuin', 'printf "%s\\n" "${TEST_ATUIN_VERSION:-atuin 18.29.0}"'))

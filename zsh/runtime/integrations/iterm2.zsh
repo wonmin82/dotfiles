@@ -343,5 +343,5 @@ function iterm2-apply-colors()
 	fi
 	python=$REPLY
 	__dotfiles_theme_tool curl && DOTFILES_ITERM_CURL=$REPLY || :
-	command "$python" -EB "${ZDOTDIR:-$HOME}/runtime/commands/iterm2_apply_colors.py" "$@"
+	command "$python" -EB "$HOME/.dotfiles/iterm2_apply_colors.py" "$@"
 }

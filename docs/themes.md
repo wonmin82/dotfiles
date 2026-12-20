@@ -121,64 +121,105 @@ the preset. The existing `itp` command still switches session profiles.
 [Official Mocha preset](https://github.com/catppuccin/iterm) ·
 [iTerm2 profile colors](https://iterm2.com/documentation-preferences-profiles-colors.html)
 
-## Select Atuin, delta and bat themes
+## Atuin theme selection
 
-**Atuin.** Run `update-themes atuin` with an Atuin 18.18–18.29 release
-and Python 3.11 or later. It prints the location of the published theme.
-On legacy releases the theme directory uses `ATUIN_THEME_DIR`, then the
-`themes` subdirectory of the active legacy config directory. In 18.24–18.29
-the theme search uses `ATUIN_HOME/themes` when set. Otherwise it uses an
-existing `~/.atuin/themes`, the theme directory override, or the supported
-legacy paths in Atuin's search order. Atuin's config file has its own
-[installer path selection](../README.md#file-policy).
-Keep your existing settings and merge the following into that config after
-preparation, unless you already select a theme through your environment.
+Run `update-themes atuin` with Atuin 18.18 or later and Python 3.11 or later.
+Atuin 18.18–18.23 uses its legacy theme directory. The modern search order
+applies from 18.24 onward, including future major versions. Maintenance
+validates the same schema for each version and prints the path it prepares.
 
-```toml
-[theme]
-name = "dotfiles-catppuccin-mocha-mauve"
+| Release family | Theme lookup |
+| --- | --- |
+| 18.18–18.23 | `ATUIN_THEME_DIR`, `ATUIN_CONFIG_DIR/themes` or the XDG Atuin themes directory |
+| 18.24 and later | `ATUIN_HOME/themes` when set, existing `~/.atuin/themes`, `ATUIN_THEME_DIR`, existing legacy config or XDG themes directory, then `~/.atuin/themes` |
+
+Atuin's config file follows its separate [installer path policy](../README.md#file-policy).
+After the theme is prepared, add your selection to `~/.zshenv.local` if you
+want processes started from Zsh to inherit it.
+
+```zsh
+export ATUIN_THEME__NAME="dotfiles-catppuccin-mocha-mauve"
 ```
 
-The next Atuin invocation reads the selected theme. Update refreshes a
-recognized, unchanged-by-the-user managed file in place. If you edit it,
-keep it under your own theme name. A same-name file with missing ownership
-evidence or edited content blocks publication. A refresh never changes
-Atuin's theme selection. To restore your earlier style, restore the previous
-`theme.name` or select `default` in your personal file.
+For processes that do not inherit this environment, select the same name in
+Atuin's own `[theme]` config. The environment selection takes precedence where
+Atuin supports it. Restore the previous value or unset your override to return
+to the earlier selection. Updates keep earlier theme paths after an upgrade
+or downgrade and protect edited or unidentified files.
 [Atuin theming](https://docs.atuin.sh/main/guide/theming/)
 
-**delta.** Run `update-themes delta` with a delta whose
-`delta --no-gitconfig --list-syntax-themes` includes `Catppuccin Mocha`.
-Add an include to your own Git configuration once, using the printed
-absolute path. Add this feature to your existing enabled list, keeping your
-explicit features and colors.
+## Automatic delta and bat colors
 
-```gitconfig
-[include]
-    path = ~/.zsh_data/cache/themes/delta/catppuccin-mocha.gitconfig
-[delta]
-    features = catppuccin-mocha
+**delta.** Run `update-themes delta` to prepare the asset. The shared Git
+config uses it on supported invocations of its pager and interactive diff
+filter. Dotfiles checks the actual first delta binary on PATH, its built-in
+Mocha syntax theme, and the validated Mocha color options. With an unsupported
+executable, a missing or unsafe cache, or a user theme, the selected delta
+keeps its original command line. Git still uses less or cat when delta is
+absent. This integration works with a common Git configuration and optional
+Python 3.9+ even without Zsh. Direct delta and a user-selected Git pager keep
+their own behavior.
+
+The interactive filter applies a subset of colors only if the synthetic
+diff preserves text and line endings after removing ANSI controls. An
+effective setting such as line numbers can make the baseline filter add text.
+For that combination the original `--color-only` invocation remains in use.
+Git system, personal, repository, worktree and included theme settings take
+precedence. Ambiguous Git config environment, `git -c`, `DELTA_FEATURES`
+and `BAT_THEME` variants keep the original invocation.
+[delta configuration](https://dandavison.github.io/delta/configuration.html)
+
+**bat and batcat.** Interactive Zsh commands, `bcat`, `bplain` and the
+Dotfiles fzf file preview can use built-in Mocha. The helper verifies the
+actual binary and checks for user theme, config and command-line options.
+Custom bat theme assets and ambiguous options keep bat's own rendering.
+Other tools, explicit `command bat`, absolute-path calls, user functions
+and user fzf previews use their original execution path. Bat has no theme
+download or update target.
+[bat configuration](https://github.com/sharkdp/bat#configuration-file)
+
+Both integrations check capabilities at the first eligible invocation.
+They reuse bounded local evidence for supported and unsupported behavior.
+Executable identity or asset changes invalidate that evidence. The original
+program still receives the input once when evidence is unavailable.
+
+## Personal settings, migration and opt-out
+
+The shared Git config reads `~/.gitconfig.local` after its defaults. When
+missing, the installer creates a comment-only template. Default and forced
+runs preserve the existing personal file. Review an existing file before
+installing this change, since its contents become active. Use
+`git config --file ~/.gitconfig.local` to edit the personal file with Git.
+The native meaning of `git config --global` stays the same.
+
+Preview installation with `--dry-run --verbose`. If a managed file differs,
+review it before using `--force` and check the backup it creates. Move
+intentional personal Git overrides to `~/.gitconfig.local` before replacing a
+modified managed file. To switch from the earlier manual delta setup to
+automatic colors, remove only your manual `catppuccin-mocha` feature
+selection and corresponding cache include. Leave intentional user selections
+in your personal config. For bat, remove only the earlier manual Mocha theme
+option if you want the conditional theme. To carry an intentional bat or
+Atuin selection forward in Zsh, set it in your user-owned `~/.zshenv.local`.
+
+```zsh
+export BAT_THEME="TwoDark"
+export ATUIN_THEME__NAME="dotfiles-catppuccin-mocha-mauve"
 ```
 
-The Git setup cannot safely apply or clear a global theme for every delta
-selected by PATH. Use the manual selection only in a Git configuration
-shared by compatible delta installations. Remove the feature from your
-configuration before switching to an incompatible delta. Remove the include
-as well if you want to stop consuming the cached asset. The existing Git
-pager and interactive filter continue to select their executable at invocation.
-The feature leaves paging, navigation, side-by-side mode and line numbers
-under the existing user and Git configuration. Old releases that would need
-separate bat syntax data can use their existing theme.
-[delta features](https://dandavison.github.io/delta/features-named-groups-of-settings.html)
+The two automatic integrations default to `auto` when unset. To disable the
+Dotfiles theme while retaining the chosen application behavior, add these
+to your local file or export them from the parent process of Git or Zsh.
 
-**bat or batcat.** Check `bat --list-themes` or `batcat --list-themes` for
-`Catppuccin Mocha`. If your installations support it, add
-`--theme="Catppuccin Mocha"` once to your own bat configuration, or set
-`BAT_THEME` in your local shell configuration. Keep using the existing bat
-settings on PATHs that contain older releases. Remove your theme line or
-unset your override to restore your earlier theme. The default preview and
-paging integration leave bat's selection to its own configuration and options.
-[bat theme documentation](https://github.com/sharkdp/bat#highlighting-theme)
+```zsh
+export DOTFILES_DELTA_THEME_MODE=off
+export DOTFILES_BAT_THEME_MODE=off
+```
+
+Unknown values also leave application behavior unchanged. To resume automatic
+selection, unset the corresponding variable or use `auto`. Use the default
+`~/.zsh_data` for shared caches or export your custom `ZSHDATADIR` to the Git
+and Zsh processes that use it.
 
 ## Manual terminal and file manager themes
 

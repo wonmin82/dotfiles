@@ -1,0 +1,79 @@
+name: Native Atuin themes
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/atuin-themes.yml
+      - common/.config/atuin/**
+      - lib/install-app-config.sh
+      - manifests/**
+      - tests/atuin_theme_acceptance.py
+      - tests/test_themes.py
+      - zsh/runtime/commands/**
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  atuin:
+    name: Native Atuin theme rendering
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Acquire official test binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          latest=$(gh api repos/atuinsh/atuin/releases/latest --jq '.tag_name')
+          [[ $latest =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          releases=("$latest")
+          if [[ $EVENT_NAME != schedule ]]; then
+              releases=(v18.18.0 v18.23.0 v18.24.0 v18.29.0 "$latest")
+          fi
+          printf '%s\n' "${releases[@]}" | awk '!seen[$0]++' > "$RUNNER_TEMP/atuin-releases"
+          archive=atuin-x86_64-unknown-linux-gnu.tar.gz
+          while IFS= read -r release; do
+              release_dir="$RUNNER_TEMP/atuin-$release"
+              mkdir "$release_dir"
+              gh release download "$release" --repo atuinsh/atuin --dir "$release_dir" \
+                  --pattern "$archive" --pattern "$archive.sha256"
+              (
+                  cd "$release_dir"
+                  checksum=$(awk 'NR == 1 { print $1 }' "$archive.sha256")
+                  [[ $checksum =~ ^[0-9a-fA-F]{64}$ ]]
+                  printf '%s  %s\n' "$checksum" "$archive" | sha256sum -c -
+                  python3 - "$archive" <<'PY'
+          import pathlib
+          import sys
+          import tarfile
+
+          with tarfile.open(sys.argv[1], "r:gz") as archive:
+              binary, = [entry for entry in archive if entry.isfile()
+                         and pathlib.PurePosixPath(entry.name).name == "atuin"]
+              with archive.extractfile(binary) as source, open("atuin", "xb") as output:
+                  import shutil
+                  shutil.copyfileobj(source, output)
+          pathlib.Path("atuin").chmod(0o700)
+          PY
+              )
+          done < "$RUNNER_TEMP/atuin-releases"
+
+      - name: Verify theme discovery, selection, rendering and fallback
+        run: |
+          set -euo pipefail
+          result=0
+          while IFS= read -r release; do
+              printf 'Testing %s\n' "$release"
+              python3 -B tests/atuin_theme_acceptance.py "$RUNNER_TEMP/atuin-$release/atuin" || result=1
+          done < "$RUNNER_TEMP/atuin-releases"
+          exit "$result"
