@@ -108,7 +108,7 @@ function __dotfiles_read_ls_colors()
 {
 	emulate -L zsh
 	local LC_ALL=C
-	local cache home home_lexical data=$ZSHDATADIR rgb indexed payload count fd REPLY path identity
+	local cache home home_lexical home_identity data=$ZSHDATADIR rgb indexed payload count fd REPLY path identity
 	local -A info directories
 	local -a lines
 	zmodload zsh/system && zmodload zsh/stat || return 1
@@ -117,6 +117,7 @@ function __dotfiles_read_ls_colors()
 	done
 	__dotfiles_ls_path / "$HOME" 16 2>/dev/null || return 1
 	home=$REPLY
+	home_identity="${info[device]}:${info[inode]}:${info[uid]}:${info[mode]}"
 	# Only the verified HOME prefix may be substituted with its canonical path.
 	path=$HOME
 	home_lexical=${path:a}
@@ -137,6 +138,8 @@ function __dotfiles_read_ls_colors()
 		(( count == info[size] )) || return 1
 		zstat -L -H info -- "$cache" 2>/dev/null || return 1
 		[[ $identity == "${info[device]}:${info[inode]}:${info[uid]}:${info[mode]}:${info[nlink]}:${info[size]}:${info[mtime]}:${info[ctime]}" ]] || return 1
+		zstat -H info -- "$HOME" 2>/dev/null || return 1
+		[[ $home_identity == "${info[device]}:${info[inode]}:${info[uid]}:${info[mode]}" ]] || return 1
 		for path in "${(@k)directories}"; do
 			zstat -L -H info -- "$path" 2>/dev/null || return 1
 			[[ $directories[$path] == "${info[device]}:${info[inode]}:${info[uid]}:${info[mode]}:$info[link]" ]] || return 1

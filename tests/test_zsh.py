@@ -2087,6 +2087,12 @@ zstyle -a ':completion:x:y:-command-:anything' list-colors command_style || exit
         vivid = self.mock_command('vivid', 'exit 90')
         home_alias = self.root / 'home-alias'
         home_alias.symlink_to(self.home)
+        other = self.root / 'other-home-parent'
+        (other / 'subdir').mkdir(parents=True)
+        shutil.copytree(data, other / self.home.name / 'data')
+        (self.root / 'hop').symlink_to(other / 'subdir')
+        ambiguous_home = self.root / 'ambiguous-home'
+        ambiguous_home.symlink_to(f'hop/../{self.home.name}')
         middle = self.home / 'alias'
         nested = self.home / 'nested'
         shutil.copytree(data, nested / 'data')
@@ -2127,6 +2133,7 @@ print -r -- "$LS_COLORS"
         expect(data, 'di=0;38;5;123')
         expect(home_alias / 'data', 'di=0;38;5;123', home=home_alias)
         expect(data, 'di=0;38;5;123', home=home_alias)
+        expect(ambiguous_home / 'data', 'di=33', home=ambiguous_home)
         for location in (middle / 'data', self.home / 'data-alias', cache_alias, unsafe / 'data'):
             with self.subTest(path=location):
                 expect(location, 'di=33')
