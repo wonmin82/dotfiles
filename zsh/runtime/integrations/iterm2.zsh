@@ -338,13 +338,29 @@ function iterm2-apply-colors()
 	fi
 	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true
 	local -x DOTFILES_ITERM_CURL='' DOTFILES_ITERM_UV=''
-	local REPLY python
-	if ! __dotfiles_theme_tool python3 /usr/bin/python3; then
+	local REPLY python compatibility python_error=''
+	if __dotfiles_theme_tool python3 /usr/bin/python3; then
+		python=$REPLY
+		if compatibility=$(command "$python" -EBS -c \
+			'import sys; print("compatible" if sys.version_info >= (3, 9) else "unsupported")' \
+			</dev/null 2>/dev/null); then
+			case $compatibility in
+				(compatible) ;;
+				(unsupported) python_error="Python at $python is older than Python 3.9." ;;
+				(*) python_error="Python at $python returned an unexpected version check result." ;;
+			esac
+		else
+			python_error="Could not check Python at $python (exit $?)."
+		fi
+	else
+		python_error='No installed direct Python interpreter was found.'
+	fi
+	if [[ -n $python_error ]]; then
+		print -ru2 -- "iterm2-apply-colors: $python_error"
 		print -ru2 -- 'iterm2-apply-colors: Select an installed direct Python 3.9+ on PATH, then run iterm2-apply-colors --setup.'
 		print -ru2 -- 'Manual preset import: https://github.com/catppuccin/iterm'
 		return 1
 	fi
-	python=$REPLY
 	__dotfiles_theme_tool uv && DOTFILES_ITERM_UV=$REPLY || :
 	__dotfiles_theme_tool curl && DOTFILES_ITERM_CURL=$REPLY || :
 	local script="$HOME/.local/libexec/dotfiles/iterm2_apply_colors.py"

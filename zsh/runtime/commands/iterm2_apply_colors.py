@@ -17,7 +17,7 @@ import sys
 
 from theme_assets import (ITERM_CORE, ITERM_OPTIONAL, ITERM_URL, ThemeError, Unsupported,
                           cached, canonical_home, color_components, directory, iterm_colors,
-                          prepare_iterm, probe, publish, read_file,
+                          prepare_iterm, probe, publish, read_file, run_tool,
                           terminate, theme_cache, ITERM_FILENAME)
 
 
@@ -26,6 +26,7 @@ MANUAL = ('Import the official .itermcolors preset in iTerm2 Settings > Profiles
           f'Color Presets, then select it for the intended profile.\n{ITERM_URL}')
 SETUP = 'Run iterm2-apply-colors --setup with uv 0.14+ and an installed compatible Python.'
 ENV_ATTESTATION = '.dotfiles-iterm2-setup'
+SETUP_IMPORT_FAILED = 3
 # uv opens its cache lock, a transient lock file and an existing Git cache
 # sentinel during lookup. Deny cache creation, package and environment writes.
 UV_LOOKUP_SANDBOX = r'''(version 1)
@@ -39,24 +40,27 @@ UV_LOOKUP_SANDBOX = r'''(version 1)
         (require-all (subpath (param "UV_CACHE")) (regex #"/[.]git$")))'''
 
 
-def sdk(environment=None):
+class SDKImportError(Unsupported):
+    pass
+
+
+def sdk(environment):
     try:
-        if environment is not None:
-            spec = find_spec('iterm2')
-            if spec is None or not spec.origin or not Path(spec.origin).resolve().is_relative_to(environment):
-                raise ImportError('SDK package was not found in the prepared script environment')
+        spec = find_spec('iterm2')
+        if spec is None or not spec.origin or not Path(spec.origin).resolve().is_relative_to(environment):
+            raise ImportError('SDK package was not found in the prepared script environment')
         import iterm2
 
         if not all(callable(getattr(iterm2, name, None)) for name in ('Connection', 'Profile', 'Color')):
             raise ImportError('SDK profile API is unavailable')
         return iterm2
     except Exception as error:
-        raise Unsupported(f'iTerm2 SDK import failed ({error}). {SETUP}') from error
+        raise SDKImportError(f'iTerm2 SDK import failed ({error}). {SETUP}') from error
 
 
 def sdk_environment(script, cache, *, setup=False):
     root = Path(sys.prefix).resolve()
-    if sys.prefix == sys.base_prefix or not root.is_relative_to(cache):
+    if sys.prefix == sys.base_prefix or root == cache or not root.is_relative_to(cache):
         raise Unsupported(f'PEP 723 script environment is unprepared. {SETUP}')
     base = Path(sys._base_executable).resolve(strict=True)
     info = base.stat()
@@ -121,23 +125,42 @@ def uv_environment(args, uv):
     cache = Path(os.fsdecode(raw_cache.rstrip(b'\n')))
     if not cache.is_absolute():
         raise Unsupported(f'uv returned an invalid cache location. {SETUP}')
-    if args.setup:
-        result = subprocess.run([uv, 'sync', '--script', str(script), '--no-python-downloads',
-                                 '--python', str(python), *config], cwd=home, env=env,
-                                stdin=subprocess.DEVNULL, timeout=300)
-        if result.returncode:
-            if result.returncode < 0:
-                raise SystemExit(128 - result.returncode)
-            raise Unsupported(f'uv could not prepare the SDK. Check the package source and Python compatibility. {SETUP}')
+    sync = [uv, 'sync', '--script', str(script), '--no-python-downloads', '--python', str(python), *config]
+    for repair in ((False, True) if args.setup else (False,)):
+        if args.setup:
+            command = [*sync, '--reinstall'] if repair else sync
+            result = subprocess.run(command, cwd=home, env=env, stdin=subprocess.DEVNULL, timeout=300)
+            if result.returncode:
+                if result.returncode < 0:
+                    raise SystemExit(128 - result.returncode)
+                raise Unsupported(f'uv could not prepare the SDK. Check the package source and Python compatibility. {SETUP}')
+        interpreter, cache = script_interpreter(uv, script, cache, home, env, setup=args.setup)
+        child_env = dict(os.environ, DOTFILES_ITERM_ENVIRONMENT=str(cache))
+        child_env.pop('DOTFILES_ITERM_UV', None)
+        child_env.pop('__PYVENV_LAUNCHER__', None)
+        argv = [str(interpreter), '-EBs', str(script), *sys.argv[1:]]
+        if not args.setup:
+            os.execve(interpreter, argv, child_env)
+
+        result = run_tool(argv, env=child_env, stdin=subprocess.DEVNULL)
+        if result.returncode == SETUP_IMPORT_FAILED and not repair:
+            # uv can consider a package installed when its metadata survives
+            # missing or damaged module files. Only explicit setup can repair it.
+            continue
+        sys.stdout.buffer.write(result.stdout)
+        sys.stderr.buffer.write(result.stderr)
+        return 1 if result.returncode == SETUP_IMPORT_FAILED else result.returncode
+
+
+def script_interpreter(uv, script, cache, home, env, *, setup):
     if not cache.is_dir() or not os.access(cache / '.lock', os.F_OK):
         raise Unsupported(f'PEP 723 script environment is unprepared. {SETUP}')
     cache = cache.resolve(strict=True)
-    env['UV_CACHE_DIR'] = str(cache)
     find = [uv, 'python', 'find', '--script', str(script), '--offline',
             '--no-python-downloads', '--no-config']
-    if not args.setup:
+    if not setup:
         find = ['/usr/bin/sandbox-exec', '-D', f'UV_CACHE={cache}', '-p', UV_LOOKUP_SANDBOX, *find]
-    found = probe(find, cwd=home, env=env)
+    found = probe(find, cwd=home, env=dict(env, UV_CACHE_DIR=str(cache)))
     if not found:
         raise Unsupported(f'Could not verify the prepared PEP 723 environment with uv. {SETUP}')
     interpreter = Path(os.fsdecode(found.rstrip(b'\n')))
@@ -146,10 +169,7 @@ def uv_environment(args, uv):
             root.resolve() == cache or not (root / 'pyvenv.cfg').is_file() or
             not os.access(interpreter, os.X_OK)):
         raise Unsupported(f'uv did not find a prepared PEP 723 environment. {SETUP}')
-    env = dict(os.environ, DOTFILES_ITERM_ENVIRONMENT=str(cache))
-    env.pop('DOTFILES_ITERM_UV', None)
-    env.pop('__PYVENV_LAUNCHER__', None)
-    os.execve(interpreter, [str(interpreter), '-EBs', str(script), *sys.argv[1:]], env)
+    return interpreter, cache
 
 
 def exclusion(profile):
@@ -380,24 +400,23 @@ def main():
         signal.signal(sig, terminate)
 
     connected_to_api = False
-    prepared_root = None
     try:
         if sys.platform != 'darwin' or any(
             os.environ.get(key) for key in ('SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY')
         ):
             raise Unsupported('requires a local macOS session')
         if 'DOTFILES_ITERM_UV' in os.environ:
-            uv_environment(args, os.environ['DOTFILES_ITERM_UV'])
-        elif environment := os.environ.pop('DOTFILES_ITERM_ENVIRONMENT', ''):
-            try:
-                prepared_root = sdk_environment(Path(__file__).resolve(), Path(environment), setup=args.setup)
-            except (OSError, ValueError) as error:
-                raise Unsupported(f'Could not verify the prepared PEP 723 environment ({error}). {SETUP}') from error
-            if args.setup:
-                print('iTerm2 SDK environment is ready.')
-                return 0
-        elif args.setup:
-            raise Unsupported(f'Use the Dotfiles command to prepare the PEP 723 environment. {SETUP}')
+            return uv_environment(args, os.environ['DOTFILES_ITERM_UV'])
+        environment = os.environ.pop('DOTFILES_ITERM_ENVIRONMENT', '')
+        if not environment:
+            raise Unsupported(f'Use the Dotfiles command with a prepared PEP 723 environment. {SETUP}')
+        try:
+            prepared_root = sdk_environment(Path(__file__).resolve(), Path(environment), setup=args.setup)
+        except (OSError, ValueError) as error:
+            raise Unsupported(f'Could not verify the prepared PEP 723 environment ({error}). {SETUP}') from error
+        if args.setup:
+            print('iTerm2 SDK environment is ready.')
+            return 0
         iterm2 = sdk(prepared_root)
         running = subprocess.run(['/usr/bin/pgrep', '-x', '-u', str(os.geteuid()), 'iTerm2'],
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=5)
@@ -451,7 +470,7 @@ def main():
         else:
             message = f'iTerm2 command failed: {error}'
         print(f'iterm2-apply-colors: {message}\n{MANUAL}', file=sys.stderr)
-        return 1
+        return SETUP_IMPORT_FAILED if args.setup and isinstance(error, SDKImportError) else 1
 
 
 if __name__ == '__main__':

@@ -165,7 +165,9 @@ It blocks network access and writes to SDK packages or the script environment.
 List and dry-run inspect profiles and local preset data without changing them.
 Run `--setup` again if uv's cache was cleaned, its location changed, the base
 Python was removed or replaced, the script requirements changed, or the SDK
-can no longer import. If setup fails, check uv, the available Python and your
+can no longer import. During explicit setup, an import failure after an
+otherwise successful sync can trigger one reinstall in the script
+environment. If setup still fails, check uv, the available Python and your
 package source or use manual preset import.
 
 Actual apply validates every target first and reuses the verified local

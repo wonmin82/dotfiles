@@ -3,7 +3,7 @@
 import argparse
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import importlib
 import io
 import os
@@ -1077,7 +1077,8 @@ class ItermScriptEnvironment(IsolatedTest):
             wheel.writestr(info + '/METADATA', f'Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n'
                            + (f'Requires-Dist: {dependency}\n' if dependency else ''))
             wheel.writestr(info + '/WHEEL', 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n')
-            wheel.writestr(info + '/RECORD', f'{info}/RECORD,,\n')
+            wheel.writestr(info + '/RECORD', f'{name}/__init__.py,,\n{info}/METADATA,,\n'
+                           f'{info}/WHEEL,,\n{info}/RECORD,,\n')
         return directory
 
     def test_uv_sdk_setup_and_guarded_offline_reuse(self):
@@ -1118,12 +1119,94 @@ class Connection:
         self.assertFalse(cache.exists())
         ready = self.run_command(command + ['--setup'])
         self.assertIn('SDK environment is ready', ready.stdout)
-        self.assertIn('SDK environment is ready', self.run_command(command + ['--setup']).stdout)
         before = snapshot_tree(self.root)
         self.run_command(command + ['--list'])
         self.assertIn('no eligible', self.run_command(command + ['--all', '--dry-run'], code=1).stderr)
         self.assertEqual(snapshot_tree(self.root), before)
         self.assertFalse((self.work / '.venv').exists())
+
+        def prepared_paths():
+            lookup_env = {key: value for key, value in self.env.items()
+                          if key not in ('VIRTUAL_ENV', 'UV_PROJECT_ENVIRONMENT')}
+            with patch.object(self, 'env', lookup_env):
+                result = self.run_command([uv, 'python', 'find', '--script', str(script),
+                                           '--offline', '--no-python-downloads', '--no-config'])
+            interpreter = Path(result.stdout.strip())
+            environment = interpreter.parent.parent
+            self.assertTrue(environment.resolve().is_relative_to(cache))
+            result = self.run_command([interpreter, '-EBs', '-c',
+                                       'import sysconfig; print(sysconfig.get_path("purelib"))'])
+            packages = Path(result.stdout.strip())
+            self.assertTrue(packages.resolve().is_relative_to(environment))
+            return interpreter, environment, packages
+
+        _, environment, _ = prepared_paths()
+        before = snapshot_tree(environment)
+        self.assertIn('SDK environment is ready', self.run_command(command + ['--setup']).stdout)
+        self.assertEqual(snapshot_tree(environment), before)
+
+        def expect_read_only_failure(expected, *args):
+            before = snapshot_tree(self.root)
+            result = self.run_command(command + list(args or ('--list',)), code=1)
+            self.assertIn(expected, result.stderr)
+            self.assertIn('--setup', result.stderr)
+            after = snapshot_tree(self.root)
+            # A transient uv cache lock can update the cache root's mtime.
+            cache_entry = Path(self.env['UV_CACHE_DIR']).relative_to(self.root)
+            for snapshot in (before, after):
+                if cache_entry in snapshot:
+                    entry = snapshot[cache_entry]
+                    snapshot[cache_entry] = entry[:3] + entry[4:]
+            self.assertEqual(after, before)
+
+        def corrupt_dependency(packages):
+            module = packages / 'dotfiles_fixture_dep/__init__.py'
+            # Install a new file so an uv wheel-cache hard link stays intact.
+            module.unlink()
+            module.write_text('raise ImportError("corrupt fixture dependency")\n')
+
+        for damage, expected in (
+            ('environment', 'PEP 723'),
+            ('SDK', 'SDK import failed'),
+            ('dependency', 'corrupt fixture dependency'),
+            ('interpreter', 'PEP 723'),
+        ):
+            with self.subTest(damage=damage):
+                interpreter, environment, packages = prepared_paths()
+                if damage == 'environment':
+                    shutil.rmtree(environment)
+                    self.assertTrue(cache.is_dir())
+                elif damage == 'SDK':
+                    shutil.rmtree(packages / 'iterm2')
+                elif damage == 'dependency':
+                    corrupt_dependency(packages)
+                else:
+                    interpreter.unlink()
+                    interpreter.symlink_to(self.work / 'missing-python')
+                for opts in (['--list'], ['--profile', 'Default', '--dry-run'], ['--all']):
+                    expect_read_only_failure(expected, *opts)
+                ready = self.run_command(command + ['--setup'])
+                self.assertIn('SDK environment is ready', ready.stdout)
+                before = snapshot_tree(self.root)
+                self.run_command(command + ['--list'])
+                self.assertEqual(snapshot_tree(self.root), before)
+
+        self.env['DOTFILES_ITERM_UV'] = str(self.mock_command('old-uv', '''
+[[ $1 == --version ]] || exit 99
+printf 'uv 0.13.0\\n'
+'''))
+        expect_read_only_failure('uv script environment lookup is unsupported')
+        self.env['DOTFILES_ITERM_UV'] = uv
+        # Another cache containing a valid environment for a different script
+        # must not satisfy this script's lookup or cause a new environment.
+        other_cache = self.xdg / 'other uv cache'
+        self.env['UV_CACHE_DIR'] = str(other_cache)
+        other_script = script.with_name('other_script.py')
+        other_script.write_text(code)
+        self.run_command(command[:-1] + [str(other_script), '--setup'])
+        expect_read_only_failure('PEP 723')
+        self.env['UV_CACHE_DIR'] = str(cache)
+
         script.write_text(code.replace('dependencies = ["iterm2"]',
                                        'dependencies = ["iterm2", "missing-fixture-package"]'))
         before = snapshot_tree(self.root)
@@ -1206,6 +1289,14 @@ class ItermProfiles(IsolatedTest):
         state.start()
         self.addCleanup(state.stop)
 
+    @contextmanager
+    def prepared_sdk(self):
+        with patch.dict(os.environ, {**self.env, 'DOTFILES_ITERM_ENVIRONMENT': str(self.work)}, clear=True), \
+                patch.object(profiles, 'sdk_environment', return_value=self.work), \
+                patch.object(profiles, 'find_spec',
+                             return_value=SimpleNamespace(origin=str(self.work / 'iterm2/__init__.py'))):
+            yield
+
     def invoke(self, **options):
         args = dict(profile=[], guid=[], all=False, list=False, dry_run=False)
         args.update(options)
@@ -1274,6 +1365,20 @@ class ItermProfiles(IsolatedTest):
             command.assert_not_called()
         self.assertIn('requires a local macOS session', self.output.getvalue())
 
+    def test_direct_profile_commands_require_prepared_environment_before_sdk_import(self):
+        with patch.object(sys, 'platform', 'darwin'), patch.object(profiles, 'sdk') as sdk, \
+                patch.object(profiles.subprocess, 'run') as command:
+            for hint in ({}, {'DOTFILES_ITERM_ENVIRONMENT': str(self.root)}):
+                for args in (['--list'], ['--profile', 'Default', '--dry-run'], ['--guid', 'guid-1']):
+                    with self.subTest(args=args, hint=hint), patch.dict(os.environ, {**self.env, **hint}, clear=True), \
+                            patch.object(sys, 'argv', ['iterm2_apply_colors.py', *args]), \
+                            redirect_stderr(io.StringIO()) as error:
+                        self.assertEqual(profiles.main(), 1)
+                        self.assertIn('--setup', error.getvalue())
+                        self.assertIn('Color Presets', error.getvalue())
+            sdk.assert_not_called()
+            command.assert_not_called()
+
     def test_sdk_permission_and_connection_errors_have_separate_diagnostics(self):
         sdk = sys.modules['iterm2']
         denied = RuntimeError('fixture denied')
@@ -1290,7 +1395,7 @@ class ItermProfiles(IsolatedTest):
             with self.subTest(expected=expected), patch.object(sdk, 'Connection', Connection, create=True), \
                     patch.object(sys, 'platform', 'darwin'), \
                     patch.object(sys, 'argv', ['iterm2-apply-colors', '--list']), \
-                    patch.dict(os.environ, self.env, clear=True), \
+                    self.prepared_sdk(), \
                     patch.object(profiles.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
                     redirect_stderr(io.StringIO()) as error:
                 self.assertEqual(profiles.main(), 1)
@@ -1299,9 +1404,9 @@ class ItermProfiles(IsolatedTest):
         with patch.dict(sys.modules, iterm2=None), self.assertRaisesRegex(
             assets.Unsupported, 'SDK import failed.*--setup'
         ):
-            profiles.sdk()
+            profiles.sdk(self.work)
 
-    def test_prepared_sdk_evidence_rejects_replaced_base_python(self):
+    def test_prepared_sdk_evidence_rejects_missing_or_replaced_base_python(self):
         environment = self.work / 'uv environment'
         environment.mkdir()
         (environment / 'pyvenv.cfg').write_text('include-system-site-packages = false\n')
@@ -1312,6 +1417,9 @@ class ItermProfiles(IsolatedTest):
                 patch.object(sys, '_base_executable', str(base)), patch.object(profiles, 'sdk'):
             profiles.sdk_environment(script, self.work, setup=True)
             self.assertEqual(profiles.sdk_environment(script, self.work), environment)
+            base.unlink()
+            with self.assertRaises(FileNotFoundError):
+                profiles.sdk_environment(script, self.work)
             replacement = self.work / 'new-python'
             replacement.write_text('second installation')
             replacement.replace(base)
@@ -1327,23 +1435,25 @@ class ItermProfiles(IsolatedTest):
 
         sdk = sys.modules['iterm2']
         preset_path = self.cache / 'themes/iterm2' / assets.ITERM_FILENAME
+
+        def invoke(*arguments):
+            with self.prepared_sdk(), patch.dict(os.environ, ZSHDATADIR=str(self.work)), \
+                    patch.object(sys, 'argv', ['iterm2-apply-colors', *arguments]):
+                self.assertEqual(profiles.main(), 0, self.output.getvalue())
+
         with patch.object(sdk, 'Connection', Connection, create=True), \
                 patch.object(profiles.sys, 'platform', 'darwin'), \
                 patch.object(profiles.signal, 'signal'), \
                 patch.object(profiles.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
-                patch.dict(os.environ, self.env, clear=True), \
-                patch.dict(os.environ, ZSHDATADIR=str(self.work)), \
                 patch.object(assets, 'download', return_value=plistlib.dumps(preset())) as download, \
                 redirect_stdout(self.output), redirect_stderr(self.output):
             for arguments in (['--list'], ['--dry-run', '--guid', 'guid-1']):
-                with patch.object(sys, 'argv', ['iterm2-apply-colors', *arguments]):
-                    self.assertEqual(profiles.main(), 0, self.output.getvalue())
+                invoke(*arguments)
             self.assertFalse(self.connection.writes)
             self.assertFalse(preset_path.exists())
             download.assert_not_called()
-            with patch.object(sys, 'argv', ['iterm2-apply-colors', '--guid', 'guid-1']):
-                self.assertEqual(profiles.main(), 0, self.output.getvalue())
-                self.assertEqual(profiles.main(), 0, self.output.getvalue())
+            invoke('--guid', 'guid-1')
+            invoke('--guid', 'guid-1')
             self.assertTrue(self.connection.writes)
             self.assertEqual(set(assets.iterm_colors(preset_path.read_bytes())), set(preset()))
             download.assert_called_once()

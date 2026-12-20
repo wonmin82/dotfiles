@@ -204,13 +204,19 @@ The Atuin config regressions cover byte-exact managed selection, an explicit
 empty environment override, independent native paths, verified backup,
 repeat no-op, unsafe links and errors after preparing an asset. Installer
 fixtures exercise new, force and dry-run plans with and without a verified
-asset. Vim uses a disposable PTY with a compiled terminfo fixture, direct
-VTE metadata and scoped tmux client fixtures. Existing plugin and local
-overrides are still tested.
+asset, including later PATH candidates after custom shims and mise links.
+Vim uses a disposable PTY with a compiled terminfo fixture, direct VTE
+metadata and scoped tmux clients. Theme fallback tests cover Vim errors,
+custom exceptions and interrupt propagation, alongside plugin and local
+override checks.
 On macOS, the hosted suite requires uv and uses a local wheel fixture with a
-transitive dependency. Setup, repeat, project isolation, read-only environment
-lookup, changed PEP 723 metadata and cache replacement are verified against
-the actual uv binary. The fixture does not authorize or contact iTerm2.
+transitive dependency. The actual uv binary exercises setup, repeat,
+project isolation, read-only failures with missing or damaged script
+environments, and recovery through explicit setup. File snapshots check
+the cache, packages and config, allowing only transient lock bookkeeping.
+The API fixture explicitly models a verified environment. The Zsh
+launcher fixture tests interpreter compatibility before invoking the helper.
+These fixtures use no live iTerm2 API or saved profiles.
 
 Run native Atuin rendering and delta/bat acceptance with binaries already
 available in the test environment. The commands use disposable HOME, XDG,

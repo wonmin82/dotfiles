@@ -153,6 +153,56 @@ class ZshRegression(IsolatedTest):
         self.run_installer('zsh')
         self.shell_dir = self.home / '.zsh'
 
+    def test_iterm2_apply_probes_python_before_the_helper(self):
+        script = '''
+source "$HOME/.zsh/runtime/terminal/colors.zsh"
+source "$HOME/.zsh/runtime/integrations/iterm2.zsh"
+iterm2-apply-colors "$@"
+'''
+        args = [self.zsh, '-dfc', script, 'fixture']
+        self.env['FIXTURE_PYTHON'] = sys.executable
+        self.assertIn('--setup', self.run_command(args + ['--list'], code=1).stderr)
+        self.mock_command('python3', r'''
+[[ $MISE_AUTO_INSTALL == false && $MISE_OFFLINE == true ]]
+if [[ $2 == -c ]]; then
+    printf 'probe\n' >> "$HOME/python-calls"
+    [[ $FIXTURE_PYTHON_VERSION != broken ]] || exit 60
+    exec "$FIXTURE_PYTHON" -EBs -c '
+import ast, sys
+version = tuple(map(int, sys.argv[1].split(".")))
+ast.parse(sys.argv[2], feature_version=version)
+sys.version_info = version
+exec(sys.argv[2])
+' "$FIXTURE_PYTHON_VERSION" "$3"
+fi
+printf 'helper %s\n' "$3" >> "$HOME/python-calls"
+''')
+        calls = self.home / 'python-calls'
+        for options in ([], ['--help'], ['-h']):
+            self.assertIn('Usage:', self.run_command(args + options).stdout)
+            self.assertFalse(calls.exists())
+        shim_dir = self.work / 'mise shims'
+        shim_dir.mkdir()
+        (shim_dir / 'python3').symlink_to(
+            self.mock_command('mise', 'touch "$HOME/shim-invoked"; exit 99'))
+        self.env['MISE_SHIMS_DIR'] = str(shim_dir)
+        self.env['PATH'] = f"{shim_dir}:{self.env['PATH']}"
+        for version in ('3.7', '3.8', 'broken'):
+            with self.subTest(version=version):
+                self.env['FIXTURE_PYTHON_VERSION'] = version
+                result = self.run_command(args + ['--list'], code=1)
+                self.assertIn('Python 3.9+', result.stderr)
+                self.assertIn('Could not check Python' if version == 'broken' else 'older than Python 3.9',
+                              result.stderr)
+                self.assertIn('--setup', result.stderr)
+                self.assertIn('https://github.com/catppuccin/iterm', result.stderr)
+                self.assertEqual(calls.read_text().splitlines(), ['probe'])
+                calls.unlink()
+        self.env['FIXTURE_PYTHON_VERSION'] = '3.9'
+        self.run_command(args + ['--list'])
+        self.assertEqual(calls.read_text().splitlines(), ['probe', 'helper --list'])
+        self.assertFalse((self.home / 'shim-invoked').exists())
+
     def isolate_startup(self, on_plugins='', *, loader=True):
         self.plugin_root = self.home / '.zsh_data/antidote'
         self.plugin_loader = self.plugin_root / 'loader.zsh'
