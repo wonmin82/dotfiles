@@ -203,14 +203,23 @@ python3 -B tests/pager_theme_acceptance.py --delta /absolute/path/to/delta \
     --bat /absolute/path/to/bat --benchmark --baseline REVIEWED_GIT_REVISION
 ```
 
-The pager check records Git's actual managed filter input and output,
+The pager check traces the full supported option set and compares actual
+`git diff`, `git show` and `git log -p` rendering with explicit native
+delta options. Pass `--official-asset /absolute/path/to/catppuccin.gitconfig`
+to check an official asset fetched separately for native acceptance. The
+default test uses an offline synthetic feature.
+
+The check also records Git's actual managed filter input and output,
 requires Mocha options and RGB output in `git add -p`, and inspects the
 staged hunk. It also exercises the existing line-number fallback and
 compares terminated and unterminated input with native delta. The benchmark
 compares disposable copies of the baseline and current helpers. It reports
 direct, first automatic, repeated automatic, opt-out and user-override
-timings, plus separate probe counts. The fzf measurement times the preview
-child command.
+timings, plus separate probe counts and observed theme application. The fzf
+measurement times the preview child command. Add `--planner-failures` to measure
+immediate failures and the production deadline with a deliberately delayed
+planner. The offline suite also checks the output limit, process cleanup and
+interrupt handling using a shortened fixture deadline.
 
 The Atuin GitHub workflow acquires official historical releases for applicable
 pull requests and manual runs. Weekly runs resolve and test the latest stable.

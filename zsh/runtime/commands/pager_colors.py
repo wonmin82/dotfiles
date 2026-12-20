@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 
 from theme_assets import (DELTA_FEATURE_PATH, DELTA_THEME, MAX_BYTES, ThemeError, absolute,
                           cached, canonical_home, delta_accepts, delta_arguments, delta_has_mocha,
@@ -15,6 +16,7 @@ from theme_assets import (DELTA_FEATURE_PATH, DELTA_THEME, MAX_BYTES, ThemeError
 
 
 CAPABILITY_SCHEMA = 2
+BAT_DIAGNOSTIC_RETRY = 300
 FUNCTIONAL_DELTA = {'navigate', 'line-numbers', 'side-by-side'}
 RENDERING_BAT_OPTIONS = {
     '--binary', '--chop-long-lines', '--color', '--decorations', '--diff', '--diff-context',
@@ -79,10 +81,15 @@ def read_capability(path):
                 fields = set(record) - {'identity', 'compatible'}
                 if not fields:
                     return record
-                if (fields == {'binary', 'system_config'} and isinstance(record['binary'], str) and
-                        re.fullmatch('[0-9a-f]{64}', record['binary']) and
-                        (record['system_config'] is None or isinstance(record['system_config'], str))):
-                    return record
+                if (fields in ({'binary', 'system_config'}, {'binary', 'system_config', 'checked_at'}) and
+                        isinstance(record['binary'], str) and re.fullmatch('[0-9a-f]{64}', record['binary'])):
+                    if record['system_config'] is None:
+                        checked_at = record.get('checked_at', 0)
+                        if not record['compatible'] and type(checked_at) is int and checked_at >= 0:
+                            return record
+                    elif 'checked_at' not in fields and isinstance(record['system_config'], str):
+                        if str(bat_system_path(record['system_config'])) == record['system_config']:
+                            return record
         except (ValueError, UnicodeError, RecursionError):
             pass
         return None
@@ -219,6 +226,13 @@ def bat_config_identity(path):
     return fingerprint(info)
 
 
+def bat_system_path(value):
+    path = absolute(value)
+    if path.name == 'config' and path.parent.name == 'bat':
+        return path
+    raise ThemeError('invalid system bat configuration path')
+
+
 def bat_system_config(tool):
     # The bugreport names an absent system file. For a readable file it
     # displays only contents, so that report cannot establish its location.
@@ -232,11 +246,9 @@ def bat_system_config(tool):
                      rb"No such file or directory \(os error 2\)\.\n\n#### Config file\n", report)
     if match:
         try:
-            path = absolute(os.fsdecode(match[1]))
+            return bat_system_path(os.fsdecode(match[1]))
         except ThemeError:
             return None
-        if path.name == 'config' and path.parent.name == 'bat':
-            return path
     return None
 
 
@@ -287,19 +299,27 @@ def bat_colors(name, target, arguments, home, cache):
     record = read_capability(path)
     existing = record or {}
     binary = capability_signature(target)
-    if existing.get('binary') == binary and 'system_config' in existing:
-        system_path = existing['system_config']
-        system_path = absolute(system_path) if isinstance(system_path, str) else None
+    same_binary = existing.get('binary') == binary
+    if same_binary and existing.get('system_config'):
+        system_path = Path(existing['system_config'])
     else:
+        now = int(time.time())
+        if (same_binary and 'checked_at' in existing and
+                0 <= now - existing['checked_at'] < BAT_DIAGNOSTIC_RETRY):
+            return []
         system_path = bat_system_config(target[1])
-    system_config = bat_config_identity(system_path) if system_path is not None else None
+        if system_path is None:
+            save_capability(path, {'binary': binary, 'system_config': None, 'checked_at': now,
+                                   'identity': capability_signature((binary, None)), 'compatible': False})
+            return []
+    system_config = bat_config_identity(system_path)
     context = (binary, str(config_path), str(cache_dir), user_config, str(system_path), system_config)
     signature = capability_signature(context)
     if existing.get('identity') == signature:
         supported = existing['compatible'] and system_config is not None
     else:
         supported = system_config is not None and check()
-        save_capability(path, {'binary': binary, 'system_config': str(system_path) if system_path else None,
+        save_capability(path, {'binary': binary, 'system_config': str(system_path),
                                'identity': signature, 'compatible': supported})
     return ['--theme=' + DELTA_THEME] if record is not None and supported else []
 

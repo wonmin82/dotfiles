@@ -16,9 +16,10 @@ case $1 in
     *) exit 2 ;;
 esac
 
-theme_plan()
+planner_available()
 {
-    [ -r "$HOME/.dotfiles/pager_colors.py" ] && [ -r "$HOME/.dotfiles/theme_assets.py" ] || return 1
+    [ -x /usr/bin/perl ] && [ -r "$HOME/.dotfiles/pager_colors.py" ] &&
+        [ -r "$HOME/.dotfiles/theme_assets.py" ] || return 1
     case $1 in
         /*) ;;
         *) return 1 ;;
@@ -34,19 +35,120 @@ theme_plan()
     system_shims=${MISE_SYSTEM_DATA_DIR:-/usr/local/share/mise}/shims
     [ -f "$python" ] && [ -x "$python" ] &&
         [ "${python%/*}" != "$shims" ] && [ "${python%/*}" != "$system_shims" ] &&
-        { [ -z "$mise" ] || ! [ "$python" -ef "$mise" ]; } || return 1
-    MISE_AUTO_INSTALL=false MISE_OFFLINE=true "$python" -IBS -c '
+        { [ -z "$mise" ] || ! [ "$python" -ef "$mise" ]; }
+}
+
+theme_plan()
+{
+    # System Perl supervises only the optional planner. The launcher owns the
+    # final exec and the program never inherits the planner pipe or stdin.
+    PERL5OPT='' PERL5LIB='' PERLLIB='' MISE_AUTO_INSTALL=false MISE_OFFLINE=true \
+        exec /usr/bin/perl -f -e '
+use strict;
+use warnings;
+use POSIX qw(setpgid WNOHANG _exit);
+use Time::HiRes qw(clock_gettime sleep CLOCK_MONOTONIC);
+
+my $deadline = clock_gettime(CLOCK_MONOTONIC) + 16;
+my $limit = 8192;
+my $interrupt = 0;
+$SIG{INT} = sub { $interrupt = 130 };
+$SIG{TERM} = sub { $interrupt = 143 };
+pipe(my $reader, my $writer) or exit 1;
+my $child = fork();
+defined $child or exit 1;
+if ($child == 0) {
+    defined setpgid(0, 0) or _exit(1);
+    close $reader;
+    open(STDOUT, ">&", $writer) or _exit(1);
+    close $writer;
+    exec { $ARGV[0] } @ARGV or _exit(1);
+}
+setpgid($child, $child);
+close $writer;
+my ($output, $eof, $done, $status) = ("", 0, 0, 1);
+my $readable = "";
+vec($readable, fileno($reader), 1) = 1;
+while (!$interrupt && (my $left = $deadline - clock_gettime(CLOCK_MONOTONIC)) > 0) {
+    if ($eof) {
+        my $waited = waitpid($child, WNOHANG);
+        if ($waited == $child) {
+            ($done, $status) = (1, $?);
+            last;
+        }
+        last if $waited < 0;
+        sleep($left < 0.002 ? $left : 0.002);
+        next;
+    }
+    my $ready = $readable;
+    my $selected = select($ready, undef, undef, $left);
+    last if $selected <= 0 || $interrupt;
+    my $length = sysread($reader, my $chunk, $limit - length($output) + 1);
+    last if !defined($length) || length($output) + $length > $limit;
+    $output .= $chunk;
+    $eof = $length == 0;
+}
+close $reader;
+if (kill("TERM", -$child)) {
+    my $grace = clock_gettime(CLOCK_MONOTONIC) + 0.1;
+    while (kill(0, -$child) && clock_gettime(CLOCK_MONOTONIC) < $grace) {
+        $done ||= waitpid($child, WNOHANG) == $child;
+        sleep(0.005);
+    }
+    kill("KILL", -$child);
+}
+waitpid($child, 0) unless $done;
+exit $interrupt if $interrupt;
+exit 1 unless !$status && $output =~ /\Adotfiles-mocha-v1\n(?:[ -~]+\n)+end\n\z/;
+print $output;
+' "$python" -IBS -c '
+import signal
 import sys
 if sys.version_info < (3, 9):
     sys.exit(1)
+def terminate(signum, frame):
+    raise SystemExit(128 + signum)
+signal.signal(signal.SIGTERM, terminate)
 sys.path.insert(0, sys.argv[1])
 from pager_colors import plan
 sys.exit(plan(sys.argv[2:]))
 ' "$HOME/.dotfiles" "$@"
 }
 
-if [ "$mode" = auto ] && target=$(command -v "$1") &&
-        plan=$(theme_plan "$target" "$@" </dev/null 2>/dev/null); then
+cancel_plan()
+{
+    # wait on an asynchronous job lets the launcher handle direct signals too.
+    trap '' INT TERM
+    if [ -n "$3" ]; then
+        kill -s TERM "$3" 2>/dev/null
+        wait "$3" 2>/dev/null
+    fi
+    command -p rm -f "$record"
+    trap - "$1"
+    kill -s "$1" "$$"
+    exit "$2"
+}
+
+plan=
+if [ "$mode" = auto ] && target=$(command -v "$1") && planner_available "$target" &&
+        record=$(command -p mktemp /tmp/dotfiles-pager.XXXXXXXX 2>/dev/null); then
+    trap 'cancel_plan INT 130 "$!"' INT
+    trap 'cancel_plan TERM 143 "$!"' TERM
+    theme_plan "$target" "$@" </dev/null >"$record" 2>/dev/null &
+    planner_pid=$!
+    if wait "$planner_pid" 2>/dev/null; then
+        plan=$(command -p cat "$record")
+    else
+        case $? in
+            130) cancel_plan INT 130 '' ;;
+            143) cancel_plan TERM 143 '' ;;
+        esac
+    fi
+    command -p rm -f "$record"
+    trap - INT TERM
+fi
+
+if [ -n "$plan" ]; then
     newline='
 '
     case $plan in
@@ -78,7 +180,7 @@ if [ "$mode" = auto ] && target=$(command -v "$1") &&
                     delta:--plus-emph-style=*|delta:--plus-style=*|\
                     delta:--map-styles=*|delta:--blame-palette=*)
                         case ${option#*=} in
-                            ''|*[!a-zA-Z0-9\ \#\,=\>]*) valid=false ;;
+                            ''|*[!-a-zA-Z0-9\ \#\,=\>]*) valid=false ;;
                         esac ;;
                     *) valid=false ;;
                 esac

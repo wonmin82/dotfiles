@@ -573,7 +573,7 @@ def delta_arguments(data, color_only=False):
         entry = re.fullmatch(r'\t([a-z-]+) = "([^"]+)"', line)
         if not entry or entry[1] in settings or not delta_value('mocha', entry[1], entry[2]):
             raise ThemeError('invalid prepared delta feature entry')
-        settings[entry[1]] = entry[2]
+        settings[entry[1]] = ' '.join(entry[2].split())
     if not {'dark', 'syntax-theme', 'plus-style', 'minus-style'} <= settings.keys():
         raise ThemeError('incomplete prepared delta feature')
     return [f'--{key}' if key == 'dark' else f'--{key}={value}'

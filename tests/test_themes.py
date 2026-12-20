@@ -9,13 +9,16 @@ import io
 import os
 import plistlib
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from threading import Event
 from types import SimpleNamespace
+import unittest
 from unittest.mock import patch
 
-from support import IsolatedTest, ROOT, snapshot_tree
+from support import IsolatedTest, ROOT, snapshot_tree, wait_group_exit
 
 sys.path.insert(0, str(ROOT / 'zsh/runtime/commands'))
 try:
@@ -391,6 +394,8 @@ exit 39
             cmd = ['/bin/sh', str(helper), name, '--', "-a 'quote'\nline", '']
             for python_body in (None, 'exit 71', 'exit 126',
                                 'printf "dotfiles-mocha-v1\n--pager=bad\nend\n"',
+                                'printf "dotfiles-mocha-v1\n--theme=Catppuccin Mocha\n--theme=Catppuccin Mocha\nend\n"',
+                                'printf "dotfiles-mocha-v1\n--theme=Catppuccin Mocha\n\nend\n"',
                                 'printf "dotfiles-mocha-v1\n--theme=Catppuccin Mocha\n"'):
                 with self.subTest(name=name, python=python_body):
                     python = self.bin / 'python3'
@@ -419,9 +424,122 @@ exit 39
             result = subprocess.run(cmd, env=self.env, input=data, capture_output=True, timeout=5)
             self.assertEqual((result.returncode, result.stdout, result.stderr),
                              (39, data, b'original stderr\n'))
-            self.assertEqual(trace.read_bytes(), b''.join(word.encode() + b'\0' for word in options) +
+            applied = options if os.access('/usr/bin/perl', os.X_OK) else []
+            self.assertEqual(trace.read_bytes(), b''.join(word.encode() + b'\0' for word in applied) +
                              b"--\0-a 'quote'\nline\0\0")
             (self.bin / 'python3').unlink()
+
+    @unittest.skipUnless(os.access('/usr/bin/perl', os.X_OK), 'system Perl supervisor unavailable')
+    def test_delta_full_style_plan_preserves_argument_boundaries(self):
+        from pager_theme_acceptance import FEATURE, STYLES
+
+        options = assets.delta_arguments(FEATURE)
+        settings = dict(line.split(' = ', 1) for line in STYLES.splitlines())
+        self.assertEqual(set(settings), assets.DELTA_STYLES |
+                         {'dark', 'syntax-theme', 'map-styles', 'blame-palette'})
+        self.assertEqual(options, ['--dark' if key == 'dark' else f'--{key}={value}'
+                                  for key, value in settings.items()])
+        installed = self.home / '.dotfiles'
+        installed.mkdir()
+        for name in ('pager_colors.py', 'theme_assets.py'):
+            shutil.copyfile(ROOT / 'zsh/runtime/commands' / name, installed / name)
+        self.mock_command('delta', r'''printf '%s\0' "$@"; exit 41''')
+        cmd = ['/bin/sh', str(ROOT / 'common/pager-colors.sh'), 'delta', '-odd \nfile', '']
+        for args, accepted in ((options, True), (options + [options[0]], False),
+                               (options + ['--pager=unsafe'], False),
+                               ([*options, '--map-styles=#112233;cat'], False)):
+            with self.subTest(accepted=accepted, options=len(args)):
+                plan = '\n'.join(('dotfiles-mocha-v1', *args, 'end', ''))
+                fixture = self.fixtures / 'plan'
+                fixture.write_text(plan)
+                self.env['PLAN'] = str(fixture)
+                self.mock_command('python3', 'cat "$PLAN"')
+                result = subprocess.run(cmd, env=self.env, capture_output=True, timeout=5)
+                expected = [*options, *cmd[3:]] if accepted else cmd[3:]
+                self.assertEqual((result.returncode, result.stdout),
+                                 (41, b''.join(arg.encode() + b'\0' for arg in expected)))
+
+    @unittest.skipUnless(os.access('/usr/bin/perl', os.X_OK), 'system Perl supervisor unavailable')
+    def test_planner_deadline_size_and_interrupt_clean_up(self):
+        installed = self.home / '.dotfiles'
+        installed.mkdir()
+        for name in ('pager_colors.py', 'theme_assets.py'):
+            shutil.copyfile(ROOT / 'zsh/runtime/commands' / name, installed / name)
+        # Exercise the production guard with a short fixture delay and a
+        # private temporary directory whose contents can be checked.
+        helper = self.fixtures / 'pager-colors.sh'
+        script = (ROOT / 'common/pager-colors.sh').read_text()
+        self.assertIn(' + 16;', script)
+        helper.write_text(script.replace(' + 16;', ' + 0.35;').replace(
+            '/tmp/dotfiles-pager.XXXXXXXX', '"$TMPDIR"/dotfiles-pager.XXXXXXXX'))
+        stage = self.fixtures / 'stage'
+        trace = self.fixtures / 'tool'
+        payload = self.fixtures / 'plan'
+        self.env.update(STAGE=str(stage), TRACE=str(trace), PAYLOAD=str(payload))
+        self.mock_command('delta', r'''
+printf '%s\0' "$@" >> "$TRACE"
+cat
+exit 47
+''')
+        arguments = ["-odd 'file'\nline", '']
+        original = b''.join(arg.encode() + b'\0' for arg in arguments)
+        command = ['/bin/sh', str(helper), 'delta', *arguments]
+        data = b'original stdin without newline'
+        background = '''
+sleep 20 &
+child=$!
+trap 'wait "$child" || :; exit 143' TERM
+printf '%s %s\n' "$$" "$child" >"$STAGE"
+'''
+        for body in ('wait "$child"', 'sleep 2; printf "late plan\n"', 'cat "$PAYLOAD"; wait "$child"'):
+            with self.subTest(body=body):
+                stage.unlink(missing_ok=True)
+                trace.unlink(missing_ok=True)
+                payload.write_bytes(b'x' * 16384)
+                self.mock_command('python3', background + body)
+                result = subprocess.run(command, input=data, env=self.env, timeout=5, capture_output=True)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (47, data, b''))
+                self.assertEqual(trace.read_bytes(), original)
+                pgid, child = map(int, stage.read_text().split())
+                wait_group_exit(pgid)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(child, 0)
+                self.assertEqual(list(self.tmp.glob('dotfiles-pager.*')), [])
+
+        options = ['--dark', '--syntax-theme=Catppuccin Mocha', '--minus-style=syntax #123456',
+                   '--plus-style=syntax #abcdef']
+        raw = '\n'.join(('dotfiles-mocha-v1', *options, 'end', '')).encode()
+        self.mock_command('python3', 'cat "$PAYLOAD"')
+        for size in (8192, 8193):
+            with self.subTest(bytes=size):
+                padding = b' ' * (size - len(raw))
+                payload.write_bytes(raw.replace(b'\nend\n', padding + b'\nend\n'))
+                trace.unlink(missing_ok=True)
+                result = subprocess.run(command, input=data, env=self.env, timeout=5, capture_output=True)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (47, data, b''))
+                themed = ('\0'.join(options).encode() + padding + b'\0') if size == 8192 else b''
+                self.assertEqual(trace.read_bytes(), themed + original)
+                self.assertEqual(list(self.tmp.glob('dotfiles-pager.*')), [])
+
+        helper.write_text(script.replace('/tmp/dotfiles-pager.XXXXXXXX', '"$TMPDIR"/dotfiles-pager.XXXXXXXX'))
+        for interrupt in (signal.SIGINT, signal.SIGTERM):
+            for group in (False, True):
+                with self.subTest(signal=interrupt, process_group=group):
+                    stage.unlink(missing_ok=True)
+                    trace.unlink(missing_ok=True)
+                    self.mock_command('python3', background + 'wait "$child"')
+                    process = self.start_command(command)
+                    deadline = time.monotonic() + 3
+                    while not stage.exists() or not stage.stat().st_size:
+                        self.assertLess(time.monotonic(), deadline, 'planner never started')
+                        time.sleep(0.01)
+                    send = os.killpg if group else os.kill
+                    send(process.pid, interrupt)
+                    self.wait_command(process, 3)
+                    self.assertIn(process.returncode, (-interrupt, 128 + interrupt))
+                    self.assertFalse(trace.exists())
+                    wait_group_exit(int(stage.read_text().split()[0]))
+                    self.assertEqual(list(self.tmp.glob('dotfiles-pager.*')), [])
 
     def test_posix_fallback_preserves_path_and_wrapper_execution(self):
         installed = self.home / '.dotfiles'
@@ -524,6 +642,81 @@ exit 39
                         system.unlink()
                         self.assertEqual(pagers.bat_colors('bat', target, [], self.home, self.cache), expected)
                         self.assertEqual(calls.count(['--no-config', '--diagnostic']), 1)
+
+    def test_bat_unknown_system_path_expires_and_recovers(self):
+        system = self.fixtures / 'custom prefix/bat/config'
+        system.parent.mkdir(parents=True)
+        system.write_text('--theme=TwoDark\n')
+        target = ('/bin/bat', '/bin/bat', 'one')
+        record_path = self.cache / 'themes/bat.capability'
+        diagnostic = ['--no-config', '--diagnostic']
+        calls = []
+        diagnostics_supported = True
+
+        def probe(argv, **kwargs):
+            options = argv[1:]
+            calls.append(options)
+            if options == diagnostic:
+                if not diagnostics_supported:
+                    return None
+                if system.exists():
+                    return b'\n#### System Config file\n\n`\n--theme=TwoDark\n`\n'
+                return (f"\n#### System Config file\n\nCould not read contents of '{system}': "
+                        "No such file or directory (os error 2).\n\n#### Config file\n").encode()
+            if options == ['--config-file']:
+                return os.fsencode(self.xdg / 'config/bat/config') + b'\n'
+            if options == ['--cache-dir']:
+                return os.fsencode(self.xdg / 'cache/bat') + b'\n'
+            if options == ['--no-config', '--list-themes']:
+                return b'Catppuccin Mocha\n'
+            return b'\x1b[31mprint("dotfiles")\x1b[0m\n'
+
+        def colors():
+            return pagers.bat_colors('bat', target, [], self.home, self.cache)
+
+        with patch.object(pagers, 'probe', probe), patch.object(pagers.time, 'time', return_value=1000) as clock:
+            self.assertEqual(colors(), [])
+            negative = pagers.read_capability(record_path)
+            self.assertIsNone(negative['system_config'])
+            self.assertEqual(negative['checked_at'], 1000)
+            system.unlink()
+            clock.return_value += pagers.BAT_DIAGNOSTIC_RETRY - 1
+            self.assertEqual(colors(), [])
+            self.assertEqual(calls, [diagnostic])
+            clock.return_value += 1
+            expected = ['--theme=Catppuccin Mocha']
+            self.assertEqual(colors(), expected)
+            self.assertEqual(colors(), expected)
+            self.assertEqual(calls.count(diagnostic), 2)
+
+            system.write_text('--theme=TwoDark\n')
+            self.assertEqual(colors(), [])
+            new = system.with_name('replacement')
+            new.write_text('--paging=never\n')
+            new.replace(system)
+            self.assertEqual(colors(), expected)
+            system.unlink()
+            self.assertEqual(colors(), expected)
+            self.assertEqual(calls.count(diagnostic), 2)
+
+            diagnostics_supported = False
+            target = (*target[:2], 'replaced')
+            self.assertEqual(colors(), [])
+            self.assertEqual(colors(), [])
+            self.assertEqual(calls.count(diagnostic), 3)
+            diagnostics_supported = True
+            old = pagers.read_capability(record_path)
+            del old['checked_at']
+            pagers.save_capability(record_path, old)
+            self.assertEqual(colors(), expected)
+            self.assertEqual(calls.count(diagnostic), 4)
+
+            bad = pagers.read_capability(record_path)
+            bad['system_config'] = '../etc/bat/config'
+            pagers.save_capability(record_path, bad)
+            self.assertEqual(colors(), [])
+            self.assertEqual(colors(), expected)
+            self.assertEqual(calls.count(diagnostic), 5)
 
     def test_priority_is_rechecked_for_git_and_bat(self):
         command = self.bin / 'git'

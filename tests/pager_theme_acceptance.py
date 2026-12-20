@@ -10,6 +10,7 @@ import platform
 import pty
 import re
 import select
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -24,12 +25,28 @@ import theme_assets as assets
 
 
 ANSI = re.compile(rb'\x1b\[(?:[0-9;]*m|0K)')
-FEATURE = b'''[delta "catppuccin-mocha"]
-\tdark = "true"
-\tminus-style = "syntax #654321"
-\tplus-style = "syntax #123456"
-\tsyntax-theme = "Catppuccin Mocha"
-'''
+STYLES = '''blame-palette = #101020 #203040 #304050
+commit-decoration-style = #334455 bold box ul
+dark = true
+file-decoration-style = #334455
+file-style = #abc123
+hunk-header-decoration-style = #456789 box ul
+hunk-header-file-style = bold
+hunk-header-line-number-style = bold #123456
+hunk-header-style = file line-number syntax
+line-numbers-left-style = #334455
+line-numbers-minus-style = bold #654321
+line-numbers-plus-style = bold #123456
+line-numbers-right-style = #456789
+line-numbers-zero-style = #567890
+map-styles = bold purple => syntax #987654, bold blue => syntax #345678
+minus-emph-style = bold syntax #543210
+minus-style = syntax #654321
+plus-emph-style = bold syntax #234567
+plus-style = syntax #123456
+syntax-theme = Catppuccin Mocha'''
+FEATURE = ('[delta "catppuccin-mocha"]\n' + ''.join(f'\t{key} = "{value}"\n'
+           for key, value in (line.split(' = ', 1) for line in STYLES.splitlines()))).encode('ascii')
 SAMPLES = 15
 
 
@@ -67,6 +84,28 @@ def tty_run(argv, cwd, env):
         if slave is not None:
             os.close(slave)
         os.close(master)
+
+
+def verify_pagers(helper, repo, env, trace, feature):
+    options = assets.delta_arguments(feature)
+    launcher = helper.read_bytes()
+    assert launcher.count(b'\nexec "$@"\n') == 1
+    # Log only the final call in the disposable launcher. Keep the native
+    # executable on PATH so the planner still verifies that same binary.
+    helper.write_bytes(launcher.replace(b'\nexec "$@"\n',
+                       b'\nprintf "%s\\0" "$@" >> "$PAGER_ARGV"\nexec "$@"\n'))
+    try:
+        for command, marker in ((['diff'], b'staged'), (['show', 'HEAD'], b'First fixture'),
+                                (['log', '-p', '-1'], b'First fixture')):
+            git = ['git', '--paginate', *command]
+            trace.write_bytes(b'')
+            themed = tty_run(git, repo, dict(env, PAGER_ARGV=str(trace)))
+            explicit = tty_run(git, repo, dict(env, GIT_PAGER=shlex.join(['delta', *options])))
+            assert trace.read_bytes().split(b'\0') == [b'delta', *map(os.fsencode, options), b'']
+            plain = tty_run(git, repo, dict(env, GIT_PAGER='delta'))
+            assert marker in ANSI.sub(b'', themed) and themed == explicit and themed != plain, command
+    finally:
+        helper.write_bytes(launcher)
 
 
 def benchmark(fixture, args, helper, cache, run, cases):
@@ -129,9 +168,40 @@ def benchmark(fixture, args, helper, cache, run, cases):
                 f'{key}={statistics.median(elapsed[version, key]):.2f}' for key, _, _ in steps))
             for key, argv, overrides in steps:
                 trace.unlink(missing_ok=True)
-                run(argv, data, DOTFILES_TEST_PROBES=str(trace), **overrides)
+                output = run(argv, data, DOTFILES_TEST_PROBES=str(trace), **overrides)
                 counts = Counter(trace.read_text().splitlines()) if trace.exists() else {}
-                print(f'  {key}: {dict(counts)}')
+                applied = ''
+                if key in ('first', 'repeat'):
+                    options = (assets.delta_arguments(FEATURE, '--color-only' in command)
+                               if is_delta else ['--theme=Catppuccin Mocha'])
+                    rendered = run([direct[0], *options, *direct[1:]], data)
+                    applied = f' theme_applied={output == rendered}'
+                print(f'  {key}: {dict(counts)}{applied}')
+
+    if args.planner_failures:
+        _, direct, data, _ = cases[0]
+        command = ['/bin/sh', str(helper), *direct]
+        baseline = run(direct, data)
+        python = fixture.bin / 'python3'
+        binary = python.readlink()
+        python.unlink()
+        try:
+            for label, body, samples in (
+                ('planner immediate failure', 'exit 71', SAMPLES),
+                ('planner deadline', 'sleep 17\nexit 71', 3),
+            ):
+                fixture.mock_command('python3', body)
+                for version, files in sources.items():
+                    install(files)
+                    elapsed = []
+                    for _ in range(samples):
+                        start = time.monotonic_ns()
+                        assert run(command, data, timeout=21) == baseline
+                        elapsed.append((time.monotonic_ns() - start) / 1e6)
+                    print(f'{label} {version} {statistics.median(elapsed):.2f} ms / {samples} samples')
+        finally:
+            python.unlink()
+            python.symlink_to(binary)
 
 
 def exercise(fixture, args):
@@ -164,9 +234,9 @@ def exercise(fixture, args):
     cache = home / '.zsh_data/cache'
     assets.publish(cache / assets.DELTA_FEATURE_PATH, FEATURE)
 
-    def run(argv, data=None, **overrides):
+    def run(argv, data=None, *, timeout=9, **overrides):
         return subprocess.run(argv, input=data, cwd=repo, env=dict(env, **overrides),
-                              capture_output=True, check=True, timeout=9).stdout
+                              capture_output=True, check=True, timeout=timeout).stdout
 
     def git(*argv, data=None, **overrides):
         return run(['git', *argv], data, **overrides)
@@ -179,10 +249,14 @@ def exercise(fixture, args):
     source.write_text(source.read_text().replace('print(1)\n', 'print("staged")\n')
                       .replace('print(27)\n', 'print("unstaged")\n'))
 
-    for command, marker in ((['diff'], b'staged'), (['show', 'HEAD'], b'First fixture'),
-                            (['log', '-p', '-1'], b'First fixture')):
-        result = tty_run(['git', '--paginate', *command], repo, env)
-        assert marker in ANSI.sub(b'', result), (command, result[:200])
+    trace = fixture.fixtures / 'pager-argv'
+    verify_pagers(helper, repo, env, trace, FEATURE)
+    if args.official_asset:
+        feature = assets.delta_feature(str(fixture.bin / 'git'), args.official_asset.read_bytes())
+        assets.publish(cache / assets.DELTA_FEATURE_PATH, feature)
+        verify_pagers(helper, repo, env, trace, feature)
+        print(f'Official delta asset verified with {len(assets.delta_arguments(feature))} options')
+        assets.publish(cache / assets.DELTA_FEATURE_PATH, FEATURE)
     pager_cache = cache / 'themes/delta-pager.capability'
     assert b'true' in pager_cache.read_bytes(), 'real pager did not support the candidate'
 
@@ -309,8 +383,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--delta', required=True)
     parser.add_argument('--bat', required=True)
+    parser.add_argument('--official-asset', type=Path, help='Also check a separately fetched official delta asset')
     parser.add_argument('--benchmark', action='store_true')
     parser.add_argument('--baseline', help='Compare the named Git revision during the benchmark')
+    parser.add_argument('--planner-failures', action='store_true',
+                        help='Also measure planner failure and deadline fallback during the benchmark')
     options = parser.parse_args()
     fixture = IsolatedTest()
     try:

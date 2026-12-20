@@ -162,9 +162,10 @@ filter. Dotfiles checks the actual first delta binary on PATH, its built-in
 Mocha syntax theme, and the validated Mocha color options. With an unsupported
 executable, a missing or unsafe cache, or a user theme, the selected delta
 keeps its original command line. Git still uses less or cat when delta is
-absent. This integration works with a common Git configuration and optional
-Python 3.9+ even without Zsh. Direct delta and a user-selected Git pager keep
-their own behavior.
+absent. Automatic pager colors work even without Zsh when the optional planner
+tools are available. The launcher preserves the full validated style values,
+including `line-number`, `map-styles` and `blame-palette`, as separate
+arguments. Direct delta and a user-selected Git pager keep their own behavior.
 
 The interactive filter applies a subset of colors only if the synthetic
 diff preserves text and line endings after removing ANSI controls. An
@@ -183,7 +184,10 @@ actual binary and checks for user theme, config and command-line options.
 The binary's diagnostic can establish its build-time system config path,
 including a custom prefix. Dotfiles rereads the known system and user config
 paths when deciding whether to apply Mocha. A diagnostic that omits the path
-or prints only existing file contents leaves native rendering in use.
+or prints only existing file contents leaves native rendering in use. Dotfiles
+retries unresolved paths on the first eligible invocation after five minutes,
+or sooner when the executable identity changes. A known path is checked on
+each eligible call.
 Custom bat theme assets and ambiguous options keep bat's own rendering.
 Other tools, explicit `command bat`, absolute-path calls, user functions
 and user fzf previews use their original execution path. Bat has no theme
@@ -196,11 +200,13 @@ Both integrations check capabilities at the first eligible invocation.
 They reuse bounded local evidence for supported and unsupported behavior.
 Executable identity or asset changes invalidate that evidence. The original
 program still receives the input once when evidence is unavailable.
-The optional Python planner reads no command input. If Python cannot start,
-the helper is missing, or the result fails validation, the shell executes the
-original command with its existing arguments and execution rules. This
-preserves executable shell scripts without a shebang and the status of
-commands that fail after starting.
+The optional planner uses Python 3.9+ and system Perl at `/usr/bin/perl`.
+It reads no command input. The supervisor allows 16 seconds for the complete
+plan and collects at most 8 KiB of protocol data. On timeout or excess output,
+it stops the planner's process group. Missing tools, startup errors and invalid
+results use the original shell invocation. An interrupt stops the planner and
+the launcher. Once the pager or viewer starts, it runs once and retains its
+own exit status, including for executable shell scripts without a shebang.
 
 ## Personal settings, migration and opt-out
 
