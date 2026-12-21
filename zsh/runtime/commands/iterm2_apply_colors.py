@@ -18,7 +18,7 @@ import sys
 from theme_assets import (ITERM_CORE, ITERM_OPTIONAL, ITERM_URL, ThemeError, Unsupported,
                           cached, canonical_home, color_components, directory, iterm_colors,
                           prepare_iterm, probe, publish, read_file, run_tool,
-                          terminate, theme_cache, ITERM_FILENAME)
+                          terminate, theme_data, ITERM_PRESET_PATH)
 
 
 SPLIT_COLORS = 'Use Separate Colors for Light and Dark Mode'
@@ -325,7 +325,7 @@ async def apply(connection, changes):
         raise
 
 
-async def process(connection, args, cache, curl):
+async def process(connection, args, themes, curl):
     from iterm2 import Profile
 
     profiles = await query(connection)
@@ -346,7 +346,7 @@ async def process(connection, args, cache, curl):
     snapshots = {profile.guid: fields(profile, ITERM_CORE) for profile in selected}
     if args.dry_run:
         try:
-            data = cached(cache / 'themes' / 'iterm2' / ITERM_FILENAME)
+            data = cached(themes / ITERM_PRESET_PATH)
             if data is None:
                 raise ThemeError('preset unavailable locally')
             iterm_colors(data)
@@ -357,7 +357,7 @@ async def process(connection, args, cache, curl):
             print(f'Would apply colors to {profile.name!r} ({profile.guid!r})')
         return
 
-    preset, cache_status = prepare_iterm(cache, curl)
+    preset, preset_status = prepare_iterm(themes, curl)
     changes = {}
     for profile in selected:
         snapshot = snapshots[profile.guid]
@@ -373,7 +373,7 @@ async def process(connection, args, cache, curl):
         if updates:
             changes[profile.guid] = updates
     await apply(connection, changes)
-    print(f'Preset {cache_status}. Verified color changes in {len(changes)} of '
+    print(f'Preset {preset_status}. Verified color changes in {len(changes)} of '
           f'{len(selected)} selected profiles.')
 
 
@@ -422,7 +422,7 @@ def main():
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=5)
         if running.returncode:
             raise Unsupported('a running local iTerm2 instance could not be verified')
-        cache = None if args.list else theme_cache(canonical_home())
+        themes = None if args.list else theme_data(canonical_home())
         curl = os.environ.get('DOTFILES_ITERM_CURL', '')
         result = 1
 
@@ -431,7 +431,7 @@ def main():
             connected_to_api = True
             # Keep API failures in the command's diagnostic path.
             try:
-                await process(connection, args, cache, curl)
+                await process(connection, args, themes, curl)
             except asyncio.TimeoutError:
                 print('iterm2-apply-colors: iTerm2 profile API timed out.', file=sys.stderr)
             except Exception as error:

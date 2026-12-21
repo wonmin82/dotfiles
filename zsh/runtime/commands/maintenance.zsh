@@ -130,7 +130,7 @@ function __dotfiles_refresh_theme()
 			fi
 			__dotfiles_theme_tool curl && curl=$REPLY || :
 			;;
-		(atuin|delta)
+		(atuin|delta|mc)
 			if ! __dotfiles_theme_tool "$1"; then
 				print -r -- "$1: skipped: installed executable unavailable"
 				return 0
@@ -139,6 +139,8 @@ function __dotfiles_refresh_theme()
 			__dotfiles_theme_tool curl && curl=$REPLY || :
 			if [[ $1 == delta ]]; then
 				__dotfiles_theme_tool git && git=$REPLY || :
+			elif [[ $1 == mc && ${2-} == explicit ]]; then
+				options=(--mc-explicit)
 			fi
 			;;
 	esac
@@ -173,18 +175,18 @@ function update-lscolors()
 
 function update-themes()
 {
-	if (( $# > 1 )) || { (( $# == 1 )) && [[ $1 != (iterm2|atuin|delta) ]]; }; then
-		print -ru2 -- 'Usage: update-themes [iterm2|atuin|delta]'
+	if (( $# > 1 )) || { (( $# == 1 )) && [[ $1 != (iterm2|atuin|delta|mc) ]]; }; then
+		print -ru2 -- 'Usage: update-themes [iterm2|atuin|delta|mc]'
 		return 2
 	fi
 	if (( $# )); then
-		__dotfiles_refresh_theme "$1"
+		__dotfiles_refresh_theme "$1" explicit
 		return $?
 	fi
 
 	local target
 	local -i refresh_status failed=0
-	for target in iterm2 atuin delta lscolors; do
+	for target in iterm2 atuin delta mc lscolors; do
 		if [[ $target == lscolors ]]; then
 			update-lscolors && continue
 		else
@@ -194,7 +196,7 @@ function update-themes()
 		(( refresh_status < 128 )) || return "$refresh_status"
 		(( ++failed ))
 	done
-	print -r -- "update-themes: $failed of 4 targets failed."
+	print -r -- "update-themes: $failed of 5 targets failed."
 	(( failed == 0 ))
 }
 

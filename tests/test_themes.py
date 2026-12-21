@@ -60,6 +60,7 @@ class ThemeAssets(IsolatedTest):
         super().setUp()
         self.env['XDG_CONFIG_HOME'] = str(self.xdg / 'config')
         self.cache = self.xdg / 'cache/dotfiles'
+        self.themes = self.xdg / 'data/dotfiles/themes'
         self.asset = self.fixtures / 'response'
         self.trace = self.fixtures / 'curl-calls'
         self.env.update(TEST_ASSET=str(self.asset), TEST_CURL_TRACE=str(self.trace))
@@ -102,19 +103,19 @@ printf '\n%s' "${TEST_HTTP_STATUS:-200}"
     def test_preset_get_compare_validation_and_offline_reuse(self):
         raw = plistlib.dumps(preset())
         self.asset.write_bytes(raw)
-        validated, result = assets.prepare_iterm(self.cache, self.curl, refresh=True)
+        validated, result = assets.prepare_iterm(self.themes, self.curl, refresh=True)
         self.assertEqual(result, 'updated')
         self.assertEqual(set(validated), set(preset()))
-        path = self.cache / 'themes/iterm2' / assets.ITERM_FILENAME
+        path = self.themes / assets.ITERM_PRESET_PATH
         original = snapshot_tree(path.parent)
         arguments = self.trace.read_text().splitlines()
         self.assertEqual(arguments[-2:], ['--', assets.ITERM_URL])
         self.assertEqual(arguments[:5], ['-q', '--silent', '--show-error', '--fail', '--proto'])
         self.assertEqual(arguments[5], '=https')
         self.assertNotIn('--location', arguments)
-        self.assertEqual(assets.prepare_iterm(self.cache, '')[1], 'cached')
+        self.assertEqual(assets.prepare_iterm(self.themes, '')[1], 'cached')
         self.assertEqual(self.trace.read_text().splitlines(), arguments)
-        self.assertEqual(assets.prepare_iterm(self.cache, self.curl, refresh=True)[1], 'unchanged')
+        self.assertEqual(assets.prepare_iterm(self.themes, self.curl, refresh=True)[1], 'unchanged')
         self.assertEqual(self.trace.read_text().splitlines(), arguments * 2)
         self.assertEqual(snapshot_tree(path.parent), original)
 
@@ -130,18 +131,18 @@ printf '\n%s' "${TEST_HTTP_STATUS:-200}"
             with self.subTest(code=code, keys=list(payload)[:1]), patch.dict(os.environ, TEST_HTTP_STATUS=code):
                 self.asset.write_bytes(plistlib.dumps(payload))
                 with self.assertRaises(assets.ThemeError):
-                    assets.prepare_iterm(self.cache, self.curl, refresh=True)
+                    assets.prepare_iterm(self.themes, self.curl, refresh=True)
                 self.assertEqual(snapshot_tree(path.parent), original)
         self.asset.write_bytes(raw.replace(b'<key>Ansi 1 Color</key>', b'<key>Ansi 2 Color</key>'))
         with self.assertRaises(assets.ThemeError):
-            assets.prepare_iterm(self.cache, self.curl, refresh=True)
+            assets.prepare_iterm(self.themes, self.curl, refresh=True)
         self.asset.write_bytes(b'x' * (assets.MAX_BYTES + 10))
         with self.assertRaises(assets.ThemeError):
-            assets.prepare_iterm(self.cache, self.curl, refresh=True)
+            assets.prepare_iterm(self.themes, self.curl, refresh=True)
         self.assertEqual(snapshot_tree(path.parent), original)
 
     def test_publication_preserves_previous_file_and_protects_aliases(self):
-        path = self.cache / 'themes/vivid/ls-colors'
+        path = self.themes / 'vivid/ls-colors'
         self.assertEqual(assets.publish(path, b'old'), 'updated')
         old = snapshot_tree(path.parent)
         with patch.object(assets.os, 'replace', side_effect=PermissionError('fixture')):
@@ -165,7 +166,7 @@ printf '\n%s' "${TEST_HTTP_STATUS:-200}"
             assets.publish(untrusted / 'asset', b'new')
 
     def test_concurrent_publishers_keep_whole_files_visible(self):
-        path = self.cache / 'themes/vivid/ls-colors'
+        path = self.themes / 'vivid/ls-colors'
         contents = (b'previous\n' * 64, b'first\n' * 80, b'second\n' * 96)
         assets.publish(path, contents[0])
         ready, release = Event(), Event()
@@ -229,15 +230,15 @@ fi
         args = SimpleNamespace(git=git, tool=delta, curl=self.curl)
         self.asset.write_bytes(delta_source())
         with patch.dict(os.environ, MISE_AUTO_INSTALL='false', MISE_OFFLINE='true'):
-            self.assertIn('updated', assets.refresh_delta(args, self.cache))
-            directory = self.cache / 'themes/delta'
+            self.assertIn('updated', assets.refresh_delta(args, self.themes))
+            directory = self.themes / 'delta'
             old = snapshot_tree(directory)
             with patch.dict(os.environ, TEST_SYNTAX='old'):
                 with self.assertRaises(assets.Unsupported):
-                    assets.refresh_delta(args, self.cache)
+                    assets.refresh_delta(args, self.themes)
             self.asset.write_bytes(delta_source() + b'[pager]\n diff = less\n')
             with self.assertRaises(assets.ThemeError):
-                assets.refresh_delta(args, self.cache)
+                assets.refresh_delta(args, self.themes)
             self.assertEqual(snapshot_tree(directory), old)
         gitconfig = (ROOT / 'common/.gitconfig').read_text()
         self.assertNotIn('catppuccin', gitconfig)
@@ -361,6 +362,42 @@ fi
         self.assertFalse(default.exists())
         self.assertFalse(external.exists())
         self.assertFalse(list(writable.iterdir()))
+
+    def test_data_root_is_independent_and_old_theme_paths_are_ignored(self):
+        default = self.home / '.local/share/dotfiles/themes'
+        custom = self.xdg / 'custom data []'
+        with patch.dict(os.environ, XDG_DATA_HOME='', XDG_CACHE_HOME='//unsafe'):
+            for value in (None, '', 'relative'):
+                if value is None:
+                    os.environ.pop('XDG_DATA_HOME')
+                else:
+                    os.environ['XDG_DATA_HOME'] = value
+                self.assertEqual(assets.theme_data(self.home), default)
+            os.environ['XDG_DATA_HOME'] = str(custom)
+            self.assertEqual(assets.theme_data(self.home), custom / 'dotfiles/themes')
+            self.assertFalse(custom.exists())
+        alias = self.root / 'home alias'
+        alias.symlink_to(self.home)
+        with patch.dict(os.environ, HOME=str(alias), XDG_DATA_HOME=str(alias / 'custom data')):
+            self.assertEqual(assets.theme_data(assets.canonical_home()), self.home / 'custom data/dotfiles/themes')
+        legacy = self.cache / 'themes'
+        path = legacy / assets.ITERM_PRESET_PATH
+        path.parent.mkdir(parents=True)
+        path.write_bytes(plistlib.dumps(preset()))
+        path.chmod(0o600)
+        (legacy / 'vivid').symlink_to(self.work)
+        before = snapshot_tree(legacy)
+        self.asset.write_bytes(plistlib.dumps(preset()))
+        with self.assertRaises(assets.Unsupported):
+            assets.prepare_iterm(assets.theme_data(self.home), '')
+        assets.prepare_iterm(assets.theme_data(self.home), self.curl)
+        self.assertEqual((self.themes / assets.ITERM_PRESET_PATH).read_bytes(), path.read_bytes())
+        self.assertEqual(snapshot_tree(legacy), before)
+        for bad in ('//unsafe', f'{self.home}/../unexpected', str(self.home / 'unsafe\npath')):
+            with patch.dict(os.environ, XDG_DATA_HOME=bad), self.assertRaises(assets.ThemeError):
+                assets.theme_data(self.home)
+        with patch.dict(os.environ, XDG_DATA_HOME='//unsafe'):
+            self.assertEqual(assets.theme_cache(self.home), self.cache)
 
     def test_capability_evidence_is_bounded_and_invalidated(self):
         path = self.cache / 'capabilities/bat.json'
@@ -1065,7 +1102,7 @@ exit 1
         with patch.dict(os.environ, ATUIN_THEME__NAME=''):
             self.assertIn('ATUIN_THEME__NAME preserved', assets.refresh_atuin(args, self.home))
         self.assertEqual(config.read_bytes(), base)
-        with patch.object(assets, 'backup_atuin_config', side_effect=PermissionError('fixture')):
+        with patch.object(assets, 'backup_theme_config', side_effect=PermissionError('fixture')):
             with self.assertRaisesRegex(assets.ThemeError, 'asset unchanged.*activation failed'):
                 assets.refresh_atuin(args, self.home)
         self.assertEqual(config.read_bytes(), base)
@@ -1095,6 +1132,272 @@ exit 1
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'native uv lookup guard requires macOS')
+class McThemes(IsolatedTest):
+    skin = ('[skin]\n description = Fixture\n[Lines]\n horiz = ─\n vert = │\n'
+            ' lefttop = ╭\n righttop = ╮\n leftbottom = ╰\n rightbottom = ╯\n'
+            '[core]\n _default_ = magenta;gray\n selected = black;brightcyan\n'
+            '[help]\n helpitalic = red;black;italic\n[widget-common]\n sort-sign-up = ↑\n').encode()
+
+    def setUp(self):
+        super().setUp()
+        self.config = self.xdg / 'custom config/mc/ini'
+        self.theme = self.xdg / 'data/mc/skins' / (assets.MC_NAME + '.ini')
+        self.sysconfig = self.fixtures / 'system config'
+        self.sysdata = self.fixtures / 'system data'
+        self.env.update(XDG_CONFIG_HOME=str(self.config.parent.parent), TEST_HOME=str(self.home),
+                        TEST_SYSTEM_CONFIG=str(self.sysconfig), TEST_SYSTEM_DATA=str(self.sysdata))
+        self.tool = self.mock_command('mc', r'''
+[[ $HOME != "$TEST_HOME" && $LC_ALL == C ]]
+if [[ $1 == --version ]]; then
+    printf 'GNU Midnight Commander %s\n' "${TEST_MC_VERSION:-4.8.33}"
+    exit
+fi
+[[ ${TEST_MC_SIGNAL-} != yes ]] || kill -TERM $$
+[[ ${TEST_MC_SHORT-} != yes || $1 == -F ]] || exit 2
+[[ ${TEST_MC_REPORT-} != fail ]] || exit 3
+cfg=${XDG_CONFIG_HOME:-$HOME/.config}/mc
+data=${XDG_DATA_HOME:-$HOME/.local/share}/mc
+if [[ -n ${MC_PROFILE_ROOT-} && $MC_PROFILE_ROOT != "$HOME" ]]; then
+    cfg=$MC_PROFILE_ROOT/.config/mc
+    data=$MC_PROFILE_ROOT/.local/share/mc
+elif [[ ${TEST_MC_REPORT-} == legacy ]]; then
+    cfg=$HOME/.mc
+    data=$HOME/.mc
+fi
+printf '[System data]\n    Config directory: %s/\n    Data directory: %s/\n' \
+    "$TEST_SYSTEM_CONFIG" "$TEST_SYSTEM_DATA"
+printf '[User data]\n    Config directory: %s/\n    Data directory: %s/\n\tskins: %s/skins/\n' \
+    "$cfg" "$data" "$data"
+if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n' "$data"; fi
+''')
+        for patcher in (patch.dict(os.environ, self.env, clear=True),
+                        patch.object(assets, 'download', return_value=self.skin),
+                        patch.object(assets, 'mc_closed')):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def refresh(self, explicit=False, tool=None):
+        args = SimpleNamespace(tool=str(self.tool) if tool is None else tool, curl='fixture-curl', mc_explicit=explicit)
+        self.output = io.StringIO()
+        with redirect_stdout(self.output):
+            return assets.refresh_mc(args, self.home)
+
+    def write_config(self, payload):
+        self.config.parent.mkdir(parents=True, exist_ok=True)
+        self.config.write_bytes(payload)
+        self.config.chmod(0o640)
+
+    def test_native_report_translates_environment_without_writes(self):
+        for values, config, theme in (
+            ({}, self.config, self.theme),
+            ({'MC_PROFILE_ROOT': str(self.home / 'profile space'), 'TEST_MC_SHORT': 'yes'},
+             self.home / 'profile space/.config/mc/ini',
+             self.home / f'profile space/.local/share/mc/skins/{assets.MC_NAME}.ini'),
+            ({'TEST_MC_REPORT': 'legacy'}, self.home / '.mc/ini',
+             self.home / f'.mc/skins/{assets.MC_NAME}.ini'),
+        ):
+            with self.subTest(values=values), patch.dict(os.environ, values):
+                before = snapshot_tree(self.home)
+                self.assertEqual(assets.mc_report(self.tool, self.home),
+                                 (config, theme, [f'{self.sysconfig}/', f'{self.sysdata}/']))
+                self.assertEqual(snapshot_tree(self.home), before)
+        for fault in ('fail', 'ambiguous'):
+            with self.subTest(fault=fault), patch.dict(os.environ, TEST_MC_REPORT=fault), \
+                    self.assertRaises(assets.Unsupported):
+                self.refresh()
+        with patch.dict(os.environ, TEST_MC_SIGNAL='yes'), self.assertRaises(SystemExit) as signal_result:
+            self.refresh()
+        self.assertEqual(signal_result.exception.code, 143)
+        with patch.object(assets, 'probe', return_value=None) as probe, self.assertRaises(assets.Unsupported):
+            self.refresh()
+        self.assertEqual([call.args[0][-1] for call in probe.call_args_list], ['--datadir-info', '-F'])
+        with self.assertRaises(assets.Unsupported):
+            self.refresh(tool='')
+        shim = self.work / 'shims/mc'
+        shim.parent.mkdir()
+        shim.symlink_to(self.tool)
+        with self.assertRaises(assets.Unsupported):
+            self.refresh(tool=str(shim))
+        assets.download.assert_not_called()
+
+    def test_skin_validation_noop_and_conflicting_user_files(self):
+        self.write_config(b'[Midnight-Commander]\nskin=custom\n')
+        self.assertIn('preserved', self.refresh())
+        original = snapshot_tree(self.theme.parent)
+        self.assertIn(self.skin, self.theme.read_bytes())
+        self.assertEqual(self.theme.stat().st_mode & 0o777, 0o600)
+        assets.download.assert_called_once_with('fixture-curl', assets.MC_URL)
+        self.refresh()
+        self.assertIn('skin unchanged', self.output.getvalue())
+        for invalid in (b'', self.skin + b'[core]\n', self.skin + b'sort-sign-up = +\n',
+                        self.skin.replace(b'gray', b'background;$(command)'),
+                        self.skin + b'[include]\n path=/ignored\n', self.skin * 1000):
+            with self.subTest(invalid=invalid[-50:]):
+                assets.download.return_value = invalid
+                with self.assertRaises((assets.ThemeError, UnicodeError)):
+                    self.refresh()
+                self.assertEqual(snapshot_tree(self.theme.parent), original)
+        assets.download.side_effect = assets.ThemeError('offline')
+        with self.assertRaisesRegex(assets.ThemeError, 'offline'):
+            self.refresh()
+        self.assertEqual(snapshot_tree(self.theme.parent), original)
+        assets.download.side_effect = None
+        assets.download.return_value = self.skin.replace(b'Fixture', b'Next')
+        with patch.object(assets.os, 'replace', side_effect=PermissionError('fixture')):
+            with self.assertRaises(PermissionError):
+                self.refresh()
+        self.assertEqual(snapshot_tree(self.theme.parent), original)
+        self.refresh()
+        self.assertIn(b'Next', self.theme.read_bytes())
+        for foreign in (self.skin, self.theme.read_bytes() + b'# edited\n'):
+            self.theme.write_bytes(foreign)
+            with self.assertRaisesRegex(assets.ThemeError, 'edited or has unknown ownership'):
+                self.refresh()
+            self.assertEqual(self.theme.read_bytes(), foreign)
+        self.assertFalse((self.xdg / 'data/dotfiles').exists())
+        self.assertFalse((self.xdg / 'cache').exists())
+
+    def test_replaced_mc_executable_is_detected_before_skin_publication(self):
+        def replaced(*args):
+            self.mock_command('mc', 'exit 88')
+            return self.skin
+
+        assets.download.side_effect = replaced
+        with self.assertRaisesRegex(assets.ThemeError, 'executable changed'):
+            self.refresh()
+        self.assertFalse(self.theme.exists())
+        self.assertFalse(self.config.exists())
+
+    def test_skin_and_ini_path_safety(self):
+        self.write_config(b'[Midnight-Commander]\nskin=default\n')
+        with patch.dict(os.environ, MC_SKIN=''):
+            self.refresh()
+        good = self.theme.read_bytes()
+        source = self.work / 'linked'
+        source.write_bytes(good)
+        source.chmod(0o600)
+        for case in ('symlink', 'hardlink', 'fifo', 'mode', 'shadow'):
+            with self.subTest(case=case):
+                self.theme.unlink(missing_ok=True)
+                if case == 'symlink':
+                    self.theme.symlink_to(source)
+                elif case == 'hardlink':
+                    os.link(source, self.theme)
+                elif case == 'fifo':
+                    os.mkfifo(self.theme, 0o600)
+                elif case == 'mode':
+                    self.theme.write_bytes(good)
+                    self.theme.chmod(0o644)
+                else:
+                    self.theme.with_suffix('').symlink_to(source)
+                with self.assertRaises(assets.ThemeError):
+                    self.refresh(True)
+                self.assertIn(b'skin=default', self.config.read_bytes())
+        self.theme.with_suffix('').unlink()
+        self.theme.write_bytes(good)
+        self.theme.chmod(0o600)
+        stat_path = os.stat
+
+        def foreign_owner(path, *args, **options):
+            info = stat_path(path, *args, **options)
+            if path == self.theme.name and options.get('dir_fd') is not None:
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=os.geteuid() + 1)
+            return info
+
+        with patch.object(assets.os, 'stat', side_effect=foreign_owner), \
+                self.assertRaisesRegex(assets.ThemeError, 'unsafe existing file'):
+            self.refresh(True)
+        self.theme.unlink()
+        self.config.chmod(0o666)
+        with self.assertRaisesRegex(assets.ThemeError, 'activation failed'):
+            self.refresh(True)
+        self.assertIn('skin updated', self.output.getvalue())
+        self.assertIn(b'skin=default', self.config.read_bytes())
+        self.assertFalse((self.home / '.dotfiles-backup').exists())
+
+    def test_explicit_and_bulk_selection_preserve_native_ini_bytes(self):
+        base = b'# comment\r\n[Midnight-Commander]\r\nuse_internal_edit=1\r\n[Layout]\r\ncols=4'
+        self.write_config(base)
+        self.assertIn('activated', self.refresh())
+        selected = base.replace(b'use_internal_edit', b'skin=dotfiles-catppuccin\r\nuse_internal_edit')
+        self.assertEqual(self.config.read_bytes(), selected)
+        self.assertEqual(self.config.stat().st_mode & 0o777, 0o640)
+        backup, = (self.home / '.dotfiles-backup').glob('run.*/ini')
+        self.assertEqual(backup.read_bytes(), base)
+        self.assertEqual(backup.stat().st_gid, self.config.stat().st_gid)
+        self.assertIn('preserved', self.refresh(True))
+        original = selected.replace(b'skin=dotfiles-catppuccin', b'  skin =  default  ')
+        self.write_config(original)
+        self.assertIn('preserved', self.refresh())
+        for value in ('', 'custom'):
+            with patch.dict(os.environ, MC_SKIN=value):
+                self.assertIn('MC_SKIN', self.refresh(True))
+                self.assertEqual(self.config.read_bytes(), original)
+        self.assertIn('activated', self.refresh(True))
+        self.assertEqual(self.config.read_bytes(), original.replace(b'default', b'dotfiles-catppuccin'))
+        self.write_config(original.replace(b'default', b'custom'))
+        self.assertIn('preserved', self.refresh(True))
+        self.assertIn(b'skin =  custom', self.config.read_bytes())
+
+    def test_invalid_configuration_and_concurrent_edits_are_preserved(self):
+        for invalid in (b'[Midnight-Commander]\nskin=default\nskin=other\n',
+                        b'[Midnight-Commander]\nSkin=default\n', b'broken',
+                        b'[Midnight-Commander]\n[Midnight-Commander]\n'):
+            self.write_config(invalid)
+            with self.assertRaisesRegex(assets.ThemeError, 'activation failed'):
+                self.refresh(True)
+            self.assertIn('skin ', self.output.getvalue())
+            self.assertEqual(self.config.read_bytes(), invalid)
+        original = b'[Midnight-Commander]\nskin=default\n'
+        self.write_config(original)
+        with patch.object(assets, 'mc_closed', side_effect=assets.Unsupported('MC is running')):
+            self.assertIn('activation deferred: MC is running', self.refresh(True))
+        self.assertEqual(self.config.read_bytes(), original)
+
+        external = original.replace(b'default', b'other')
+        backup = assets.backup_theme_config
+
+        def changed(*args):
+            location = backup(*args)
+            self.config.write_bytes(external)
+            return location
+
+        with patch.object(assets, 'backup_theme_config', side_effect=changed), \
+                self.assertRaisesRegex(assets.ThemeError, 'activation failed.*destination changed'):
+            self.refresh(True)
+        self.assertEqual(self.config.read_bytes(), external)
+        copy, = (self.home / '.dotfiles-backup').glob('run.*/ini')
+        self.assertEqual(copy.read_bytes(), original)
+
+    def test_missing_ini_inherits_native_defaults_only_when_verified(self):
+        with patch.dict(os.environ, TEST_MC_VERSION='custom'):
+            self.assertIn('defaults are unverified', self.refresh())
+        self.assertFalse(self.config.exists())
+        self.assertTrue(self.theme.is_file())
+        self.sysconfig.mkdir()
+        self.sysdata.mkdir()
+        system = self.sysconfig / 'mc.ini'
+        inherited = b'# native default\n[Midnight-Commander]\nuse_internal_edit=1\nskin=default\n'
+        system.write_bytes(inherited)
+        (self.sysdata / 'mc.ini').write_bytes(b'[Layout]\ncols=2\n')
+        self.assertIn('activated', self.refresh())
+        self.assertEqual(self.config.read_bytes(), inherited.replace(b'skin=default', b'skin=dotfiles-catppuccin'))
+        self.assertEqual(system.read_bytes(), inherited)
+        self.assertFalse((self.home / '.dotfiles-backup').exists())
+        self.config.unlink()
+        system.unlink()
+        self.assertIn('activated', self.refresh())
+        self.assertIn(b'cols=2\n', self.config.read_bytes())
+        self.config.unlink()
+        (self.sysdata / 'mc.ini').unlink()
+        self.sysconfig.chmod(0o777)
+        self.assertIn('defaults could not be verified', self.refresh())
+        self.assertFalse(self.config.exists())
+        self.sysconfig.chmod(0o755)
+        self.assertIn('activated', self.refresh())
+        self.assertEqual(self.config.read_bytes(), b'[Midnight-Commander]\nskin=dotfiles-catppuccin\n')
+
+
 class ItermScriptEnvironment(IsolatedTest):
     def wheel(self, name, body, dependency=''):
         directory = self.fixtures / 'wheels'
@@ -1301,7 +1604,7 @@ class FakeProfile:
 class ItermProfiles(IsolatedTest):
     def setUp(self):
         super().setUp()
-        self.cache = self.xdg / 'cache/dotfiles'
+        self.themes = self.xdg / 'data/dotfiles/themes'
         self.connection = SimpleNamespace(writes=[], fail=None, ignore=None, rollback_fail=None)
         self.parent = FakeProfile(self.connection, 'guid-1', 'Default')
         self.backup = FakeProfile(self.connection, 'guid-2', 'Local')
@@ -1330,7 +1633,7 @@ class ItermProfiles(IsolatedTest):
         args = dict(profile=[], guid=[], all=False, list=False, dry_run=False)
         args.update(options)
         with redirect_stdout(self.output), redirect_stderr(self.output):
-            asyncio.run(profiles.process(self.connection, argparse.Namespace(**args), self.cache, 'curl'))
+            asyncio.run(profiles.process(self.connection, argparse.Namespace(**args), self.themes, 'curl'))
 
     def test_read_only_and_unsupported_targets_never_acquire_or_write(self):
         with self.acquire as fetch:
@@ -1346,7 +1649,7 @@ class ItermProfiles(IsolatedTest):
                     self.invoke(**options)
             fetch.assert_not_called()
         self.assertFalse(self.connection.writes)
-        self.assertFalse(self.cache.exists())
+        self.assertFalse(self.themes.exists())
 
     def test_explicit_apply_verifies_core_colors_and_repeat_is_noop(self):
         before = [profile.data.copy() for profile in self.connection.items]
@@ -1489,7 +1792,7 @@ class ItermProfiles(IsolatedTest):
                 await callback(connection)
 
         sdk = sys.modules['iterm2']
-        preset_path = self.cache / 'themes/iterm2' / assets.ITERM_FILENAME
+        preset_path = self.themes / assets.ITERM_PRESET_PATH
 
         def pgrep(arguments, **kwargs):
             return SimpleNamespace(returncode=0 if arguments == ITERM_PGREP else 1)

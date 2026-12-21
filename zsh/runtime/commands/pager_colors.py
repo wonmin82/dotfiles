@@ -13,7 +13,7 @@ import time
 from theme_assets import (DELTA_FEATURE_PATH, DELTA_THEME, MAX_BYTES, ThemeError, absolute,
                           cached, canonical_home, delta_accepts, delta_arguments, delta_has_mocha,
                           fingerprint, home_relative, isolated_probe_env, probe, publish, theme_cache,
-                          xdg_cache_home)
+                          theme_data, xdg_cache_home)
 
 
 CAPABILITY_SCHEMA = 2
@@ -142,13 +142,13 @@ def delta_functional():
     return tuple(f'--{name}' if value else f'--{name}=false' for name, value in sorted(flags.items()))
 
 
-def delta_colors(target, arguments, cache):
+def delta_colors(target, arguments, home):
     if arguments not in ([], ['--color-only']):
         return []
     functional = delta_functional()
     if functional is None:
         return []
-    asset = cached(cache / DELTA_FEATURE_PATH)
+    asset = cached(theme_data(home) / DELTA_FEATURE_PATH)
     if asset is None:
         return []
     color_only = bool(arguments)
@@ -162,7 +162,8 @@ def delta_colors(target, arguments, cache):
 
     mode = 'delta-filter' if color_only else 'delta-pager'
     context = (target, hashlib.sha256(asset).hexdigest(), functional)
-    return options if capability(cache / 'capabilities' / (mode + '.json'), context, check) else []
+    path = theme_cache(home) / 'capabilities' / (mode + '.json')
+    return options if capability(path, context, check) else []
 
 
 def bat_rendering(arguments):
@@ -331,9 +332,8 @@ def plan(argv):
         if target is None or target[0] != selected:
             return 1
         home = canonical_home()
-        cache = theme_cache(home)
-        options = (delta_colors(target, arguments, cache) if name == 'delta' else
-                   bat_colors(name, target, arguments, home, cache))
+        options = (delta_colors(target, arguments, home) if name == 'delta' else
+                   bat_colors(name, target, arguments, home, theme_cache(home)))
         if not options or installed_executable(name) != target:
             return 1
     except (KeyError, OSError, ValueError, RuntimeError):

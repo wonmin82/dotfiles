@@ -119,6 +119,8 @@ def benchmark(fixture, args, helper, cache, run, cases):
                                     cwd=ROOT, env=fixture.env, timeout=8)
             for path in paths
         ]
+        if b'theme_data' not in sources['baseline'][1]:
+            assets.publish(cache / 'themes' / assets.DELTA_FEATURE_PATH, FEATURE)
     trace = fixture.fixtures / 'probe-counts'
     instrumentation = textwrap.dedent('''
 
@@ -233,8 +235,11 @@ def exercise(fixture, args):
     bat_config.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / 'common/.config/bat/config', bat_config)
     env['XDG_CACHE_HOME'] = str(fixture.xdg / "cache 'space' #[]")
+    env['XDG_DATA_HOME'] = str(fixture.xdg / "data 'space' #[]")
     cache = Path(env['XDG_CACHE_HOME']) / 'dotfiles'
-    assets.publish(cache / assets.DELTA_FEATURE_PATH, FEATURE)
+    themes = Path(env['XDG_DATA_HOME']) / 'dotfiles/themes'
+    feature_path = themes / assets.DELTA_FEATURE_PATH
+    assets.publish(feature_path, FEATURE)
 
     def run(argv, data=None, *, timeout=9, **overrides):
         return subprocess.run(argv, input=data, cwd=repo, env=dict(env, **overrides),
@@ -255,10 +260,10 @@ def exercise(fixture, args):
     verify_pagers(helper, repo, env, trace, FEATURE)
     if args.official_asset:
         feature = assets.delta_feature(str(fixture.bin / 'git'), args.official_asset.read_bytes())
-        assets.publish(cache / assets.DELTA_FEATURE_PATH, feature)
+        assets.publish(feature_path, feature)
         verify_pagers(helper, repo, env, trace, feature)
         print(f'Official delta asset verified with {len(assets.delta_arguments(feature))} options')
-        assets.publish(cache / assets.DELTA_FEATURE_PATH, FEATURE)
+        assets.publish(feature_path, FEATURE)
     pager_cache = cache / 'capabilities/delta-pager.json'
     assert b'true' in pager_cache.read_bytes(), 'real pager did not support the candidate'
 
@@ -358,7 +363,7 @@ def exercise(fixture, args):
     manual = run(['bat', '--theme=Catppuccin Mocha', *bat_args])
     for mode in ('bat', 'batcat', 'bat-preview'):
         assert run(['/bin/sh', str(helper), mode, *bat_args]) == manual
-    theme_files = snapshot_tree(cache / 'themes')
+    theme_files = snapshot_tree(themes)
     records = cache / 'capabilities'
     observations = {'delta-pager.json', 'delta-filter.json', 'bat.json', 'batcat.json'}
     assert {path.name for path in records.iterdir()} == observations
@@ -368,16 +373,38 @@ def exercise(fixture, args):
     regenerated = snapshot_tree(records)
     assert json.loads((records / 'bat.json').read_bytes())['compatible'] is True
     del regenerated[Path('bat.json')]
-    assert regenerated == other_records and snapshot_tree(cache / 'themes') == theme_files
+    assert regenerated == other_records and snapshot_tree(themes) == theme_files
+
+    # Clearing the observations must leave the data intact. Recheck only the
+    # next actual tool invocation and preserve original output if data is unsafe.
+    for data_file in (themes / 'vivid/ls-colors', themes / assets.ITERM_PRESET_PATH,
+                      home / '.atuin/themes' / assets.ATUIN_FILENAME,
+                      Path(env['XDG_DATA_HOME']) / 'mc/skins' / (assets.MC_NAME + '.ini')):
+        assets.publish(data_file, b'unchanged consumer data fixture\n')
+    consumer_files = (snapshot_tree(themes), snapshot_tree(home / '.atuin'),
+                      snapshot_tree(Path(env['XDG_DATA_HOME']) / 'mc'))
+    shutil.rmtree(records)
+    assert run(invocation, diff) == processed
+    assert {path.name for path in records.iterdir()} == {'delta-filter.json'}
+    assert consumer_files == (snapshot_tree(themes), snapshot_tree(home / '.atuin'),
+                              snapshot_tree(Path(env['XDG_DATA_HOME']) / 'mc'))
+    evidence = json.loads((records / 'delta-filter.json').read_bytes())
+    assert evidence['compatible']
+    assets.publish(feature_path, FEATURE.replace(b'#123456', b'#122233'))
+    assert run(invocation, diff) != processed
+    assert json.loads((records / 'delta-filter.json').read_bytes())['identity'] != evidence['identity']
+    assets.publish(feature_path, FEATURE)
 
     default = home / '.cache/dotfiles'
-    assets.publish(default / assets.DELTA_FEATURE_PATH, FEATURE)
+    default_themes = home / '.local/share/dotfiles/themes'
+    assets.publish(default_themes / assets.DELTA_FEATURE_PATH, FEATURE)
     for value in ('', 'relative'):
-        assert run(invocation, diff, XDG_CACHE_HOME=value) == processed
+        assert run(invocation, diff, XDG_CACHE_HOME=value, XDG_DATA_HOME=value) == processed
         assert run(['/bin/sh', str(helper), 'bat-preview', *bat_args], XDG_CACHE_HOME=value) == manual
     alias = fixture.root / "home alias"
     alias.symlink_to(home, target_is_directory=True)
-    assert run(invocation, diff, HOME=str(alias), XDG_CACHE_HOME=str(alias / '.cache')) == processed
+    assert run(invocation, diff, HOME=str(alias), XDG_CACHE_HOME=str(alias / '.cache'),
+               XDG_DATA_HOME=str(alias / '.local/share')) == processed
     unsafe = fixture.xdg / 'unsafe'
     unsafe.mkdir()
     unsafe.chmod(0o777)
@@ -385,6 +412,8 @@ def exercise(fixture, args):
     assert run(invocation, diff, XDG_CACHE_HOME=str(unsafe)) == run(['delta', '--color-only'], diff)
     assert run(['/bin/sh', str(helper), 'bat-preview', *bat_args],
                XDG_CACHE_HOME=str(unsafe)) == run(['bat', *bat_args])
+    assert run(invocation, diff, XDG_DATA_HOME=str(unsafe)) == run(['delta', '--color-only'], diff)
+    assert run(['/bin/sh', str(helper), 'bat-preview', *bat_args], XDG_DATA_HOME=str(unsafe)) == manual
     assert snapshot_tree(default) == before and not list(unsafe.iterdir())
     assert not Path(env['ZSHDATADIR']).exists()
     plain = run(['bat', *bat_args], BAT_THEME='TwoDark')

@@ -3,7 +3,7 @@
 Dotfiles uses Catppuccin Mocha and Mauve where the application has an accent.
 Install the updated configuration with the usual Dotfiles installer. Preview
 with `--dry-run --verbose` and review any differing files before using
-`--force`. Installation creates no theme cache and retrieves no themes.
+`--force`. Theme preparation and capability checks happen after installation.
 The [software inventory](software.md) lists optional tools and compatibility.
 
 ## Helper and cache locations
@@ -14,33 +14,43 @@ the applicable Git and Zsh scopes. The macOS Zsh scope also installs
 `iterm2_apply_colors.py`. The integrations invoke them through Python or
 `/bin/sh` using their installed paths.
 
-Theme data and capability evidence share a lazily created cache. With the
-default environment it contains these files.
+Prepared Dotfiles themes and regenerable capability evidence have independent
+roots. MC and Atuin use their own native theme directories.
 
 ```text
-~/.cache/dotfiles/
-├── themes/
+~/.local/share/
+├── dotfiles/themes/
 │   ├── vivid/ls-colors
 │   ├── delta/catppuccin-mocha.gitconfig
 │   └── iterm2/catppuccin-mocha.itermcolors
-└── capabilities/
-    ├── delta-pager.json
-    ├── delta-filter.json
-    ├── bat.json
-    └── batcat.json
+└── mc/skins/dotfiles-catppuccin.ini
+
+~/.cache/dotfiles/capabilities/
+├── delta-pager.json
+├── delta-filter.json
+├── bat.json
+└── batcat.json
 ```
 
-Set and export `XDG_CACHE_HOME` to a protected absolute directory to use
-`$XDG_CACHE_HOME/dotfiles`. Export it from a parent environment shared by
-Zsh, Git and any preview processes that need to use the same files. An
-unset, empty or relative value uses `$HOME/.cache`. With an unsafe absolute
-value, refresh reports a failure and automatic readers use their normal
-fallback. A verified HOME alias is supported. `ZSHDATADIR` continues to
-hold Zsh history, completions and plugin data.
+Export `XDG_DATA_HOME` and `XDG_CACHE_HOME` from the parent environment shared
+by Zsh, Git and preview processes to use protected absolute custom paths.
+Unset, empty or relative values use `$HOME/.local/share` and `$HOME/.cache`,
+respectively. An unsafe absolute path causes the applicable refresh to report
+a failure or the reader to use its existing fallback. A verified HOME alias
+is supported. `ZSHDATADIR` continues to hold Zsh history, completions and
+plugin data.
 
-Explicit refresh, eligible iTerm2 apply and the first eligible capability
-check create their respective cache entries. Installation, ordinary Zsh
-startup and read-only inspection do not create them.
+Explicit refresh and eligible iTerm2 apply prepare their respective data files.
+The first eligible pager, filter or bat invocation records capability evidence.
+Clearing only `dotfiles/capabilities/` prompts new eligible checks and preserves
+prepared themes and native selections. Clearing uv's own cache separately may
+require `iterm2-apply-colors --setup`.
+
+For an earlier trial installation, install the updated Dotfiles normally, open
+a fresh Zsh, run `update-themes` and verify the new paths and theme selection.
+Earlier `$XDG_CACHE_HOME/dotfiles/themes/` files stay where they are. Review and
+remove those copies manually if desired. Readers use the new data path and the
+usual application fallback if preparation fails.
 
 ## Prepare and refresh
 
@@ -56,10 +66,11 @@ executable on PATH or select an existing direct installation.
 | Command | Effect |
 | --- | --- |
 | `update-lscolors` | Generate both vivid color depths locally, without network access |
-| `update-themes` | Refresh applicable iTerm2, Atuin and delta assets independently, then run `update-lscolors` once |
+| `update-themes` | Refresh applicable iTerm2, Atuin, delta and MC assets independently, then run `update-lscolors` once |
 | `update-themes iterm2` | Refresh the validated preset when iTerm2 is installed in an Applications directory or running locally on macOS |
 | `update-themes atuin` | Prepare the managed TOML and select it in an eligible Atuin configuration |
 | `update-themes delta` | Prepare the validated Mocha feature for use with supported delta |
+| `update-themes mc` | Prepare the native Catppuccin skin and activate it in eligible MC settings |
 
 The commands run in interactive Dotfiles Zsh. Standalone updates report updated,
 unchanged, skipped or failed targets. A failed refresh returns a nonzero status
@@ -186,8 +197,8 @@ the touched colors. Concurrent changes can limit recovery. Check the affected
 profiles when recovery reports a failure. You can export a previous preset
 from the profile's Colors settings and reapply it if needed.
 
-For manual setup, import the cached
-`~/.cache/dotfiles/themes/iterm2/catppuccin-mocha.itermcolors` by default
+For manual setup, import the prepared
+`~/.local/share/dotfiles/themes/iterm2/catppuccin-mocha.itermcolors` by default
 or the official Mocha file in **Settings → Profiles → Colors → Color Presets**,
 then select it for the intended profile or mode. Theme refresh only prepares
 the preset. The existing `itp` command still switches session profiles.
@@ -316,13 +327,47 @@ export DOTFILES_BAT_THEME_MODE=off
 Unknown values also leave application behavior unchanged. To resume automatic
 selection, unset the corresponding variable or use `auto`.
 
-## Manual terminal and file manager themes
+## Midnight Commander skin
+
+Exit MC and run `update-themes mc`. Dotfiles asks the installed MC to report
+its paths in an isolated diagnostic environment, accounting for exported XDG
+paths and `MC_PROFILE_ROOT`. It validates the official ANSI skin and writes the
+single managed `dotfiles-catppuccin.ini` to the native skin directory. The usual
+location is `~/.local/share/mc/skins/`. MC uses your terminal's ANSI palette and
+can display the skin with other palettes as well. Dotfiles reports preparation
+and activation separately and preserves edited or conflicting files.
+
+Both refresh forms select the skin when the native `[Midnight-Commander]`
+section has no `skin` entry. The explicit MC target also replaces `skin=default`.
+An all-target refresh preserves an explicit `default`. Both forms preserve
+another selected skin and any exported `MC_SKIN`, including an empty value.
+MC still gives `-S` or `--skin` priority over `MC_SKIN` and the native ini.
+
+Activation changes only the selected entry in the user's native `ini`, normally
+`~/.config/mc/ini`. It verifies a backup of an existing file under
+`~/.dotfiles-backup/` before replacement. For a missing ini, automatic selection
+requires verifiable defaults. For recognized MC 4.8.24–4.8.33 builds, Dotfiles
+checks `mc.ini` in the two reported system directories in MC's search order.
+It copies a protected effective file, or creates a minimal ini when both
+verify as absent. An unverified system path defers selection. The system files
+remain available to MC. Other releases can still refresh the skin and activate
+it in an existing eligible ini.
+
+MC can save its settings on exit. If a running instance is detected, close it
+and retry. If process detection is unavailable or native paths or settings are
+ambiguous, select `dotfiles-catppuccin` in MC's **Options → Appearance**, or
+use `mc -S dotfiles-catppuccin` for an individual run after skin preparation.
+Choose `default` in that menu to return to native defaults, or use `manifest.txt`
+in the verified backup to restore a prior ini. Process checks and identity
+revalidation narrow the window for concurrent changes. MC can still start or
+save settings after the final check. The directory-changing Zsh wrapper uses
+the same native invocation and arguments as before.
+[Official Catppuccin skin](https://github.com/catppuccin/mc) ·
+[MC manual](https://source.midnight-commander.org/man/mc.html)
+
+## Manual terminal themes
 
 - In GNOME Terminal, choose a profile and set the Mocha palette in that profile's
   Colors settings using the Catppuccin palette reference.
   [GNOME Terminal colors](https://help.gnome.org/users/gnome-terminal/stable/app-colors.html)
   · [Catppuccin palette](https://catppuccin.com/palette/)
-- In Midnight Commander, follow the upstream skin instructions and select the
-  skin in MC after checking the terminal supports the intended colors. The
-  existing Dotfiles MC wrapper continues to handle directory changes.
-  [Catppuccin for Midnight Commander](https://github.com/catppuccin/mc)

@@ -278,9 +278,13 @@ fi
                 self.assertLess(max(map(targets.index, declared)), min(targets.index(str(path)) for path in startup))
                 self.assertEqual(targets[-1], str(self.home / '.zshenv'))
                 self.assertEqual(snapshot_tree(self.home), before)
+                self.assertFalse((self.xdg / 'data').exists())
+                self.assertFalse((self.xdg / 'cache').exists())
 
         self.simulate_platform('Linux')
         self.run_installer('zsh')
+        self.assertFalse((self.xdg / 'data').exists())
+        self.assertFalse((self.xdg / 'cache').exists())
         for path in runtime_files - macos_modules:
             self.assert_file_matches(path, f'zsh/runtime/{path.relative_to(runtime)}')
         for path, source in shared.items():

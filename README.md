@@ -152,10 +152,13 @@ write access. Ubuntu system files use root ownership, the root group and mode
 The shared Git configuration reads `~/.gitconfig.local` last. Review any
 pre-existing contents before updating the managed Git file. Git-only
 installation includes private pager helpers in `~/.local/libexec/dotfiles/`.
-Theme data and capability evidence are generated as needed under
-`${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles`. Export a protected absolute
-`XDG_CACHE_HOME` to share a custom cache between Git and Zsh. See the
-[theme guide](docs/themes.md) for preparation, activation and opt-out.
+Prepared vivid, delta and iTerm2 theme files live under
+`${XDG_DATA_HOME:-$HOME/.local/share}/dotfiles/themes`. The delta and bat
+capability records live under `${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/capabilities`.
+Export protected absolute XDG paths to share custom locations between Git and
+Zsh. `update-themes` refreshes applicable themes, and `update-themes mc` prepares
+and selects the Midnight Commander skin in eligible native configurations.
+[Theme preparation, activation and opt-out](docs/themes.md)
 
 The Zsh and macOS installers manage the Atuin TOML and bat options. On
 Liquidprompt platforms they also manage `${XDG_CONFIG_HOME:-$HOME/.config}/liquidpromptrc`,

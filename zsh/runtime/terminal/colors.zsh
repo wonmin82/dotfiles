@@ -184,17 +184,17 @@ function __dotfiles_read_ls_colors()
 
 function __dotfiles_finalize_ls_colors()
 {
-	local REPLY cache=$HOME/.cache
-	# Match the environment inherited by the refresh and pager processes.
-	if [[ ${(t)XDG_CACHE_HOME} == *-export* && $XDG_CACHE_HOME == /* ]]; then
-		cache=$XDG_CACHE_HOME
+	local REPLY data=$HOME/.local/share
+	# Match the environment inherited by the refresh process.
+	if [[ ${(t)XDG_DATA_HOME} == *-export* && $XDG_DATA_HOME == /* ]]; then
+		data=$XDG_DATA_HOME
 	fi
-	cache=${cache%/}/dotfiles/themes/vivid/ls-colors
+	data=${data%/}/dotfiles/themes/vivid/ls-colors
 	if [[ ${_dotfiles_ls_colors_preserve-} != 1 &&
 	      ${DOTFILES_LS_COLORS_MODE-} != preserve && ${_dotfiles_ls_colors_local-} != 1 &&
 	      ${LS_COLORS-x} != '' ]] && (( ${terminfo[colors]:-0} >= 256 )) &&
-			[[ -f $cache ]] && __dotfiles_theme_tool vivid; then
-		__dotfiles_read_ls_colors "$cache" || :
+			[[ -f $data ]] && __dotfiles_theme_tool vivid; then
+		__dotfiles_read_ls_colors "$data" || :
 	fi
 	unset _dotfiles_ls_colors_preserve _dotfiles_ls_colors_local
 	# Leave the command-completion workaround and specialized styles in place.

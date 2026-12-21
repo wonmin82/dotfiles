@@ -395,15 +395,15 @@ Antidote manages `trapd00r/LS_COLORS` through `install-plugins` and `update-plug
 regardless of the maintenance terminal. Normal shell startup does not download
 the repository. A compatible loader sources its upstream `lscolors.sh` before
 completion color setup when the current terminal's terminfo reports at least
-256 colors. After optional PATH setup, the shell chooses the available vivid
-cache or keeps the fallback and updates ordinary completion colors. With
+256 colors. After optional PATH setup, the shell reads the prepared vivid
+data or keeps the fallback and updates ordinary completion colors. With
 fewer or unknown colors, the shell keeps any inherited `LS_COLORS` value.
 
 After installing the updated dotfiles, run `install-plugins && exec zsh` to
 rebuild an older loader. `update-plugins` maintains the fallback checkout.
 `update-lscolors` prepares both vivid modes in
-`~/.cache/dotfiles/themes/vivid/ls-colors` by default. The reader and refresh
-use the same exported `XDG_CACHE_HOME` when it names a protected absolute
+`~/.local/share/dotfiles/themes/vivid/ls-colors` by default. The reader and refresh
+use the same exported `XDG_DATA_HOME` when it names a protected absolute
 directory. Vivid availability does not require rebuilding the loader.
 Private theme helpers are installed under `~/.local/libexec/dotfiles/`.
 [Theme preparation and cache paths](../docs/themes.md#helper-and-cache-locations)
@@ -1192,6 +1192,13 @@ characters. It returns the wrapper's status. A failed wrapper is not retried, an
 detected only where they are visible. The function does not lock Kervlo.
 After installing MC for the first time, open a new interactive shell to get
 the function.
+
+Run `update-themes mc` with MC closed to prepare the official Catppuccin ANSI
+skin and select it in eligible native configurations. A standalone MC refresh
+can replace an explicit `skin=default`. The all-target refresh preserves it.
+Custom skins and exported `MC_SKIN` retain their existing priority. The
+default skin file is `~/.local/share/mc/skins/dotfiles-catppuccin.ini`.
+[Native MC settings, fallback and recovery](../docs/themes.md#midnight-commander-skin)
 
 ## Optional CLI tools
 

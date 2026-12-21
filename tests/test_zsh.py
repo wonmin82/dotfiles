@@ -2050,7 +2050,7 @@ source "$ZDOTDIR/.zshrc" && LS_COLORS=child command zsh -dic '[[ $LS_COLORS == "
     def test_vivid_refresh_fallback_and_post_mise_selection(self):
         self.mock_antidote()
         (self.bin / 'python3').symlink_to(sys.executable)
-        cache = self.xdg / 'cache/dotfiles/themes/vivid/ls-colors'
+        cache = self.xdg / 'data/dotfiles/themes/vivid/ls-colors'
         local_config = self.home / '.zshenv.local'
         local_config.write_text("""
 builtin zmodload -Fa zsh/terminfo -p:terminfo
@@ -2157,7 +2157,7 @@ zstyle -a ':completion:x:y:-command-:anything' list-colors command_style || exit
         self.assertEqual(trace.read_bytes(), previous_calls)
 
     def test_ls_colors_cache_path_policy(self):
-        data = self.home / "cache 'override' #[]"
+        data = self.home / "data 'override' #[]"
         relative = 'dotfiles/themes/vivid/ls-colors'
         cache = data / relative
         cache.parent.mkdir(parents=True)
@@ -2184,17 +2184,21 @@ zstyle -a ':completion:x:y:-command-:anything' list-colors command_style || exit
         unsafe = self.home / 'unsafe'
         shutil.copytree(data, unsafe / data.name)
         unsafe.chmod(0o777)
-        external = self.xdg / 'external cache'
+        external = self.xdg / 'external data'
         shutil.copytree(data, external)
         shutil.copytree(data, self.home / '.cache')
+        self.env['XDG_CACHE_HOME'] = str(self.home / '.cache')
+        legacy = self.home / '.cache' / relative
+        legacy_before = snapshot_tree(legacy.parent)
+        shutil.copytree(data, self.home / '.local/share')
         shell = '''
 source "$1"
 builtin zmodload -Fa zsh/terminfo -p:terminfo
 typeset -gA terminfo=(colors 256)
 ZSHDATADIR=$HOME/unrelated-zsh-data
-if [[ -n $TEST_SHELL_CACHE ]]; then
-    typeset +x XDG_CACHE_HOME
-    XDG_CACHE_HOME=$TEST_SHELL_CACHE
+if [[ -n $TEST_SHELL_DATA ]]; then
+    typeset +x XDG_DATA_HOME
+    XDG_DATA_HOME=$TEST_SHELL_DATA
 fi
 LS_COLORS=di=33
 if [[ -n $TEST_FOREIGN ]]; then
@@ -2210,12 +2214,12 @@ __dotfiles_finalize_ls_colors
 print -r -- "$LS_COLORS"
 '''
 
-        def expect(location, value, *, home=self.home, foreign='', shell_cache=''):
-            self.env.update(HOME=str(home), TEST_FOREIGN=str(foreign), TEST_SHELL_CACHE=shell_cache)
+        def expect(location, value, *, home=self.home, foreign='', shell_data=''):
+            self.env.update(HOME=str(home), TEST_FOREIGN=str(foreign), TEST_SHELL_DATA=shell_data)
             if location is None:
-                self.env.pop('XDG_CACHE_HOME', None)
+                self.env.pop('XDG_DATA_HOME', None)
             else:
-                self.env['XDG_CACHE_HOME'] = str(location)
+                self.env['XDG_DATA_HOME'] = str(location)
             result = self.run_command([self.zsh, '-dfc', shell, 'cache',
                                        str(ROOT / 'zsh/runtime/terminal/colors.zsh')])
             self.assertEqual(result.stdout.strip(), value)
@@ -2228,7 +2232,10 @@ print -r -- "$LS_COLORS"
         expect(external, 'di=0;38;5;123')
         for location in (None, '', 'relative'):
             expect(location, 'di=0;38;5;123')
-        expect(None, 'di=0;38;5;123', shell_cache=str(cache_alias))
+        expect(None, 'di=0;38;5;123', shell_data=str(cache_alias))
+        (self.home / '.local/share' / relative).unlink()
+        expect(None, 'di=33')
+        self.assertEqual(snapshot_tree(legacy.parent), legacy_before)
         for location in (middle / data.name, self.home / 'data-alias', cache_alias,
                          unsafe / data.name, str(unsafe / '..' / data.name), f'/{data}'):
             with self.subTest(path=location):
@@ -2249,7 +2256,7 @@ print -r -- "$LS_COLORS"
         self.assertEqual(cache.read_bytes(), content)
 
     def test_ls_colors_sysopen_compatibility(self):
-        cache = self.xdg / 'cache/dotfiles/themes/vivid/ls-colors'
+        cache = self.xdg / 'data/dotfiles/themes/vivid/ls-colors'
         cache.parent.mkdir(parents=True)
         rgb, indexed = 'di=0;38;2;1;2;3', 'di=0;38;5;123'
         content = f'dotfiles vivid catppuccin-mocha v1\n24-bit {rgb}\n8-bit {indexed}\n'.encode()
@@ -2388,10 +2395,11 @@ function __dotfiles_refresh_theme() {
 }
 """
         self.env.update(TEST_THEME_FAILURE='atuin', TEST_THEME_STATUS='73')
-        targets = ('iterm2', 'atuin', 'delta', 'lscolors')
+        targets = ('iterm2', 'atuin', 'delta', 'mc', 'lscolors')
         self.run_maintenance('update-themes', setup=setup, code=1,
-                             calls=(*targets, 'update-themes: 1 of 4 targets failed.'))
+                             calls=(*targets, 'update-themes: 1 of 5 targets failed.'))
         self.run_maintenance('update-themes', 'atuin', setup=setup, code=73, calls=('atuin',))
+        self.run_maintenance('update-themes', 'mc', setup=setup, calls=('mc',))
         self.run_maintenance('update-lscolors', setup=setup, calls=('lscolors',))
         self.run_maintenance('update-themes', 'lscolors', setup=setup, code=2)
         diagnostics = self.run_maintenance('update-user', setup=setup,
@@ -2405,6 +2413,39 @@ function __dotfiles_refresh_theme() {
         self.env['TEST_THEME_STATUS'] = '73'
         self.run_maintenance('update-user', setup=setup + '\nfunction clean-system() { return 81; }\n',
                              code=81, calls=(*USER_UPDATE_CALLS, *targets))
+
+    def test_mc_refresh_selects_direct_tool_and_passes_intent_only_on_request(self):
+        self.isolate_maintenance()
+        direct = self.mock_command('mc', 'exit 77')
+        mise = self.mock_command('mise', 'exit 88')
+        shims = self.work / 'shims'
+        shims.mkdir()
+        (shims / 'mc').symlink_to(mise)
+        other = self.work / 'other'
+        other.mkdir()
+        os.link(mise, other / 'mc')
+        self.env.update(TEST_MC_SHIMS=str(shims), TEST_MC_OTHER=str(other), TEST_MC_DIRECT=str(direct))
+        self.mock_command('python3', r'''
+if [[ $* == '-IB -c '* ]]; then exit 0; fi
+[[ $MISE_AUTO_INSTALL == false && $MISE_OFFLINE == true ]]
+[[ $3 == mc && $4 == --tool && $5 == "$TEST_MC_DIRECT" ]]
+printf 'mc intent <%s>\n' "${10-}"
+''')
+        setup = '''
+path=("$TEST_MC_SHIMS" "$TEST_MC_OTHER" $path)
+function update-lscolors() { print -r -- lscolors; }
+functions[fixture_refresh]=$functions[__dotfiles_refresh_theme]
+__dotfiles_refresh_theme() {
+    if [[ $1 == mc ]]; then fixture_refresh "$@"; else print -r -- "$1"; fi
+}
+'''
+        self.run_maintenance('update-themes', 'mc', setup=setup, calls=('mc intent <--mc-explicit>',))
+        self.run_maintenance('update-themes', setup=setup,
+                             calls=('iterm2', 'atuin', 'delta', 'mc intent <>', 'lscolors',
+                                    'update-themes: 0 of 5 targets failed.'))
+        direct.unlink()
+        self.run_maintenance('update-themes', 'mc', setup=setup,
+                             calls=('mc: skipped: installed executable unavailable',))
 
     def test_invalid_lscolors_targets_keep_the_published_loader(self):
         self.mock_antidote()
