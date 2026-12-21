@@ -4215,10 +4215,16 @@ mise-status | sed -n '/^  precmd: dotfiles/p'
         self.work = self.mise_project(self.work / 'one', root)
         other = self.mise_project(self.work.parent / 'two', root)
         setup = self.home / '.zshenv.local'
-        for damage, event in (
-            ('chpwd_functions+=(_mise_hook_chpwd __dotfiles_mise_after)', 'precmd'),
-            ('precmd_functions+=(_mise_hook_precmd __dotfiles_mise_after)', 'chpwd'),
-            ('unfunction _mise_hook_chpwd; chpwd_functions+=(__dotfiles_mise_after)', 'precmd'),
+        for damage, event, boundary, recovered_boundary, initial_record, next_record in (
+            ('chpwd_functions+=(_mise_hook_chpwd __dotfiles_mise_after)',
+             'precmd', 'partial', 'verified', 'fixture', 'fixture-new-update'),
+            ('precmd_functions+=(_mise_hook_precmd __dotfiles_mise_after)',
+             'chpwd', 'partial', 'verified', 'fixture', 'fixture'),
+            ('unfunction _mise_hook_chpwd; chpwd_functions+=(__dotfiles_mise_after); unset __MISE_DIFF',
+             'precmd', 'partial', 'partial', 'empty', 'fixture-new-update'),
+            ('precmd_functions+=(_mise_hook_precmd __dotfiles_mise_after); '
+             'chpwd_functions+=(_mise_hook_chpwd __dotfiles_mise_after); export __MISE_DIFF=',
+             'precmd', 'unavailable', 'verified', 'empty', 'fixture-new-update'),
         ):
             with self.subTest(damage=damage):
                 for directory in (self.work, other):
@@ -4229,39 +4235,115 @@ mise-status | sed -n '/^  precmd: dotfiles/p'
                 result = self.run_command([self.zsh, '-dic', PROMPT + r'''
 show() {
     local boundary=$(mise-status | sed -n 's/^update boundary: //p')
-    print -r -- "$1 $boundary $_dotfiles_mise[natives] $_dotfiles_mise[discovery] ${_comps[zig]-none} ${_comps[native-tool]-none} ${_comps[user-tool]-none}"
+    local baseline=none
+    (( ! ${+_dotfiles_mise[native_baseline]} )) || baseline=${_dotfiles_mise[native_baseline]:-empty}
+    print -r -- "$1 $boundary $_dotfiles_mise[natives] $_dotfiles_mise[discovery] ${_comps[zig]-none} ${_comps[native-tool]-none} ${_comps[user-tool]-none} $baseline ${__MISE_DIFF:-empty}"
 }
 compdef _files user-tool
 show startup
 print -r -- native-tool >| "$2/.fixture-native-comp"
 print -r -- native-tool >| .fixture-native-comp
+TEST_MISE_ENV_RECORD=ambiguous-update
 if [[ $1 == precmd ]]; then prompt; else cd "$2"; fi
 show ambiguous
 refresh-mise >/dev/null 2>&1; show refresh
 refresh-mise --force >/dev/null 2>&1; show forced
-functions[_mise_hook_chpwd]=$saved_chpwd
-precmd_functions=(_mise_hook_precmd)
+if [[ $4 == verified ]]; then
+    functions[_mise_hook_chpwd]=$saved_chpwd
+    precmd_functions=(_mise_hook_precmd)
+fi
 chpwd_functions=(_mise_hook_chpwd)
 refresh-mise >/dev/null 2>&1; show repaired
 prompt; show stale
 mise-status >| "$HOME/status"
 grep -Fxq '  native mise completions cannot be confirmed first, so package completions are off' "$HOME/status" || exit 73
-TEST_MISE_ENV_RECORD=fixture-new-update
+# Refresh alone cannot confirm a newly changed record or consume the
+# difference before an ordered observer gets a chance to check it.
+TEST_MISE_ENV_RECORD=$3
+__MISE_DIFF=$3
+mise-status >/dev/null; show inspected
+functions[_mise_hook_chpwd]=$saved_chpwd
+refresh-mise --force >/dev/null 2>&1; show awaiting
+external() { :; }
+precmd_functions=(external "${precmd_functions[@]}")
 prompt; show updated
-''', 'fixture', event, str(other)])
-                initial = 'pending' if event == 'precmd' else 'valid'
+functions[fixture_compdef]=$functions[compdef]
+compdef() {
+    [[ $1 != _zig ]] || (( ++registrations ))
+    fixture_compdef "$@"
+}
+typeset -i registrations=0
+prompt; prompt
+(( registrations == 0 )) || exit 74
+refresh-mise >/dev/null; show ready
+refresh-mise --force >/dev/null; show ready-forced
+''', 'fixture', event, str(other), next_record, recovered_boundary])
+                initial = 'pending' if event == 'precmd' and boundary == 'partial' else 'valid'
                 self.assertEqual(result.stdout.splitlines(), [
-                    f'startup partial pending {initial} none none _files',
-                    'ambiguous partial pending valid none _native_native-tool _files',
-                    'refresh partial pending valid none _native_native-tool _files',
-                    'forced partial pending valid none _native_native-tool _files',
-                    'repaired verified pending valid none _native_native-tool _files',
-                    'stale verified pending valid none _native_native-tool _files',
-                    'updated verified ready valid _zig _native_native-tool _files',
+                    f'startup {boundary} pending {initial} none none _files {initial_record} {initial_record}',
+                    f'ambiguous {boundary} pending valid none _native_native-tool _files {initial_record} ambiguous-update',
+                    f'refresh {boundary} pending valid none _native_native-tool _files {initial_record} ambiguous-update',
+                    f'forced {boundary} pending valid none _native_native-tool _files {initial_record} ambiguous-update',
+                    f'repaired {recovered_boundary} pending valid none _native_native-tool _files ambiguous-update ambiguous-update',
+                    f'stale {recovered_boundary} pending valid none _native_native-tool _files ambiguous-update ambiguous-update',
+                    f'inspected {recovered_boundary} pending valid none _native_native-tool _files ambiguous-update {next_record}',
+                    f'awaiting verified pending valid none _native_native-tool _files ambiguous-update {next_record}',
+                    f'updated verified ready valid _zig _native_native-tool _files none {next_record}',
+                    f'ready verified ready valid _zig _native_native-tool _files none {next_record}',
+                    f'ready-forced verified ready valid _zig _native_native-tool _files none {next_record}',
                 ])
-                self.assertEqual(len(self.mise_calls('ls')), 4)
+                self.assertEqual(len(self.mise_calls('ls')), 7)
                 self.assertEqual(self.mise_calls('completion'), [])
                 self.assertEqual(result.stderr, '')
+
+    def test_mise_automatic_repair_waits_for_new_native_evidence_in_a_pty(self):
+        self.mise_fixture('dispatch')
+        root = self.mise_install('fixture', '1.0', 'zig', 'native-tool', 'user-tool')
+        self.work = self.mise_project(self.work / 'one', root)
+        other = self.mise_project(self.work.parent / 'two', root)
+        (other / '.fixture-native-comp').write_text('native-tool')
+        self.env['TEST_MISE_OTHER'] = str(other)
+        (self.home / '.zshenv.local').write_text(
+            'eval "$(MISE_ACTIVATE_SHIMS=false mise activate zsh)"\n'
+            'chpwd_functions+=(_mise_hook_chpwd __dotfiles_mise_after)\n')
+        stages = self.home / 'evidence'
+        stages.touch()
+        (self.home / 'evidence.zsh').write_text(PROMPT + r'''
+show() {
+    local boundary=$(mise-status | sed -n 's/^update boundary: //p')
+    print -r -- "$1 $boundary $_dotfiles_mise[natives] ${_dotfiles_mise[native_baseline]-none} $__MISE_DIFF ${_comps[zig]-none} ${_comps[native-tool]-none} ${_comps[user-tool]-none} $(calls hook-env)" >> "$HOME/evidence"
+}
+compdef _files user-tool
+show initial
+TEST_MISE_ENV_RECORD=ambiguous-update
+cd "$TEST_MISE_OTHER"; show ambiguous
+chpwd_functions=(_mise_hook_chpwd)
+''')
+        tmux = self.tmux_server('mise-evidence')
+        self.run_command(tmux + ['new-session', '-d', '-s', 'evidence', '-x', '160', '-y', '35', self.zsh, '-d'])
+        for marker, command in (
+            ('repair', 'source "$HOME/evidence.zsh"'),
+            ('repeat', 'show repaired'),
+            ('update', 'show unchanged; TEST_MISE_ENV_RECORD=confirmed-update'),
+            ('done', 'show confirmed'),
+        ):
+            self.run_command(tmux + ['send-keys', '-t', 'evidence', '-l', command + f"; PS1='r09-{marker}> '"])
+            self.run_command(tmux + ['send-keys', '-t', 'evidence', 'Enter'])
+            self.tmux_wait(tmux, 'evidence', f'\nr09-{marker}>')
+        lines = [line.rsplit(' ', 1) for line in stages.read_text().splitlines()]
+        self.assertEqual([stage for stage, _ in lines], [
+            'initial partial pending fixture fixture none none _files',
+            'ambiguous partial pending fixture ambiguous-update none _native_native-tool _files',
+            'repaired verified pending ambiguous-update ambiguous-update none _native_native-tool _files',
+            'unchanged verified pending ambiguous-update ambiguous-update none _native_native-tool _files',
+            'confirmed verified ready none confirmed-update _zig _native_native-tool _files',
+        ])
+        first = int(lines[0][1])
+        # Two existing ambiguous chpwd callbacks ran. The next precmd
+        # skipped native work, although its after observer repaired chpwd.
+        self.assertEqual([int(count) - first for _, count in lines], [0, 2, 2, 3, 4])
+        self.assertEqual(len(self.mise_calls('ls')), 1)
+        self.assertEqual(self.mise_calls('completion'), [])
 
     def test_mise_executable_selection_requires_trusted_paths(self):
         self.mise_fixture()

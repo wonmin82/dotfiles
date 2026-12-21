@@ -14,8 +14,8 @@
 #     from (activation, DOTFILES_MISE_BIN or PATH), and why there is none.
 #   activation: none, dotfiles, existing, failed or inactive.
 #   wrapper: the activation's mise function when the executable was selected.
-#   native_baseline: the mise environment record seen while a pending
-#     activation has an incomplete boundary. An ordered observer needs
+#   native_baseline: the mise environment record at the last observation
+#     boundary for a pending incomplete activation. An ordered observer needs
 #     evidence of a subsequent native update before adding package completions.
 #   good: the base signature of the last successful discovery and the identity
 #     of the executable file that it ran, which a failed discovery must match
@@ -1148,9 +1148,15 @@ function __dotfiles_mise_hooks()
 {
 	emulate -L zsh
 	local event array modern hook native state detail snapshot
-	local -i index at before after count
+	local -i index at before after count observation_blocked=0
 	local -i before_defined=${+functions[__dotfiles_mise_before]} after_defined=${+functions[__dotfiles_mise_after]}
 	local -a entries
+	if (( ${+_dotfiles_mise[native_baseline]} )) &&
+			[[ $1 == (install|check) && $_dotfiles_mise[natives] == pending ]]; then
+		observation_blocked=$(( ${_dotfiles_mise_layout[precmd_unverified_after]:-0} ||
+			${_dotfiles_mise_layout[chpwd_unverified_after]:-0} ||
+			( ! ${_dotfiles_mise_layout[precmd_at]:-0} && ! ${_dotfiles_mise_layout[chpwd_at]:-0} ) ))
+	fi
 	REPLY=0
 	for event in precmd chpwd; do
 		array=${event}_functions modern=_mise_hook_$event
@@ -1251,6 +1257,15 @@ function __dotfiles_mise_hooks()
 			fi
 		fi
 	done
+	# Only discard evidence from a period without an unambiguous observer.
+	# Assess both events first, since either can still block observation.
+	if (( observation_blocked )) &&
+			(( ! ${_dotfiles_mise_layout[precmd_unverified_after]:-0} &&
+			   ! ${_dotfiles_mise_layout[chpwd_unverified_after]:-0} &&
+			   ( ${_dotfiles_mise_layout[precmd_at]:-0} || ${_dotfiles_mise_layout[chpwd_at]:-0} ) )) &&
+			[[ $_dotfiles_mise[native_baseline] != "${__MISE_DIFF-}" ]]; then
+		_dotfiles_mise[native_baseline]=${__MISE_DIFF-}
+	fi
 	[[ $1 != remove ]] || _dotfiles_mise_layout=()
 }
 

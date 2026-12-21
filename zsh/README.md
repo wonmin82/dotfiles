@@ -1099,9 +1099,13 @@ When an incomplete boundary leaves native completion precedence unconfirmed,
 dotfiles waits for a changed mise environment record at an observer that can
 only run after the native callback. An ambiguous event that still contains an
 after observer can prevent this confirmation. `refresh-mise` can restore
-placement, after which a subsequent native update can enable package
-completions. A fresh interactive session also restores the normal activation
-path. Existing native and user completions keep precedence.
+placement. When that restores reliable observation, dotfiles uses the
+environment record at recovery as its reference. A later native update that
+changes the record can enable package completions. A skipped hook or a
+successful hook with an identical record leaves them pending. The `--force`
+option still registers owned completions again where possible and follows the
+same evidence requirement. A fresh interactive session also restores the
+normal activation path. Existing native and user completions keep precedence.
 
 A requested package completion that could not be added is one that
 `compaudit` rejects with its directory, a file that everyone can write, that
