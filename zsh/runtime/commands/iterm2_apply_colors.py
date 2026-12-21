@@ -179,9 +179,12 @@ def exclusion(profile):
         return 'unknown saved profile type or session override'
     if profile.dynamic_profile_file_name or profile.dynamic_profile_parent_name:
         return 'Dynamic Profile'
-    if properties.get(SPLIT_COLORS) is True:
+    split_colors = properties.get(SPLIT_COLORS)
+    if type(split_colors) is int and split_colors in (0, 1):
+        split_colors = bool(split_colors)
+    if split_colors is True:
         return 'separate light/dark colors'
-    if properties.get(SPLIT_COLORS) is not False:
+    if split_colors is not False:
         return 'cannot verify light/dark configuration'
     if any(properties.get(key) for key in ('Read Only', 'Read-only', 'Managed Profile')):
         return 'read-only or managed profile'

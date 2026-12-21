@@ -178,6 +178,11 @@ be established are excluded. A selected parent or default profile can change
 what Dynamic Profiles inherit. The command reports known relationships and
 calls out uncertainty.
 
+Selection and revalidation accept a Boolean or exact integer `0` or `1`
+from the iTerm2 API for the Light/Dark setting. `False` or `0` passes this
+check. `True` or `1` identifies a split profile. Missing or other values
+leave the setting unverified and the profile excluded.
+
 List, dry-run and apply locate the prepared interpreter offline and execute
 it directly with Python environment variables, user site packages and bytecode
 writes disabled. The macOS lookup guard allows uv's cache lock bookkeeping.

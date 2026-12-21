@@ -2052,6 +2052,85 @@ class ItermProfiles(IsolatedTest):
         self.assertFalse(self.connection.writes)
         self.assertFalse(self.themes.exists())
 
+    def test_light_dark_configuration_requires_boolean_or_exact_binary_integer(self):
+        unverified = 'cannot verify light/dark configuration'
+        split = 'separate light/dark colors'
+        for value, reason in (
+            (False, None), (True, split), (0, None), (1, split),
+            (-1, unverified), (2, unverified), (0.0, unverified), (1.0, unverified),
+            ('false', unverified), ('true', unverified), ('0', unverified), ('1', unverified),
+            ('', unverified), (None, unverified), ([], unverified), ({}, unverified),
+            (type('IntegerSubclass', (int,), {})(0), unverified),
+        ):
+            with self.subTest(value=value, value_type=type(value)):
+                self.parent.data[profiles.SPLIT_COLORS] = value
+                self.assertEqual(profiles.exclusion(self.parent), reason)
+        self.assertEqual(profiles.exclusion(self.unknown), unverified)
+
+    def test_cli_selects_integer_light_dark_profiles(self):
+        split, first, second = self.connection.items = [
+            FakeProfile(self.connection, f'fixture-{label}', f'Profile {label}',
+                        **{profiles.SPLIT_COLORS: value})
+            for label, value in (('A', 1), ('B', 0), ('C', 0))
+        ]
+        originals = [profile.all_properties for profile in self.connection.items]
+        with self.acquire as fetch:
+            self.assertEqual(self.invoke_cli('--list'), 0, self.output.getvalue())
+            self.assertIn("'fixture-A' 'Profile A' (separate light/dark colors)", self.output.getvalue())
+            for profile in (first, second):
+                self.assertIn(f'{profile.guid!r} {profile.name!r} (ordinary saved profile)',
+                              self.output.getvalue())
+            for args, selected in (
+                (['--all'], (first, second)),
+                (['--profile', first.name], (first,)),
+                (['--guid', first.guid], (first,)),
+                (['--profile', first.name, '--profile', second.name], (first, second)),
+            ):
+                with self.subTest(args=args):
+                    self.output = io.StringIO()
+                    self.assertEqual(self.invoke_cli(*args, '--dry-run'), 0, self.output.getvalue())
+                    self.assertEqual(
+                        [line for line in self.output.getvalue().splitlines() if line.startswith('Would apply')],
+                        [f'Would apply colors to {profile.name!r} ({profile.guid!r})' for profile in selected],
+                    )
+            self.output = io.StringIO()
+            self.assertEqual(self.invoke_cli('--profile', split.name), 1)
+            self.assertIn(f'{split.name!r} is excluded: separate light/dark colors', self.output.getvalue())
+            fetch.assert_not_called()
+            self.assertFalse(self.connection.writes)
+
+            self.assertEqual(self.invoke_cli('--all'), 0, self.output.getvalue())
+            fetch.assert_called_once()
+        self.assertEqual({guid for guid, _ in self.connection.writes}, {first.guid, second.guid})
+        self.assertEqual(split.all_properties, originals[0])
+        for profile, original in zip((first, second), originals[1:]):
+            self.assertEqual(profile.all_properties, {**original, **preset()})
+            self.assertIs(type(profile.data[profiles.SPLIT_COLORS]), int)
+
+    def test_cli_rechecks_light_dark_configuration_before_writing(self):
+        self.parent.data[profiles.SPLIT_COLORS] = 0
+        original = self.parent.all_properties
+        get_profiles = FakeProfile.async_get
+        for value in (1, '0'):
+            with self.subTest(value=value), self.acquire as fetch:
+                current = FakeProfile(self.connection, self.parent.guid, self.parent.name,
+                                      **{profiles.SPLIT_COLORS: value})
+
+                async def get(connection, guids):
+                    if guids == [current.guid]:
+                        return await connection.exchange([current])
+                    return await get_profiles(connection, guids)
+
+                self.output = io.StringIO()
+                with patch.object(FakeProfile, 'async_get', side_effect=get) as query:
+                    self.assertEqual(self.invoke_cli('--guid', self.parent.guid), 1)
+                query.assert_awaited_with(self.connection, [self.parent.guid])
+                fetch.assert_called_once()
+                self.assertIn(f'profile {self.parent.guid!r} is no longer an eligible saved profile',
+                              self.output.getvalue())
+                self.assertFalse(self.connection.writes)
+                self.assertEqual(self.parent.all_properties, original)
+
     def test_cli_excludes_read_only_managed_and_session_profiles_and_rejects_duplicate_guids(self):
         for properties in ({'Read Only': True}, {'Managed Profile': True}, {}):
             guid = 'excluded'
