@@ -931,7 +931,7 @@ def mc_report(tool, home):
         root = Path(temporary).resolve()
         env = dict(os.environ, LC_ALL='C', LANG='C', TERM=os.environ.get('TERM') or 'dumb')
         anchors = {}
-        for name in ('HOME', 'MC_PROFILE_ROOT', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME'):
+        for name in ('HOME', 'MC_HOME', 'MC_PROFILE_ROOT', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME'):
             if value := env.get(name):
                 env[name] = str(anchors.setdefault(value, root / name))
         for flag in ('--datadir-info', '-F'):
@@ -1015,12 +1015,19 @@ def mc_skin_selection(data, explicit, *, initialize=False):
 
 
 def mc_closed(tool):
+    # Linux process-name matching only sees the first 15 bytes of the name.
+    if sys.platform == 'linux' and len(os.fsencode(tool.name)) > 15:
+        raise Unsupported('MC process state could not be verified: executable name exceeds the Linux '
+                          '15-byte process name limit; use native skin selection')
     pgrep = next((path for path in ('/usr/bin/pgrep', '/bin/pgrep') if os.access(path, os.X_OK)), None)
     names = 'mc|mcedit|mcview|mcdiff|' + re.escape(tool.name)
     if pgrep:
         options = ['-a'] if sys.platform == 'darwin' else []
-        result = probe([pgrep, *options, '-x', '-u', str(os.geteuid()), names],
-                       ok_statuses=(0, 1), propagate_signal=True)
+        try:
+            result = probe([pgrep, *options, '-x', '-u', str(os.geteuid()), names],
+                           ok_statuses=(0, 1), propagate_signal=True)
+        except OSError:
+            result = None
         if result == b'':
             return
         if result:

@@ -331,9 +331,10 @@ selection, unset the corresponding variable or use `auto`.
 
 Exit MC and run `update-themes mc`. Dotfiles asks the installed MC to report
 its paths in an isolated diagnostic environment, accounting for exported XDG
-paths and `MC_PROFILE_ROOT`. It validates the official ANSI skin and writes the
-single managed `dotfiles-catppuccin.ini` to the native skin directory. The usual
-location is `~/.local/share/mc/skins/`. MC uses your terminal's ANSI palette and
+paths, `MC_PROFILE_ROOT` and the older `MC_HOME` override. It validates the
+official ANSI skin and writes the single managed `dotfiles-catppuccin.ini` to
+the native skin directory, usually `~/.local/share/mc/skins/`. MC uses your
+terminal's ANSI palette and
 can display the skin with other palettes as well. Dotfiles reports preparation
 and activation separately and preserves edited or conflicting files.
 
@@ -354,8 +355,10 @@ remain available to MC. Other releases can still refresh the skin and activate
 it in an existing eligible ini.
 
 MC can save its settings on exit. If a running instance is detected, close it
-and retry. If process detection is unavailable or native paths or settings are
-ambiguous, select `dotfiles-catppuccin` in MC's **Options → Appearance**, or
+and retry. On Linux, automatic selection is deferred when the executable name
+exceeds the 15-byte limit for exact process-name checks. If process detection
+is unavailable or native paths or settings are ambiguous, select
+`dotfiles-catppuccin` in MC's **Options → Appearance**, or
 use `mc -S dotfiles-catppuccin` for an individual run after skin preparation.
 Choose `default` in that menu to return to native defaults, or use `manifest.txt`
 in the verified backup to restore a prior ini. Process checks and identity

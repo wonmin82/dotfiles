@@ -1156,7 +1156,14 @@ fi
 [[ ${TEST_MC_REPORT-} != fail ]] || exit 3
 cfg=${XDG_CONFIG_HOME:-$HOME/.config}/mc
 data=${XDG_DATA_HOME:-$HOME/.local/share}/mc
-if [[ -n ${MC_PROFILE_ROOT-} && $MC_PROFILE_ROOT != "$HOME" ]]; then
+if [[ ${TEST_MC_VERSION-} == 4.8.18 ]]; then
+    if [[ ${TEST_MC_SHARED_HOME-} == yes ]]; then [[ $MC_HOME == "$HOME" ]]; fi
+    if [[ -n ${MC_HOME-} ]]; then
+        cfg=$MC_HOME/.config/mc
+        data=$MC_HOME/.local/share/mc
+    fi
+    mkdir -p "$cfg" "$data"
+elif [[ -n ${MC_PROFILE_ROOT-} && $MC_PROFILE_ROOT != "$HOME" ]]; then
     cfg=$MC_PROFILE_ROOT/.config/mc
     data=$MC_PROFILE_ROOT/.local/share/mc
 elif [[ ${TEST_MC_REPORT-} == legacy ]]; then
@@ -1169,6 +1176,7 @@ printf '[User data]\n    Config directory: %s/\n    Data directory: %s/\n\tskins
     "$cfg" "$data" "$data"
 if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n' "$data"; fi
 ''')
+        self.check_process = assets.mc_closed
         for patcher in (patch.dict(os.environ, self.env, clear=True),
                         patch.object(assets, 'download', return_value=self.skin),
                         patch.object(assets, 'mc_closed')):
@@ -1189,7 +1197,9 @@ if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n'
     def test_native_report_translates_environment_without_writes(self):
         for values, config, theme in (
             ({}, self.config, self.theme),
-            ({'MC_PROFILE_ROOT': str(self.home / 'profile space'), 'TEST_MC_SHORT': 'yes'},
+            ({'MC_HOME': str(self.home / 'ignored legacy root')}, self.config, self.theme),
+            ({'MC_HOME': str(self.home / 'ignored legacy root'),
+              'MC_PROFILE_ROOT': str(self.home / 'profile space'), 'TEST_MC_SHORT': 'yes'},
              self.home / 'profile space/.config/mc/ini',
              self.home / f'profile space/.local/share/mc/skins/{assets.MC_NAME}.ini'),
             ({'TEST_MC_REPORT': 'legacy'}, self.home / '.mc/ini',
@@ -1218,6 +1228,115 @@ if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n'
         with self.assertRaises(assets.Unsupported):
             self.refresh(tool=str(shim))
         assets.download.assert_not_called()
+
+    def test_legacy_mc_home_is_isolated_and_mapped(self):
+        custom = self.home / 'legacy root'
+        legacy = self.home / 'ignored modern root'
+        alias = self.root / 'home alias'
+        alias.symlink_to(self.home)
+        filename = self.theme.name
+        for overrides, config, skin in (
+            ({}, self.config, self.theme),
+            ({'MC_HOME': ''}, self.config, self.theme),
+            ({'MC_HOME': str(custom)}, custom / '.config/mc/ini', custom / '.local/share/mc/skins' / filename),
+            ({'MC_HOME': str(self.home), 'TEST_MC_SHARED_HOME': 'yes'},
+             self.home / '.config/mc/ini', self.home / '.local/share/mc/skins' / filename),
+            ({'HOME': str(alias), 'MC_HOME': str(alias / custom.name), 'MC_PROFILE_ROOT': str(legacy)},
+             custom / '.config/mc/ini', custom / '.local/share/mc/skins' / filename),
+        ):
+            with self.subTest(overrides=overrides), patch.dict(os.environ, TEST_MC_VERSION='4.8.18', **overrides):
+                before = snapshot_tree(self.home), snapshot_tree(self.xdg)
+                env = os.environ.copy()
+                self.assertEqual(assets.mc_report(self.tool, assets.canonical_home()), (config, skin, []))
+                self.assertEqual((snapshot_tree(self.home), snapshot_tree(self.xdg)), before)
+                self.assertEqual(os.environ, env)
+
+    def test_unsafe_legacy_mc_home_cannot_change_settings_or_skin(self):
+        outside = self.fixtures / 'profile'
+        outside.mkdir()
+        alias = self.home / 'unverified alias'
+        alias.symlink_to(outside)
+        before = snapshot_tree(self.home), snapshot_tree(self.fixtures)
+        with patch.dict(os.environ, TEST_MC_VERSION='4.8.18', MC_HOME='relative'):
+            with self.assertRaises(assets.Unsupported):
+                self.refresh(True)
+        with patch.dict(os.environ, TEST_MC_VERSION='4.8.18', MC_HOME=str(alias)):
+            with self.assertRaises(OSError):
+                self.refresh(True)
+        self.assertEqual((snapshot_tree(self.home), snapshot_tree(self.fixtures)), before)
+        assets.download.assert_not_called()
+
+    def test_mc_process_checks_keep_exact_names_and_effective_uid(self):
+        for platform, name, options in (
+            ('linux', 'mc', []), ('linux', 'm' * 15, []), ('linux', 'é' * 7 + 'm', []),
+            ('darwin', 'm' * 16, ['-a']),
+        ):
+            with self.subTest(platform=platform, name=name), patch.object(sys, 'platform', platform), \
+                    patch.object(assets.os, 'access', return_value=True), \
+                    patch.object(assets, 'probe', return_value=b'') as probe:
+                self.check_process(Path(name))
+                probe.assert_called_once_with(
+                    ['/usr/bin/pgrep', *options, '-x', '-u', str(os.geteuid()), 'mc|mcedit|mcview|mcdiff|' + name],
+                    ok_statuses=(0, 1), propagate_signal=True)
+
+    def test_unverified_mc_process_states_defer_activation(self):
+        with patch.object(assets.os, 'access', return_value=False), patch.object(assets, 'probe') as probe:
+            with self.assertRaisesRegex(assets.Unsupported, 'process state could not be verified'):
+                self.check_process(self.tool)
+            probe.assert_not_called()
+        for result in (b'123\n', b'unexpected output', FileNotFoundError('pgrep')):
+            with self.subTest(result=result), patch.object(assets.os, 'access', return_value=True), \
+                    patch.object(assets, 'probe', side_effect=[result]), self.assertRaises(assets.Unsupported):
+                self.check_process(self.tool)
+        native_probe = assets.probe
+        for command in ('exit 2', 'exec sleep 5'):
+            with self.subTest(command=command):
+                pgrep = self.mock_command('pgrep', command)
+                with patch.object(assets.os, 'access', return_value=True), \
+                        patch.object(assets, 'probe', side_effect=lambda args, **kwargs: native_probe(
+                            [str(pgrep), *args[1:]], timeout=0.25, **kwargs)), \
+                        self.assertRaisesRegex(assets.Unsupported, 'process state could not be verified'):
+                    self.check_process(self.tool)
+
+    def test_long_linux_mc_names_refresh_skin_without_editing_ini(self):
+        self.write_config(b'[Midnight-Commander]\nskin=default\n')
+        before = snapshot_tree(self.config.parent)
+        assets.mc_closed.side_effect = self.check_process
+        for name, description in (('m' * 16, b'First'), ('é' * 8, b'Second')):
+            with self.subTest(name=name), patch.object(sys, 'platform', 'linux'), \
+                    patch.object(assets, 'mc_report', return_value=(self.config, self.theme, [])), \
+                    patch.object(assets.os, 'access', return_value=True), \
+                    patch.object(assets, 'probe', return_value=b'') as probe:
+                self.tool = self.tool.rename(self.tool.with_name(name))
+                assets.download.return_value = self.skin.replace(b'Fixture', description)
+                self.assertIn('activation deferred: MC process state could not be verified', self.refresh(True))
+                probe.assert_not_called()
+                self.assertIn('skin updated', self.output.getvalue())
+                self.assertEqual(self.theme.read_bytes().partition(b'\n')[2], assets.download.return_value)
+                self.assertEqual(snapshot_tree(self.config.parent), before)
+                self.assertFalse((self.home / '.dotfiles-backup').exists())
+
+        # Check the native kernel name on a test-owned process when /proc is available.
+        if sys.platform == 'linux' and Path('/proc/self/comm').is_file() and (self.bin / 'sleep').is_file():
+            executable = self.work / 'mc-fixture-long-name'
+            shutil.copy(self.bin / 'sleep', executable)
+            with subprocess.Popen([str(executable), '5'], cwd=self.work, env=self.env) as process:
+                try:
+                    name = Path(f'/proc/{process.pid}/comm').read_bytes()
+                    self.assertEqual(name, os.fsencode(executable.name)[:15] + b'\n')
+                finally:
+                    process.terminate()
+
+    def test_mc_started_after_initial_check_prevents_ini_replacement(self):
+        original = b'[Midnight-Commander]\nskin=default\n'
+        self.write_config(original)
+        assets.mc_closed.side_effect = (None, assets.Unsupported('MC is running'))
+        self.assertIn('activation deferred: MC is running', self.refresh(True))
+        self.assertEqual(assets.mc_closed.call_count, 2)
+        self.assertTrue(self.theme.is_file())
+        self.assertEqual(self.config.read_bytes(), original)
+        backup, = (self.home / '.dotfiles-backup').glob('run.*/ini')
+        self.assertEqual(backup.read_bytes(), original)
 
     def test_skin_validation_noop_and_conflicting_user_files(self):
         self.write_config(b'[Midnight-Commander]\nskin=custom\n')
