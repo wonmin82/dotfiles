@@ -190,10 +190,20 @@ otherwise successful sync can trigger one reinstall in the script
 environment. If setup still fails, check uv, the available Python and your
 package source or use manual preset import.
 
+Profile commands use the SDK's `Connection.run_until_complete(..., retry=False)`
+to run the WebSocket receive loop while processing RPC replies. A 180-second
+wall timer covers authentication, connection and profile work. Python can
+interrupt an ordinary blocking authentication wait, though native code that
+defers signal handling can delay the timer. Each profile request retains its
+eight-second timeout. [iTerm2 SDK connection runner](https://iterm2.com/python-api/connection.html)
+
 Actual apply validates every target first and reuses the verified local
 preset if it is available. It writes differing supported colors and reads
 them back. If a write or verification fails, it attempts to restore only
-the touched colors. Concurrent changes can limit recovery. Check the affected
+the touched colors. The overall deadline or HUP, INT or TERM also allows
+recovery to finish before the SDK closes the connection. Recovery can extend
+past the overall deadline, with the same timeout on each recovery request.
+Concurrent changes can limit recovery. Check the affected
 profiles when recovery reports a failure. You can export a previous preset
 from the profile's Colors settings and reapply it if needed.
 

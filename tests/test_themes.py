@@ -1641,6 +1641,7 @@ class ItermScriptEnvironment(IsolatedTest):
         script.write_text(code)
         self.wheel('dotfiles_fixture_dep', 'READY = True\n')
         wheels = self.wheel('iterm2', '''\
+import asyncio
 from dotfiles_fixture_dep import READY
 assert READY
 class Color:
@@ -1651,8 +1652,11 @@ class Profile:
         assert guids is None
         return []
 class Connection:
-    async def async_connect(self, callback, retry=False):
-        await callback(None)
+    def run_until_complete(self, callback, retry=False):
+        assert retry is False
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        return loop.run_until_complete(callback(self))
 ''', 'dotfiles-fixture-dep')
         cache = self.xdg / 'uv cache'
         self.env.update(DOTFILES_ITERM_UV=uv, UV_CACHE_DIR=str(cache),
@@ -1774,6 +1778,47 @@ class FakeColor:
         self.values = dict(values)
 
 
+class ProfileConnection:
+    def __init__(self):
+        self.writes = []
+        self.fail = self.ignore = self.rollback_fail = None
+
+    async def async_connect(self, callback, *, retry):
+        assert retry is False
+        self.incoming = asyncio.Queue()
+        self.requests = self.delivered = 0
+        self.closed = False
+        try:
+            return await callback(self)
+        finally:
+            self.closed = True
+
+    def run_until_complete(self, callback, *, retry):
+        async def dispatching(connection):
+            self.receiver = asyncio.create_task(self.receive())
+            try:
+                return await callback(connection)
+            finally:
+                self.receiver.cancel()
+
+        self.loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self.loop)
+        return self.loop.run_until_complete(self.async_connect(dispatching, retry=retry))
+
+    async def exchange(self, value):
+        self.requests += 1
+        response = asyncio.get_running_loop().create_future()
+        self.incoming.put_nowait((response, value))
+        return await response
+
+    async def receive(self):
+        while True:
+            response, value = await self.incoming.get()
+            if not response.done():
+                response.set_result(value)
+                self.delivered += 1
+
+
 class FakeProfile:
     def __init__(self, connection, guid, name, **properties):
         self.connection = connection
@@ -1793,11 +1838,13 @@ class FakeProfile:
 
     @staticmethod
     async def async_get(connection, guids):
-        return [profile for profile in connection.items if guids is None or profile.guid in guids]
+        return await connection.exchange(
+            [profile for profile in connection.items if guids is None or profile.guid in guids]
+        )
 
     @staticmethod
     async def async_get_default(connection):
-        return connection.items[0]
+        return await connection.exchange(connection.items[0])
 
     def __getattr__(self, name):
         keys = {f'async_set_{key.lower().replace(" ", "_")}': key for key in preset()}
@@ -1814,6 +1861,7 @@ class FakeProfile:
             if (self.guid, key) == self.connection.rollback_fail and value.values['Red Component'] == 0.1:
                 raise ValueError('injected rollback failure')
             self.data[key] = value.values
+            await self.connection.exchange(None)
         return set_color
 
 
@@ -1821,7 +1869,7 @@ class ItermProfiles(IsolatedTest):
     def setUp(self):
         super().setUp()
         self.themes = self.xdg / 'data/dotfiles/themes'
-        self.connection = SimpleNamespace(writes=[], fail=None, ignore=None, rollback_fail=None)
+        self.connection = ProfileConnection()
         self.parent = FakeProfile(self.connection, 'guid-1', 'Default')
         self.backup = FakeProfile(self.connection, 'guid-2', 'Local')
         self.split = FakeProfile(self.connection, 'guid-3', 'Local', **{profiles.SPLIT_COLORS: True})
@@ -1832,7 +1880,7 @@ class ItermProfiles(IsolatedTest):
         self.output = io.StringIO()
         known = {key: assets.color_components(value) for key, value in preset().items()}
         self.acquire = patch.object(profiles, 'prepare_iterm', return_value=(known, 'cached'))
-        mock_sdk = SimpleNamespace(Profile=FakeProfile, Color=FakeColor)
+        mock_sdk = SimpleNamespace(Profile=FakeProfile, Color=FakeColor, Connection=lambda: self.connection)
         state = patch.dict(sys.modules, iterm2=mock_sdk)
         state.start()
         self.addCleanup(state.stop)
@@ -1849,7 +1897,144 @@ class ItermProfiles(IsolatedTest):
         args = dict(profile=[], guid=[], all=False, list=False, dry_run=False)
         args.update(options)
         with redirect_stdout(self.output), redirect_stderr(self.output):
-            asyncio.run(profiles.process(self.connection, argparse.Namespace(**args), self.themes, 'curl'))
+            profiles.run_sdk(self.connection, lambda connection: profiles.process(
+                connection, argparse.Namespace(**args), self.themes, 'curl'
+            ))
+
+    def invoke_cli(self, *args):
+        handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGHUP, signal.SIGTERM)}
+        try:
+            with self.prepared_sdk(), patch.object(sys, 'platform', 'darwin'), \
+                    patch.object(sys, 'argv', ['iterm2-apply-colors', *args]), \
+                    patch.object(profiles.subprocess, 'run',
+                                 return_value=SimpleNamespace(returncode=0)) as pgrep, \
+                    redirect_stdout(self.output), redirect_stderr(self.output):
+                result = profiles.main()
+            pgrep.assert_called_once_with(ITERM_PGREP, stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.DEVNULL, timeout=5)
+            return result
+        finally:
+            for sig, handler in handlers.items():
+                signal.signal(sig, handler)
+
+    def assert_connection_closed(self):
+        self.assertTrue(self.connection.closed)
+        self.assertTrue(self.connection.receiver.done())
+        self.assertFalse(asyncio.all_tasks(self.connection.loop))
+        self.assertTrue(self.connection.loop.is_closed())
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
+
+    def test_sdk_runner_delivers_profile_rpc_replies_and_closes(self):
+        async def read(connection):
+            return await asyncio.wait_for(FakeProfile.async_get(connection, None), timeout=0.02)
+
+        with self.assertRaises(asyncio.TimeoutError):
+            asyncio.run(self.connection.async_connect(read, retry=False))
+        self.assertEqual((self.connection.requests, self.connection.delivered), (1, 0))
+        self.assertEqual(self.connection.incoming.qsize(), 1)
+        self.assertTrue(self.connection.closed)
+
+        with self.acquire as download:
+            self.assertEqual(self.invoke_cli('--list'), 0, self.output.getvalue())
+        self.assertIn("'Default'", self.output.getvalue())
+        self.assertEqual((self.connection.requests, self.connection.delivered), (2, 2))
+        self.assertTrue(self.connection.incoming.empty())
+        self.assert_connection_closed()
+        download.assert_not_called()
+
+    def test_connection_deadline_interrupts_async_and_sync_waits(self):
+        async def stalled_connect(_callback, *, retry):
+            self.assertFalse(retry)
+            try:
+                if synchronous:
+                    time.sleep(2)
+                await asyncio.Future()
+            finally:
+                closed.append(True)
+
+        for synchronous in (False, True):
+            with self.subTest(synchronous=synchronous), patch.object(profiles, 'SDK_TIMEOUT', 0.1), \
+                    patch.object(self.connection, 'async_connect', side_effect=stalled_connect):
+                closed = []
+                start = time.monotonic()
+                self.assertEqual(self.invoke_cli('--list'), 1)
+                self.assertLess(time.monotonic() - start, 1.5)
+                self.assertIn('iTerm2 connection or local process check timed out', self.output.getvalue())
+                self.assertEqual(closed, [True])
+                self.assertFalse(asyncio.all_tasks(self.connection.loop))
+                self.assertTrue(self.connection.loop.is_closed())
+                self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
+
+    def test_profile_timeout_and_default_profile_fallback(self):
+        wait_for = asyncio.wait_for
+
+        async def short_wait(operation, timeout):
+            self.assertEqual(timeout, 8)
+            return await wait_for(operation, 0.02)
+
+        async def missing_reply(*_args):
+            await asyncio.Future()
+
+        with patch.object(asyncio, 'wait_for', side_effect=short_wait):
+            with patch.object(FakeProfile, 'async_get_default', side_effect=missing_reply):
+                self.assertEqual(self.invoke_cli('--list'), 0, self.output.getvalue())
+                self.assertIn('The default profile could not be determined', self.output.getvalue())
+                self.assertIn("'Default'", self.output.getvalue())
+                self.assert_connection_closed()
+            with patch.object(FakeProfile, 'async_get', side_effect=missing_reply):
+                self.assertEqual(self.invoke_cli('--list'), 1)
+                self.assertIn('iTerm2 profile API timed out', self.output.getvalue())
+                self.assert_connection_closed()
+
+    def test_deadline_and_signals_allow_recovery_on_open_connection(self):
+        exchange = self.connection.exchange
+        original = self.parent.data.copy()
+
+        for sig, code in ((None, 1), (signal.SIGINT, 130), (signal.SIGHUP, 129), (signal.SIGTERM, 143)):
+            async def interrupt_write(value):
+                self.assertFalse(self.connection.closed)
+                if value is None and len(self.connection.writes) == 1:
+                    if sig is not None:
+                        signal.raise_signal(sig)
+                    await asyncio.Future()
+                return await exchange(value)
+
+            self.connection.writes.clear()
+            self.output.seek(0)
+            self.output.truncate()
+            with self.subTest(sig=sig), self.acquire, \
+                    patch.object(profiles, 'SDK_TIMEOUT', 0.2 if sig is None else 5), \
+                    patch.object(self.connection, 'exchange', side_effect=interrupt_write):
+                self.assertEqual(self.invoke_cli('--guid', self.parent.guid), code, self.output.getvalue())
+                self.assertEqual(len(self.connection.writes), 2)
+                self.assertEqual(self.parent.data, original)
+                self.assertIn('Color recovery attempted for 1 fields; 0 could not be verified',
+                              self.output.getvalue())
+                if sig is None:
+                    self.assertIn('iTerm2 connection or local process check timed out', self.output.getvalue())
+                self.assert_connection_closed()
+
+    def test_deadline_during_recovery_allows_remaining_restore_and_readback(self):
+        exchange = self.connection.exchange
+        original = self.parent.data.copy()
+        self.connection.fail = ('guid-1', 'Ansi 10 Color')
+
+        async def interrupt_restore(value):
+            # Two setters succeeded and the third failed. Interrupt the
+            # first restore while a second changed field still needs repair.
+            if value is None and len(self.connection.writes) == 4:
+                signal.raise_signal(signal.SIGALRM)
+            return await exchange(value)
+
+        with self.acquire, patch.object(self.connection, 'exchange', side_effect=interrupt_restore):
+            self.assertEqual(self.invoke_cli('--guid', 'guid-1'), 1, self.output.getvalue())
+        self.assertEqual(len(self.connection.writes), 5)
+        self.assertEqual(self.parent.data, original)
+        self.assertIn('Color recovery attempted for 3 fields; 0 could not be verified',
+                      self.output.getvalue())
+        self.assertIn('injected write failure', self.output.getvalue())
+        self.assertIn('iTerm2 connection or local process check timed out', self.output.getvalue())
+        self.assert_connection_closed()
 
     def test_read_only_and_unsupported_targets_never_acquire_or_write(self):
         with self.acquire as fetch:
@@ -1866,6 +2051,26 @@ class ItermProfiles(IsolatedTest):
             fetch.assert_not_called()
         self.assertFalse(self.connection.writes)
         self.assertFalse(self.themes.exists())
+
+    def test_cli_excludes_read_only_managed_and_session_profiles_and_rejects_duplicate_guids(self):
+        for properties in ({'Read Only': True}, {'Managed Profile': True}, {}):
+            guid = 'excluded'
+            excluded = FakeProfile(self.connection, guid, 'Excluded', **properties)
+            if not properties:
+                excluded.session_id = 'session'
+            with self.subTest(properties=properties), self.acquire as fetch:
+                self.connection.items.append(excluded)
+                try:
+                    self.assertEqual(self.invoke_cli('--guid', guid), 1)
+                    self.assertEqual(self.invoke_cli('--all', '--dry-run'), 0)
+                finally:
+                    self.connection.items.pop()
+                fetch.assert_not_called()
+                self.assertNotIn("Would apply colors to 'Excluded'", self.output.getvalue())
+        self.connection.items.append(FakeProfile(self.connection, self.parent.guid, 'Duplicate'))
+        self.assertEqual(self.invoke_cli('--list'), 1)
+        self.assertIn('ambiguous saved profile GUIDs', self.output.getvalue())
+        self.assertFalse(self.connection.writes)
 
     def test_explicit_apply_verifies_core_colors_and_repeat_is_noop(self):
         before = [profile.data.copy() for profile in self.connection.items]
@@ -1907,6 +2112,14 @@ class ItermProfiles(IsolatedTest):
                 with self.assertRaises(SystemExit) as error:
                     profiles.main()
                 self.assertEqual(error.exception.code, 0)
+            with patch.object(sys, 'argv', ['iterm2-apply-colors']), redirect_stdout(self.output):
+                self.assertEqual(profiles.main(), 0)
+                self.assertIn('usage:', self.output.getvalue())
+            for args in (['--list', '--all'], ['--all', '--profile', 'Default'], ['--dry-run']):
+                with self.subTest(args=args), patch.object(sys, 'argv', ['iterm2-apply-colors', *args]), \
+                        redirect_stderr(self.output), self.assertRaises(SystemExit) as error:
+                    profiles.main()
+                self.assertEqual(error.exception.code, 2)
             for platform, overrides in (('darwin', {'SSH_TTY': '/dev/ttys001'}), ('linux', {})):
                 with self.subTest(platform=platform), \
                         patch.object(sys, 'argv', ['iterm2-apply-colors', '--list']), \
@@ -1954,27 +2167,26 @@ class ItermProfiles(IsolatedTest):
             command.assert_not_called()
 
     def test_sdk_permission_and_connection_errors_have_separate_diagnostics(self):
-        sdk = sys.modules['iterm2']
         denied = RuntimeError('fixture denied')
         denied.status_code = 401
+        forbidden = RuntimeError('fixture forbidden')
+        forbidden.response = SimpleNamespace(status_code=403)
+        auth_denied = type('AuthenticationException', (RuntimeError,), {})('fixture auth denied')
         for fault, expected in (
             (denied, 'Python API permission was denied'),
+            (forbidden, 'Python API permission was denied'),
+            (auth_denied, 'Python API permission was denied'),
             (TimeoutError(), 'connection or local process check timed out'),
             (ConnectionRefusedError(), 'Could not connect to the local iTerm2 Python API'),
         ):
-            class Connection:
-                async def async_connect(self, callback, *, retry):
-                    raise fault
-
-            with self.subTest(expected=expected), patch.object(sdk, 'Connection', Connection, create=True), \
-                    patch.object(sys, 'platform', 'darwin'), \
-                    patch.object(sys, 'argv', ['iterm2-apply-colors', '--list']), \
-                    self.prepared_sdk(), \
-                    patch.object(profiles.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
-                    redirect_stderr(io.StringIO()) as error:
-                self.assertEqual(profiles.main(), 1)
-                self.assertIn(expected, error.getvalue())
-                self.assertNotIn('--setup', error.getvalue())
+            with self.subTest(expected=expected), \
+                    patch.object(self.connection, 'async_connect', side_effect=fault):
+                self.output.seek(0)
+                self.output.truncate()
+                self.assertEqual(self.invoke_cli('--list'), 1)
+                self.assertIn(expected, self.output.getvalue())
+                self.assertNotIn('--setup', self.output.getvalue())
+                self.assertTrue(self.connection.loop.is_closed())
         with patch.dict(sys.modules, iterm2=None), self.assertRaisesRegex(
             assets.Unsupported, 'SDK import failed.*--setup'
         ):
@@ -2001,40 +2213,27 @@ class ItermProfiles(IsolatedTest):
                 profiles.sdk_environment(script, self.work)
 
     def test_cli_uses_xdg_for_apply_and_dry_run(self):
-        connection = self.connection
-
-        class Connection:
-            async def async_connect(self, callback, *, retry):
-                await callback(connection)
-
-        sdk = sys.modules['iterm2']
         preset_path = self.themes / assets.ITERM_PRESET_PATH
 
-        def pgrep(arguments, **kwargs):
-            return SimpleNamespace(returncode=0 if arguments == ITERM_PGREP else 1)
-
         def invoke(*arguments):
-            with self.prepared_sdk(), patch.dict(os.environ, ZSHDATADIR=str(self.work)), \
-                    patch.object(sys, 'argv', ['iterm2-apply-colors', *arguments]):
-                self.assertEqual(profiles.main(), 0, self.output.getvalue())
-            command.assert_called_once_with(ITERM_PGREP, stdin=subprocess.DEVNULL,
-                                            stdout=subprocess.DEVNULL, timeout=5)
-            command.reset_mock()
+            with patch.dict(self.env, ZSHDATADIR=str(self.work)):
+                self.assertEqual(self.invoke_cli(*arguments), 0, self.output.getvalue())
 
-        with patch.object(sdk, 'Connection', Connection, create=True), \
-                patch.object(profiles.sys, 'platform', 'darwin'), \
-                patch.object(profiles.signal, 'signal'), \
-                patch.object(profiles.subprocess, 'run', side_effect=pgrep) as command, \
-                patch.object(assets, 'download', return_value=plistlib.dumps(preset())) as download, \
-                redirect_stdout(self.output), redirect_stderr(self.output):
-            for arguments in (['--list'], ['--dry-run', '--guid', 'guid-1']):
+        with patch.object(assets, 'download', return_value=plistlib.dumps(preset())) as download:
+            for arguments in (['--list'], ['--profile', 'Default', '--dry-run'],
+                              ['--guid', 'guid-1', '--dry-run'], ['--all', '--dry-run']):
                 invoke(*arguments)
             self.assertFalse(self.connection.writes)
             self.assertFalse(preset_path.exists())
             download.assert_not_called()
-            invoke('--guid', 'guid-1')
-            invoke('--guid', 'guid-1')
-            self.assertTrue(self.connection.writes)
+            invoke('--profile', 'Default')
+            self.assertEqual({guid for guid, _ in self.connection.writes}, {'guid-1'})
+            self.connection.writes.clear()
+            invoke('--all')
+            self.assertEqual({guid for guid, _ in self.connection.writes}, {'guid-2'})
+            self.connection.writes.clear()
+            invoke('--guid', 'guid-1', '--guid', 'guid-2')
+            self.assertFalse(self.connection.writes)
             self.assertEqual(set(assets.iterm_colors(preset_path.read_bytes())), set(preset()))
             download.assert_called_once()
         self.assertEqual(list(self.work.iterdir()), [])

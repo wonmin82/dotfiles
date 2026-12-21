@@ -27,6 +27,7 @@ MANUAL = ('Import the official .itermcolors preset in iTerm2 Settings > Profiles
 SETUP = 'Run iterm2-apply-colors --setup with uv 0.14+ and an installed compatible Python.'
 ENV_ATTESTATION = '.dotfiles-iterm2-setup'
 SETUP_IMPORT_FAILED = 3
+SDK_TIMEOUT = 180
 # uv opens its cache lock, a transient lock file and an existing Git cache
 # sentinel during lookup. Deny cache creation, package and environment writes.
 UV_LOOKUP_SANDBOX = r'''(version 1)
@@ -302,27 +303,37 @@ async def apply(connection, changes):
                 if not matches(color_components(observed.get(key)), desired):
                     raise ThemeError(f'{profile.name!r} failed readback for {key}')
     except BaseException:
-        failures = 0
-        for guid, key, old, previous, setter, desired in reversed(attempted):
-            try:
-                profile = await current_profile(connection, guid)
-                observed = color_components(profile.all_properties.get(key))
-                if matches(observed, old):
-                    continue
-                if not matches(observed, desired):
-                    raise ThemeError('color was concurrently changed')
-                await asyncio.wait_for(getattr(profile, setter)(previous), timeout=8)
-                observed = (await current_profile(connection, guid)).all_properties.get(key)
-                if not matches(color_components(observed), old):
-                    raise ThemeError('restored color did not read back')
-            except Exception as error:
-                failures += 1
-                print(f'Could not restore {guid!r} {key}: {error}', file=sys.stderr)
         if attempted:
-            print(f'Color recovery attempted for {len(attempted)} fields; '
-                  f'{failures} could not be verified. Check the selected profiles if concurrent '
-                  'changes or a connection failure occurred.', file=sys.stderr)
+            # The overall deadline or a signal can arrive during recovery
+            # already in progress for an individual RPC failure.
+            recovery = asyncio.create_task(restore(connection, attempted))
+            try:
+                await asyncio.shield(recovery)
+            except asyncio.CancelledError:
+                await recovery
         raise
+
+
+async def restore(connection, attempted):
+    failures = 0
+    for guid, key, old, previous, setter, desired in reversed(attempted):
+        try:
+            profile = await current_profile(connection, guid)
+            observed = color_components(profile.all_properties.get(key))
+            if matches(observed, old):
+                continue
+            if not matches(observed, desired):
+                raise ThemeError('color was concurrently changed')
+            await asyncio.wait_for(getattr(profile, setter)(previous), timeout=8)
+            observed = (await current_profile(connection, guid)).all_properties.get(key)
+            if not matches(color_components(observed), old):
+                raise ThemeError('restored color did not read back')
+        except Exception as error:
+            failures += 1
+            print(f'Could not restore {guid!r} {key}: {error}', file=sys.stderr)
+    print(f'Color recovery attempted for {len(attempted)} fields; '
+          f'{failures} could not be verified. Check the selected profiles if concurrent '
+          'changes or a connection failure occurred.', file=sys.stderr)
 
 
 async def process(connection, args, themes, curl):
@@ -377,6 +388,108 @@ async def process(connection, args, themes, curl):
           f'{len(selected)} selected profiles.')
 
 
+def run_sdk(connection, operation):
+    class Interrupted(Exception):
+        pass
+
+    active = None
+    interruption = None
+    closing_loop = False
+
+    def cancel_operation():
+        if active is not None:
+            active.cancel()
+
+    def interrupt(signum, _frame):
+        nonlocal interruption
+        if interruption is not None:
+            if interruption == signal.SIGALRM:
+                interruption = signum
+            return
+        interruption = signum
+        if active is not None:
+            active.get_loop().call_soon_threadsafe(cancel_operation)
+        elif not closing_loop:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                raise Interrupted from None
+            # Wake a loop waiting for the handshake. Interrupt the SDK
+            # directly if it is inside a synchronous authentication call.
+            loop.call_soon_threadsafe(loop.stop)
+            if asyncio.current_task(loop) is not None:
+                raise Interrupted
+
+    async def connected(api):
+        nonlocal active
+        try:
+            active = asyncio.current_task()
+            if interruption is None:
+                return await operation(api)
+        except asyncio.CancelledError:
+            if interruption is None:
+                raise
+        except Interrupted:
+            pass
+        except KeyboardInterrupt:
+            return 130
+        except SystemExit as error:
+            if isinstance(error.code, int) and error.code >= 128:
+                return error.code
+            raise
+        finally:
+            active = None
+
+    # Before the callback, a wall timer also covers the SDK's synchronous
+    # AppleScript authentication. In the callback, cancel cooperatively so
+    # apply() can restore colors while the SDK dispatch loop is still running.
+    asyncio.set_event_loop(None)
+    handlers = {}
+    result = 1
+    try:
+        for sig in (signal.SIGALRM, signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+            handlers[sig] = signal.signal(sig, interrupt)
+        signal.setitimer(signal.ITIMER_REAL, SDK_TIMEOUT)
+        result = connection.run_until_complete(connected, retry=False)
+    except (Interrupted, RuntimeError):
+        if interruption is None:
+            raise
+    finally:
+        closing_loop = True
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        try:
+            close_sdk_loop()
+        finally:
+            for sig, handler in handlers.items():
+                signal.signal(sig, handler)
+
+    if interruption == signal.SIGALRM:
+        raise asyncio.TimeoutError
+    if interruption is not None:
+        return 128 + interruption
+    return result
+
+
+def close_sdk_loop():
+    # The SDK installs its event loop and owns the WebSocket context. It
+    # leaves the loop open, including when the connection attempt fails.
+    try:
+        loop = asyncio.get_event_loop()
+    except RuntimeError:
+        return
+    try:
+        if not loop.is_closed():
+            pending = asyncio.all_tasks(loop)
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            loop.run_until_complete(loop.shutdown_asyncgens())
+    finally:
+        asyncio.set_event_loop(None)
+        loop.close()
+
+
 def main():
     parser = argparse.ArgumentParser(prog='iterm2-apply-colors', description=__doc__, epilog=MANUAL)
     parser.add_argument('--setup', action='store_true', help='prepare and verify the isolated SDK environment')
@@ -424,10 +537,9 @@ def main():
             raise Unsupported('a running local iTerm2 instance could not be verified')
         themes = None if args.list else theme_data(canonical_home())
         curl = os.environ.get('DOTFILES_ITERM_CURL', '')
-        result = 1
 
         async def connected(connection):
-            nonlocal result, connected_to_api
+            nonlocal connected_to_api
             connected_to_api = True
             # Keep API failures in the command's diagnostic path.
             try:
@@ -437,14 +549,11 @@ def main():
             except Exception as error:
                 print(f'iterm2-apply-colors: {error}', file=sys.stderr)
             else:
-                result = 0
+                return 0
+            return 1
 
-        async def connect():
-            await asyncio.wait_for(iterm2.Connection().async_connect(connected, retry=False),
-                                   timeout=180)
-
-        asyncio.run(connect())
-        if result:
+        result = run_sdk(iterm2.Connection(), connected)
+        if result == 1:
             print(MANUAL, file=sys.stderr)
         return result
     except KeyboardInterrupt:

@@ -223,7 +223,18 @@ environments, and recovery through explicit setup. File snapshots check
 the cache, packages and config, allowing only transient lock bookkeeping.
 The API fixture explicitly models a verified environment. The Zsh
 launcher fixture tests interpreter compatibility before invoking the helper.
-These fixtures use no live iTerm2 API or saved profiles.
+The saved-profile fixture queues RPC replies and requires the public runner
+to dispatch them. It checks that a direct connection leaves the reply queued,
+and verifies deadlines, signal exits, recovery with the connection still
+open, and task and loop cleanup. Run the focused fixtures with
+`PYTHONPATH=tests python3 -B -m unittest -v test_themes.ItermProfiles test_themes.ItermScriptEnvironment`.
+
+With the SDK and its dependencies already available in an isolated Python
+environment, run `python3 -B tests/iterm_sdk_acceptance.py -v` to exercise the
+real SDK's protobuf requests over an in-memory WebSocket. It compares the
+direct connection with the helper's list and dry-run paths and verifies
+reply delivery and cleanup. The standard suite does not require the SDK.
+Neither fixture contacts iTerm2 or reads live saved profiles.
 
 Run native Atuin and MC rendering and delta/bat acceptance with binaries already
 available in the test environment. The commands use disposable HOME, XDG,
