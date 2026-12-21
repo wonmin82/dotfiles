@@ -1,5 +1,14 @@
 [[ -o interactive ]] || return 0
 
+function __dotfiles_bat()
+{
+	if [[ -r $HOME/.local/libexec/dotfiles/pager-colors.sh ]]; then
+		command /bin/sh "$HOME/.local/libexec/dotfiles/pager-colors.sh" "$@"
+	else
+		command "$@"
+	fi
+}
+
 () {
 	local bat_cmd fd_cmd init atuin_widget shortcut_keys keymap
 	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true
@@ -17,8 +26,15 @@
 		bat_cmd=batcat
 	fi
 	if [[ -n $bat_cmd ]]; then
+		# Resolve aliases and functions when Zsh expands each shortcut.
 		whence bcat >/dev/null || alias bcat="$bat_cmd --paging=never"
 		whence bplain >/dev/null || alias bplain="$bat_cmd --plain --paging=never"
+	fi
+	if (( $+commands[bat] && ! $+functions[bat] )); then
+		function 'bat' { __dotfiles_bat bat "$@"; }
+	fi
+	if (( $+commands[batcat] && ! $+functions[batcat] )); then
+		function 'batcat' { __dotfiles_bat batcat "$@"; }
 	fi
 
 	if (( $+commands[atuin] || $+commands[fzf] )) && zmodload zsh/zleparameter 2>/dev/null; then
@@ -104,12 +120,22 @@
 			(( $+parameters[FZF_CTRL_T_COMMAND] )) || export FZF_CTRL_T_COMMAND="$fd_files"
 			(( $+parameters[FZF_ALT_C_COMMAND] )) || export FZF_ALT_C_COMMAND="$fd_dirs"
 		fi
-		if [[ -n $bat_cmd && -z ${FZF_DEFAULT_OPTS-} && -z ${FZF_DEFAULT_OPTS_FILE-} ]] &&
-				(( ! $+parameters[FZF_CTRL_T_OPTS] )); then
+		if [[ -n $bat_cmd ]] &&
+				(( ! $+parameters[FZF_CTRL_T_OPTS] && ! $+parameters[FZF_DEFAULT_OPTS] &&
+				   ! $+parameters[FZF_DEFAULT_OPTS_FILE] )); then
 			local preview='file={}; [ -f "$file" ] && '
-			preview+="command $bat_cmd --color=always --style=numbers --paging=never --line-range=:300"
-			preview+=' -- "$file" 2>/dev/null'
+			preview+='{ if [ -r "$HOME/.local/libexec/dotfiles/pager-colors.sh" ]; then '
+			preview+='/bin/sh "$HOME/.local/libexec/dotfiles/pager-colors.sh" bat-preview '
+			preview+='--color=always --style=numbers --paging=never --line-range=:300 -- "$file"; '
+			preview+='else if command -v bat >/dev/null 2>&1; then tool=bat; else tool=batcat; fi; '
+			preview+='command "$tool" --color=always --style=numbers --paging=never --line-range=:300 -- "$file"; fi; } 2>/dev/null'
 			export FZF_CTRL_T_OPTS="--preview '$preview'"
+		fi
+		# The successful --zsh integration already establishes support for
+		# these long-standing fzf color keys and RGB values.
+		if [[ -n $fzf_init ]] && (( ! ${+FZF_DEFAULT_OPTS} && ! ${+FZF_DEFAULT_OPTS_FILE} )) &&
+				__dotfiles_truecolor; then
+			export FZF_DEFAULT_OPTS='--color=fg:#cdd6f4,bg:#1e1e2e,hl:#f38ba8,fg+:#cdd6f4,bg+:#313244,hl+:#f38ba8,info:#cba6f7,prompt:#cba6f7,pointer:#f5e0dc,marker:#a6e3a1,spinner:#f5e0dc,header:#f38ba8'
 		fi
 	fi
 	if (( $+commands[fzf] && ! ${_dotfiles_fzf_failed:-0} )) &&

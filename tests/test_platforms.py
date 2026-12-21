@@ -21,12 +21,23 @@ INSTALLS = {
 
 class PlatformEntryPoints(IsolatedTest):
     def test_synology_file_set(self):
-        files = ('.gitconfig', '.curlrc', '.wgetrc', '.tmux.conf')
+        files = {
+            '.local/libexec/dotfiles/theme_assets.py',
+            '.local/libexec/dotfiles/pager_colors.py',
+            '.local/libexec/dotfiles/pager-colors.sh',
+            '.gitconfig.local',
+            '.gitconfig',
+            '.curlrc',
+            '.wgetrc',
+            '.tmux.conf',
+        }
         self.simulate_platform('Linux', distro='synology')
         preview = self.run_installer('synology', '--dry-run').stdout
-        self.assertEqual(preview.count('[DRY-RUN] [NEW]'), len(files))
-        for filename in files:
-            self.assertIn(f'~/{filename}', preview)
+        planned = [
+            line.removeprefix('[DRY-RUN] [NEW] ~/').split(' (', 1)[0]
+            for line in preview.splitlines() if line.startswith('[DRY-RUN] [NEW] ~/')
+        ]
+        self.assertCountEqual(planned, files)
 
     def test_all_entry_points_apply_same_contract(self):
         if os.geteuid() == 0:
@@ -47,6 +58,17 @@ class PlatformEntryPoints(IsolatedTest):
                 self.assertEqual(before, snapshot_tree(self.home))
                 self.run_installer(name)
                 self.assert_file_matches(target, source)
+                libexec = self.home / '.local/libexec/dotfiles'
+                expected = set() if name == 'vim' else {
+                    'theme_assets.py', 'pager_colors.py', 'pager-colors.sh',
+                }
+                if name == 'mac':
+                    expected.add('iterm2_apply_colors.py')
+                actual = {path.name for path in libexec.iterdir()} if libexec.exists() else set()
+                self.assertEqual(actual, expected)
+                self.assertFalse((self.home / '.dotfiles').exists())
+                self.assertFalse((self.home / '.cache/dotfiles').exists())
+                self.assertFalse((self.xdg / 'cache/dotfiles').exists())
                 before = snapshot_tree(self.home)
                 self.run_installer(name)
                 self.assertEqual(before, snapshot_tree(self.home))

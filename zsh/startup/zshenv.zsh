@@ -15,7 +15,7 @@ umask 022
 # Variables {{{
 ZDOTDIR="$HOME/.zsh"
 
-ZSHDATADIR="$HOME/.zsh_data"
+ZSHDATADIR="${ZSHDATADIR:-$HOME/.zsh_data}"
 HISTFILE="$ZSHDATADIR/.zsh_history"
 
 skip_global_compinit=1
@@ -142,10 +142,14 @@ if (( ! ${+_dotfiles_base_initialized} )); then
 	if [[ -f $HOME/.zshenv.local ]]; then
 		typeset -g _dotfiles_path_before="${+PATH}:${PATH-}"
 		typeset -g _dotfiles_infopath_before="${+INFOPATH}:${INFOPATH-}"
+		[[ ! -o interactive ]] || typeset -g _dotfiles_ls_colors_before="${+LS_COLORS}:${LS_COLORS-}"
 		source "$HOME/.zshenv.local"
 		[[ ${+PATH}:${PATH-} == "$_dotfiles_path_before" ]] || typeset -g _dotfiles_path_override=1
 		[[ ${+INFOPATH}:${INFOPATH-} == "$_dotfiles_infopath_before" ]] || unset _dotfiles_infopath_default
-		unset _dotfiles_path_before _dotfiles_infopath_before
+		if [[ -o interactive && ${+LS_COLORS}:${LS_COLORS-} != "$_dotfiles_ls_colors_before" ]]; then
+			typeset -g _dotfiles_ls_colors_local=1
+		fi
+		unset _dotfiles_path_before _dotfiles_infopath_before _dotfiles_ls_colors_before
 	fi
 
 	# macOS login reconciliation and Homebrew initialization read this state

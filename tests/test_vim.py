@@ -1,5 +1,10 @@
+import os
+import pty
 import re
+import select
+import signal
 import sys
+import time
 
 from support import IsolatedTest, ROOT
 
@@ -30,7 +35,7 @@ printf '%s\\n' "$@" >> "$HOME/git-calls"
 exit 99
 ''')
 
-    def run_vim(self, commands, *, vimrc=None):
+    def run_vim(self, commands, *, vimrc=None, terminal=False):
         fixture = self.fixtures / 'assertions.vim'
         fixture.write_text(commands + '''
 if !empty(v:errors)
@@ -45,16 +50,124 @@ qall!
         trace.unlink(missing_ok=True)
         self.env['ASSERTIONS'] = str(error_file)
         try:
-            self.run_command([
+            args = [
                 self.vim, '-N', '-es', '-i', 'NONE', '-n', '-U', 'NONE',
                 '-u', str(vimrc or self.home / '.vimrc'), f'-V1{trace}', '-S', str(fixture),
-            ])
+            ]
+            if terminal:
+                args[2] = '-X'
+                self.run_vim_pty(args)
+            else:
+                self.run_command(args)
         except AssertionError as error:
             diagnostics = '\n'.join(
                 path.read_text(errors='replace') for path in (error_file, trace) if path.exists()
             )
             self.fail(f'{error}\n{diagnostics}')
         self.assertFalse((self.home / 'git-calls').exists(), 'Vim invoked Git during offline startup')
+
+    def run_vim_pty(self, args):
+        pid, master = pty.fork()
+        if pid == 0:
+            os.chdir(self.work)
+            env = dict(self.env, FIXTURE_PANE_TTY=os.ttyname(0))
+            os.execve(self.vim, args, env)
+        status = None
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                done, result = os.waitpid(pid, os.WNOHANG)
+                if done:
+                    status = result
+                    break
+                if select.select([master], [], [], 0.03)[0]:
+                    try:
+                        os.read(master, 4096)
+                    except OSError:
+                        pass
+        finally:
+            os.close(master)
+            if status is None:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+        self.assertEqual(status, 0, 'Vim PTY failed or timed out')
+
+    def test_terminal_rgb_default_and_local_precedence(self):
+        local = self.local.read_text()
+        fixture = """
+if exists('+termguicolors')
+    call assert_equal(str2nr($EXPECTED_RGB), &termguicolors)
+endif
+"""
+        for term, vte, color, ssh, expected in (
+            ('xterm-256color', '', '', '', 0),
+            ('xterm-256color', '7600', 'truecolor', '', 1),
+            ('xterm-256color', '7600', 'truecolor', '/dev/fixture', 0),
+            ('dumb', '7600', 'truecolor', '', 0),
+            ('linux', '7600', 'truecolor', '', 0),
+        ):
+            with self.subTest(term=term, vte=vte, ssh=ssh):
+                self.env.update(TERM=term, VTE_VERSION=vte, COLORTERM=color, SSH_TTY=ssh,
+                                EXPECTED_RGB=str(expected))
+                self.run_vim(fixture, terminal=True)
+        self.env.update(TERM='xterm-256color', SSH_TTY='', EXPECTED_RGB='0')
+        self.local.write_text(local + """if exists('+termguicolors')
+    call assert_equal(1, &termguicolors)
+    set notermguicolors
+endif
+""")
+        self.run_vim(fixture, terminal=True)
+        self.assertIn('set notermguicolors', self.local.read_text())
+
+    def test_tmux_rgb_requires_all_clients_in_the_current_pane_session(self):
+        self.mock_command('tmux', r'''
+[[ $1 == -N && $2 == -S && $3 == /fixture/socket ]]
+[[ $4 == display-message && $7 == %14 && $9 == ';' &&
+   ${10} == list-clients && ${12} == '$9' ]]
+printf '123|$9|%%14|%s|%s\n' "$LINKED" "$FIXTURE_PANE_TTY"
+printf '%s' "$CLIENTS"
+''')
+        self.env.update(TERM='tmux-256color', TMUX='/fixture/socket,123,9', TMUX_PANE='%14',
+                        LINKED='0')
+        for clients, linked, ssh, expected in (
+            ('$9|xterm-256color|RGB,mouse\n', '0', '', 1),
+            ('$9|xterm-256color|RGB\n$9|xterm-256color|mouse\n', '0', '', 0),
+            ('$8|xterm-256color|RGB\n', '0', '', 0),
+            ('$9|tmux-256color|RGB\n', '0', '', 0),
+            ('$9|xterm-256color|\n', '0', '', 0),
+            ('', '0', '', 0),
+            ('$9|xterm-256color|RGB\n', '1', '', 0),
+            ('$9|xterm-256color|RGB\n', '0', '/dev/fixture', 0),
+        ):
+            with self.subTest(clients=clients, linked=linked, ssh=ssh):
+                self.env.update(CLIENTS=clients, LINKED=linked, SSH_TTY=ssh,
+                                EXPECTED_RGB=str(expected))
+                self.run_vim("""
+if exists('+termguicolors') && has('job')
+    call assert_equal(str2nr($EXPECTED_RGB), &termguicolors)
+endif
+""", terminal=True)
+
+    def test_direct_terminfo_rgb_capabilities(self):
+        tic = self.require_command('tic')
+        source = self.fixtures / 'direct.terminfo'
+        compiled = self.fixtures / 'terminfo'
+        source.write_text('xterm-direct|Dotfiles terminal fixture,\n\tuse=xterm-256color,\n')
+        compiled.mkdir()
+        self.run_command([tic, '-o', str(compiled), str(source)])
+        self.mock_command('infocmp', r'''
+[[ $1 == -1 && $2 == -x && $3 == xterm-direct ]]
+printf 'xterm-direct|fixture,\n\tcolors#%s,\n\tsetaf=fixture,\n\tsetab=fixture,\n' "$FIXTURE_COLORS"
+''')
+        self.env.update(TERM='xterm-direct', TERMINFO=str(compiled))
+        for colors, expected in (('0x1000000', '1'), ('256', '0')):
+            self.env.update(FIXTURE_COLORS=colors, EXPECTED_RGB=expected)
+            self.run_vim("""
+if exists('+termguicolors') && has('job')
+    call assert_equal($TERM, &term)
+    call assert_equal(str2nr($EXPECTED_RGB), &termguicolors)
+endif
+""", terminal=True)
 
     def test_local_files_and_missing_coc_after_force(self):
         user_files = {
@@ -78,6 +191,84 @@ call assert_equal(expand('~/.vim_data/session'), $SESSIONPATH)
 ''')
         for path, contents in user_files.items():
             self.assertEqual(path.read_text(), contents, path)
+
+    def test_mocha_uses_vim_capability_and_preserves_local_themes(self):
+        self.use_dein_fixture()
+        colors = self.home / '.vim/colors'
+        colors.mkdir(parents=True, exist_ok=True)
+        for name in ('molokai', 'catppuccin_mocha', 'fixture_local'):
+            (colors / f'{name}.vim').write_text(f"let g:colors_name = '{name}'\n")
+        airline = self.home / '.vim/autoload/airline/themes'
+        airline.mkdir(parents=True)
+        (airline / 'catppuccin_mocha.vim').write_text('" fixture airline theme\n')
+        self.env['TERM'] = 'xterm-256color'
+        local = self.local.read_text()
+        self.run_vim("""
+call assert_equal('molokai', g:colors_name)
+call assert_equal('solarized', g:airline_theme)
+""")
+        self.local.write_text(local + "if exists('+termguicolors') | set termguicolors | endif\n")
+        self.run_vim("""
+if exists('+termguicolors')
+    call assert_equal('catppuccin_mocha', g:colors_name)
+    call assert_equal('catppuccin_mocha', g:airline_theme)
+    call assert_true(index(g:fixture_bundles, 'catppuccin/vim') >= 0)
+endif
+""")
+        for failure in ('call MissingThemeFixture()', "throw 'fixture theme exception'"):
+            with self.subTest(scheme=failure):
+                (colors / 'catppuccin_mocha.vim').write_text(
+                    "let g:colors_name = 'broken'\nhi DotfilesPartialTheme ctermfg=1\n" + failure + '\n')
+                self.run_vim("""
+call assert_equal('molokai', g:colors_name)
+call assert_equal('solarized', g:airline_theme)
+call assert_equal('', synIDattr(hlID('DotfilesPartialTheme'), 'fg', 'cterm'))
+""")
+        (colors / 'catppuccin_mocha.vim').write_text("let g:colors_name = 'catppuccin_mocha'\n")
+        for failure in ('call MissingThemeFixture()', "throw 'fixture airline exception'"):
+            with self.subTest(airline=failure):
+                (airline / 'catppuccin_mocha.vim').write_text(failure + '\n')
+                self.run_vim("""
+if exists('+termguicolors')
+    call assert_equal('catppuccin_mocha', g:colors_name)
+endif
+call assert_equal('solarized', g:airline_theme)
+""")
+        with self.local.open('a') as config:
+            config.write("colorscheme fixture_local\nlet g:airline_theme = 'local-airline'\n")
+        self.run_vim("""
+call assert_equal('fixture_local', g:colors_name)
+call assert_equal('local-airline', g:airline_theme)
+""")
+
+    def test_theme_loading_leaves_vim_interrupt_uncaught(self):
+        self.local.write_text(self.local.read_text() + 'let g:colors_name = "fixture_local"\n')
+        colors = self.home / '.vim/colors'
+        airline = self.home / '.vim/autoload/airline/themes'
+        colors.mkdir(parents=True, exist_ok=True)
+        airline.mkdir(parents=True)
+        (colors / 'fixture_local.vim').write_text('let g:colors_name = "fixture_local"\n')
+        for theme in (colors / 'catppuccin_mocha.vim', airline / 'catppuccin_mocha.vim'):
+            with self.subTest(theme=theme.parent.name):
+                theme.write_text("call system('kill -INT ' . getpid())\nsleep 50m\n")
+                self.env['INTERRUPT_SCHEME'] = '1' if theme.parent == colors else ''
+                self.run_vim("""
+if exists('+termguicolors')
+    set termguicolors
+    unlet g:airline_theme
+    if !empty($INTERRUPT_SCHEME)
+        unlet g:colors_name
+    else
+        let g:colors_name = 'catppuccin_mocha'
+    endif
+    try
+        execute 'source ' . fnameescape(g:dotvim_root . '/config/appearance.vim')
+        call assert_report('theme loading swallowed an interrupt')
+    catch /^Vim:Interrupt$/
+    endtry
+endif
+""")
+                theme.unlink()
 
     def test_checkout_vimrc_loads_the_checkout_runtime(self):
         loader = self.work / 'checkout vimrc'

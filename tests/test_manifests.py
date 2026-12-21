@@ -231,13 +231,24 @@ fi
 
     def test_zsh_modules_precede_startup_files_and_follow_file_policy(self):
         runtime = self.home / '.zsh/runtime'
-        modules = {name: runtime / f'integrations/{name}' for name in ('kervlo.zsh', 'mise.zsh')}
+        modules = {name: runtime / name for name in (
+            'integrations/kervlo.zsh', 'integrations/mise.zsh',
+            'terminal/colors.zsh',
+        )}
         sources = ROOT / 'zsh/runtime'
         self.assertEqual({category.name: len(list(category.glob('*.zsh'))) for category in sources.iterdir()}, {
-            'environment': 2, 'plugins': 7, 'completion': 2, 'terminal': 3,
+            'environment': 2, 'plugins': 7, 'completion': 2, 'terminal': 4,
             'shell': 3, 'integrations': 7, 'commands': 4,
         })
-        macos_modules = {runtime / 'integrations' / name for name in ('homebrew.zsh', 'iterm2.zsh')}
+        macos_modules = {runtime / name for name in (
+            'integrations/homebrew.zsh', 'integrations/iterm2.zsh',
+        )}
+        shared = {
+            self.home / '.local/libexec/dotfiles/theme_assets.py': 'zsh/runtime/commands/theme_assets.py',
+            self.home / '.local/libexec/dotfiles/pager_colors.py': 'zsh/runtime/commands/pager_colors.py',
+            self.home / '.local/libexec/dotfiles/pager-colors.sh': 'common/pager-colors.sh',
+        }
+        iterm_command = self.home / '.local/libexec/dotfiles/iterm2_apply_colors.py'
         runtime_files = {runtime / path.relative_to(sources) for path in sources.glob('*/*.zsh')}
         # The generic Linux classification avoids host account lookups on macOS runners.
         for installer, kernel, distro in (
@@ -258,16 +269,27 @@ fi
                     expected = runtime_files - macos_modules
                     if distro == 'synology':
                         startup.append(self.home / '.profile')
-                declared = [target for target in targets if target.startswith(f'{runtime}/')]
+                expected = expected | shared.keys()
+                if kernel == 'Darwin':
+                    expected.add(iterm_command)
+                declared = [target for target in targets if target.startswith(
+                    (f'{runtime}/', f'{self.home}/.local/libexec/dotfiles/'))]
                 self.assertCountEqual(declared, map(str, expected))
                 self.assertLess(max(map(targets.index, declared)), min(targets.index(str(path)) for path in startup))
                 self.assertEqual(targets[-1], str(self.home / '.zshenv'))
                 self.assertEqual(snapshot_tree(self.home), before)
+                self.assertFalse((self.xdg / 'data').exists())
+                self.assertFalse((self.xdg / 'cache').exists())
 
         self.simulate_platform('Linux')
         self.run_installer('zsh')
+        self.assertFalse((self.xdg / 'data').exists())
+        self.assertFalse((self.xdg / 'cache').exists())
         for path in runtime_files - macos_modules:
             self.assert_file_matches(path, f'zsh/runtime/{path.relative_to(runtime)}')
+        for path, source in shared.items():
+            self.assert_file_matches(path, source)
+        self.assertFalse(iterm_command.exists())
         protected = (
             self.home / '.zsh/runtime/commands/custom.zsh',
             self.home / '.zsh_data/.zsh_history',
@@ -278,18 +300,47 @@ fi
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('user state\n')
         for name, module in modules.items():
-            self.assert_file_matches(module, f'zsh/runtime/integrations/{name}')
+            self.assert_file_matches(module, f'zsh/runtime/{name}')
             module.write_text('# local change\n')
         self.run_installer('zsh')
         for module in modules.values():
             self.assertEqual(module.read_text(), '# local change\n')
         self.run_installer('zsh', '--force')
         for name, module in modules.items():
-            self.assert_file_matches(module, f'zsh/runtime/integrations/{name}')
-            backup = self.backup_runs()[0] / f'home/.zsh/runtime/integrations/{name}'
+            self.assert_file_matches(module, f'zsh/runtime/{name}')
+            backup = self.backup_runs()[0] / f'home/.zsh/runtime/{name}'
             self.assertEqual(backup.read_text(), '# local change\n')
         for path in protected:
             self.assertEqual(path.read_text(), 'user state\n')
+
+    def test_git_only_helpers_and_personal_config_file_policy(self):
+        self.simulate_platform('Linux', distro='synology')
+        personal = self.home / '.gitconfig.local'
+        before = snapshot_tree(self.home)
+        self.run_installer('synology', '--dry-run', '--verbose')
+        self.assertEqual(snapshot_tree(self.home), before)
+        self.run_installer('synology')
+        self.assert_file_matches(personal, 'common/.gitconfig.local')
+        self.assert_file_matches(self.home / '.local/libexec/dotfiles/pager-colors.sh', 'common/pager-colors.sh')
+        self.assert_file_matches(self.home / '.local/libexec/dotfiles/pager_colors.py',
+                                 'zsh/runtime/commands/pager_colors.py')
+        self.assertFalse((self.home / '.zshenv').exists())
+        personal.write_text('[delta]\n    syntax-theme = TwoDark\n')
+        old = self.home / '.dotfiles'
+        old.mkdir()
+        (old / 'pager-colors.sh').write_text('unmanaged data\n')
+        original = snapshot_tree(self.home)
+        self.run_installer('synology')
+        self.run_installer('synology', '--force')
+        self.assertEqual(snapshot_tree(self.home), original)
+        libexec = self.home / '.local/libexec/dotfiles'
+        for path in (personal, libexec, libexec / 'pager-colors.sh',
+                     libexec / 'iterm2_apply_colors.py'):
+            with self.subTest(path=path):
+                self.env['BAT_CONFIG_PATH'] = str(path)
+                result = self.run_installer('zsh', '--dry-run', code=1)
+                self.assertIn('overlaps a declared destination', result.stderr)
+                self.assertEqual(snapshot_tree(self.home), original)
 
     def test_runtime_destination_in_catalog_outside_its_platform(self):
         self.simulate_platform('Linux')

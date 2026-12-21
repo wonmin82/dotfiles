@@ -1,0 +1,2 @@
+# Personal Git settings. The managed Git config reads this file last.
+# Add overrides here to keep them across Dotfiles installer updates.

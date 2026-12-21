@@ -185,15 +185,26 @@ matches_file() {
         return
     fi
     [[ $target_state == file ]] || return 1
+    if [[ $target == "$atuin_target" && -n $atuin_selection ]]; then
+        cmp -s -- "$target" - < <(cat -- "$source" && printf '%s\n' "$atuin_selection")
+        return
+    fi
     if cmp -s -- "$source" "$target"; then return 0; else result=$?; fi
     return "$result"
 }
 
 inspect_entry() {
-    local index=$1 kind source target decision=NEW detail='missing'
+    local index=$1 kind source target decision=NEW detail='missing' selection_status=0
     kind=${kinds[index]} source=${sources[index]} target=${targets[index]}
     if [[ $kind != link ]]; then inspect_source "$source" file || return 1; fi
     inspect_target "$kind" "$target" || return 1
+    if [[ $target == "$atuin_target" ]]; then
+        atuin_selection=$(atuin_install_selection) || selection_status=$?
+        if (( selection_status != 0 )) &&
+            { (( selection_status != 3 || force )) || [[ $target_state != file ]]; }; then
+            atuin_selection=''
+        fi
+    fi
     if [[ $target_state != missing ]]; then
         if [[ $kind == initial ]]; then
             decision=SKIP detail='user-managed'
@@ -204,11 +215,17 @@ inspect_entry() {
         elif [[ $? != 1 ]]; then
             file_error="Cannot compare managed file: $target"
             return 1
+        elif [[ $target == "$atuin_target" && -n $atuin_selection ]] && (( ! force )) &&
+            cmp -s -- "$source" "$target"; then
+            decision=SKIP detail='managed base configuration'
         elif (( ! force )); then
             decision=SKIP detail='existing content or metadata differs'
         else
             decision=OVERWRITE detail='verified backup required'
         fi
+    fi
+    if [[ $target == "$atuin_target" && -n $atuin_selection && $decision != SKIP ]]; then
+        detail="$detail; selects verified managed theme"
     fi
     if [[ $decision != SKIP ]]; then
         if (( ! system_scope )) && [[ $target != "$HOME/"* ]] &&
@@ -331,7 +348,7 @@ clear_stage() {
 
 publish_entry() {
     local index=$1 target=${targets[$1]} source=${sources[$1]} kind=${kinds[$1]}
-    local action=${actions[$1]} dir mode=644 group=$install_gid
+    local action=${actions[$1]} dir selection mode=644 group=$install_gid
     dir=${target%/*}
     [[ -n $dir ]] || dir=/
     verify_original "$index" || return 1
@@ -347,12 +364,19 @@ publish_entry() {
     if [[ $kind == link ]]; then
         ln -s -- "$source" "$stage_file" || return 1
     else
-        inspect_source "$source" file && cp -- "$source" "$stage_file" &&
-            chmod "$mode" "$stage_file" || return 1
+        inspect_source "$source" file && cp -- "$source" "$stage_file" || return 1
+        if [[ $target == "$atuin_target" && -n $atuin_selection ]]; then
+            chmod u+w "$stage_file" && printf '%s\n' "$atuin_selection" >> "$stage_file" || return 1
+        fi
+        chmod "$mode" "$stage_file" || return 1
     fi
     read_metadata "$stage_file" || return 1
     if [[ $meta_gid != "$group" ]]; then chgrp -h "$group" "$stage_file" || return 1; fi
 
+    if [[ $target == "$atuin_target" && -n $atuin_selection ]]; then
+        file_error="Atuin theme or configuration path changed during installation: $target"
+        selection=$(atuin_install_selection) && [[ $selection == "$atuin_selection" ]] || return 1
+    fi
     verify_original "$index" || return 1
     if [[ $action == NEW ]]; then
         # Link by basename into the parent. An existing destination, including

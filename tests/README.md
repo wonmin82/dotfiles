@@ -33,7 +33,9 @@ The Ubuntu job installs `man-db` and GNU `info` with apt and the official
 mise 2026.12.7 standalone binary, verified against its published SHA-256, in
 a root-owned `/usr/local/mise/bin`. The runner image makes `/usr/local/bin`,
 `/opt` and `/usr/share` writable by everyone, and Dotfiles does not run a mise
-there. The macOS job installs mise and `texinfo` with Homebrew. Because CI mode fails on
+there. The macOS job supplies mise and `texinfo` with Homebrew where needed. It
+uses the checksum-verified standalone uv 0.14.0 release in the runner's
+temporary directory for the SDK fixture. Because CI mode fails on
 unexpected skips, a local `--ci` run needs mise, `man`, GNU `info` and tmux
 too.
 
@@ -181,6 +183,111 @@ subtest outcomes feed the same coverage checks in both modes. Expected failures
 have their own count and cannot supply passing coverage. Use the verification
 watcher for longer runs. [Usage and recovery](../docs/codex-watch.md)
 
+## Theme checks
+
+```sh
+PYTHONPATH=tests python3 -B -m unittest -v test_themes
+```
+
+Theme tests use synthetic plist, TOML, INI and Git config data, a mocked curl, and
+a saved-profile API fixture. The Zsh regressions exercise explicit vivid
+refresh, final PATH selection, cache fallback, user overrides and maintenance
+exit status in the test home. The standard suite and `--native` include them.
+No test downloads upstream themes or edits a live iTerm2 profile.
+Installer fixtures assert the private `~/.local/libexec/dotfiles/` scope
+and check that installation and dry-run leave the XDG data and cache roots
+untouched. Read and write checks cover independent default and custom
+`$XDG_DATA_HOME/dotfiles/themes/` and `$XDG_CACHE_HOME/dotfiles/capabilities/`
+paths, including HOME aliases, unsafe overrides and earlier cache paths.
+
+The MC fixtures exercise native directory report parsing, XDG and profile
+root overrides, old paths, rejected shims, validated ANSI and Unicode, safe
+publication, ownership conflicts, exact config edits and verified backups.
+They cover the same MC selection policy through both maintenance commands,
+`MC_SKIN`, native defaults,
+ambiguous settings, known running processes, and concurrent changes to `ini`.
+
+The Atuin config regressions cover byte-exact managed selection, an explicit
+empty environment override, independent native paths, verified backup,
+repeat no-op, unsafe links and errors after preparing an asset. Installer
+fixtures exercise new, force and dry-run plans with and without a verified
+asset, including later PATH candidates after custom shims and mise links.
+Vim uses a disposable PTY with a compiled terminfo fixture, direct VTE
+metadata and scoped tmux clients. Theme fallback tests cover Vim errors,
+custom exceptions and interrupt propagation, alongside plugin and local
+override checks.
+On macOS, the hosted suite requires uv and uses a local wheel fixture with a
+transitive dependency. The actual uv binary exercises setup, repeat,
+project isolation, read-only failures with missing or damaged script
+environments, and recovery through explicit setup. File snapshots check
+the cache, packages and config, allowing only transient lock bookkeeping.
+The API fixture explicitly models a verified environment. The Zsh
+launcher fixture tests interpreter compatibility before invoking the helper.
+The saved-profile fixture queues RPC replies and requires the public runner
+to dispatch them. It checks that a direct connection leaves the reply queued,
+and verifies deadlines, signal exits, recovery with the connection still
+open, and task and loop cleanup. Run the focused fixtures with
+`PYTHONPATH=tests python3 -B -m unittest -v test_themes.ItermProfiles test_themes.ItermScriptEnvironment`.
+
+With the SDK and its dependencies already available in an isolated Python
+environment, run `python3 -B tests/iterm_sdk_acceptance.py -v` to exercise the
+real SDK's protobuf requests over an in-memory WebSocket. It compares the
+direct connection with the helper's list and dry-run paths and verifies
+reply delivery and cleanup. The standard suite does not require the SDK.
+Neither fixture contacts iTerm2 or reads live saved profiles.
+
+Run native Atuin and MC rendering and delta/bat acceptance with binaries already
+available in the test environment. The commands use disposable HOME, XDG,
+Git configuration and pseudo terminals.
+
+```sh
+python3 -B tests/atuin_theme_acceptance.py /absolute/path/to/atuin
+python3 -B tests/mc_theme_acceptance.py /absolute/path/to/mc /absolute/path/to/catppuccin.ini
+python3 -B tests/pager_theme_acceptance.py --delta /absolute/path/to/delta \
+    --bat /absolute/path/to/bat --benchmark --baseline REVIEWED_GIT_REVISION
+```
+
+The pager check traces the full supported option set and compares actual
+`git diff`, `git show` and `git log -p` rendering with explicit native
+delta options. Pass `--official-asset /absolute/path/to/catppuccin.gitconfig`
+to check an official asset fetched separately for native acceptance. The
+default test uses an offline synthetic feature.
+
+For MC, supply the official upstream skin fetched separately. The run uses
+native MC with an isolated HOME and an existing test ini. It checks the
+selected skin's ANSI output, Unicode borders, CLI and environment priority,
+and deferral while a test MC instance is running. It requires working process
+inspection and a PTY on the test host.
+
+The pager check also records Git's actual managed filter input and output,
+requires Mocha options and RGB output in `git add -p`, and inspects the
+staged hunk. It also exercises the existing line-number fallback and
+compares terminated and unterminated input with native delta. The benchmark
+compares disposable copies of the baseline and current helpers using each
+revision's supported data layout. It reports
+direct, first automatic, repeated automatic, opt-out and user-override
+timings, plus separate probe counts and observed theme application. The fzf
+measurement times the preview child command. Add `--planner-failures` to measure
+immediate failures and the production deadline with a deliberately delayed
+planner. The offline suite checks the output limit with a shortened fixture
+deadline. It also verifies safe `TMPDIR` selection and cancellation by
+SIGHUP, SIGINT and SIGTERM at the launcher, supervisor, planner and their
+process groups. Fixtures cover both raw signal termination and conventional
+interrupt exit codes, including a probe that keeps the planner pipe open.
+
+The Atuin GitHub workflow acquires official historical releases for applicable
+pull requests and manual runs. Weekly runs resolve and test the latest stable.
+The test checks a rendered RGB color, environment selection, missing and
+malformed theme fallback, automatic managed selection without a shell export, and whether preparation altered history
+data. Use `--file-priority` for the historical 18.18.0, 18.23.0 and 18.24.0
+releases, which give an explicit TOML value precedence over the environment.
+The latest stable check requires the environment to override the file.
+CLI startup or TOML parsing alone does not supply acceptance.
+
+For a local test run that must avoid native `mise reshim`, use a controlled
+PATH without mise. Keep the tools needed by the other selected native tests
+available. Record the native mise acceptance as a skip.
+
 ## Zsh startup benchmark
 
 Run this on an idle host from a clean checkout of the candidate:
@@ -189,8 +296,16 @@ Run this on an idle host from a clean checkout of the candidate:
 python3 -B tests/benchmark_zsh.py afbe02bc9cc22f1854c245929b2fdc1271e5cb38
 ```
 
+Add `--vivid /absolute/path/to/vivid` for missing, valid 8-bit and 24-bit,
+and corrupt data cases. The 24-bit case uses controlled terminfo data. The
+installed vivid generates both depths. The benchmark checks the selected mode
+and verifies each revision's prepared file contents and timestamp. With vivid,
+add `--loader` for 36 samples of 40 direct loader calls per applicable case.
+Use `--default-paths` for default XDG roots and `--compatibility` to simulate
+sysopen rejecting `nonblock` within the installed Zsh.
+
 The command prints both commit SHAs, the host and Zsh versions, median and
-IQR in milliseconds, and absolute and relative differences. It installs the
+observed range in milliseconds, and absolute and relative differences. It installs the
 archived baseline and checked-out candidate into the same disposable HOME
 using the test harness. Both use a matching loader, a simulated generic Linux
 startup, and the same legacy mise and deferred uv/uvx fixtures. After four

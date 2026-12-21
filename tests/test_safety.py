@@ -143,9 +143,19 @@ exec /usr/bin/mktemp "$@"
         self.mock_command('mv', 'exit 7')
         result = self.run_installer('synology', '-f', code=1)
         self.assertIn('Cannot replace', result.stderr)
-        self.assertIn('New: 1', result.stdout)
+        installed = {
+            '.local/libexec/dotfiles/theme_assets.py': 'zsh/runtime/commands/theme_assets.py',
+            '.local/libexec/dotfiles/pager_colors.py': 'zsh/runtime/commands/pager_colors.py',
+            '.local/libexec/dotfiles/pager-colors.sh': 'common/pager-colors.sh',
+            '.gitconfig.local': 'common/.gitconfig.local',
+            '.gitconfig': 'common/.gitconfig',
+        }
+        self.assertIn(f'New: {len(installed)}\n', result.stdout)
         self.assertNotIn('[OK]', result.stdout)
-        self.assert_file_matches(self.home / '.gitconfig', 'common/.gitconfig')
+        for destination, source in installed.items():
+            self.assert_file_matches(self.home / destination, source)
+        self.assertFalse((self.home / '.curlrc').exists())
+        self.assertFalse((self.home / '.tmux.conf').exists())
         self.assertEqual(target.read_text(), 'keep this original')
         self.assertEqual((self.backup_runs()[0] / 'home/.wgetrc').read_text(), target.read_text())
         self.assertFalse(self.lock().exists())

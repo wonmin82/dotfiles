@@ -153,6 +153,85 @@ class ZshRegression(IsolatedTest):
         self.run_installer('zsh')
         self.shell_dir = self.home / '.zsh'
 
+    def test_iterm2_apply_probes_python_before_the_helper(self):
+        script = '''
+source "$HOME/.zsh/runtime/terminal/colors.zsh"
+source "$HOME/.zsh/runtime/integrations/iterm2.zsh"
+functions[fixture_theme_tool]=$functions[__dotfiles_theme_tool]
+__dotfiles_theme_tool() {
+    print -r -- "$1" >> "$HOME/tool-lookups"
+    fixture_theme_tool "$@"
+}
+iterm2-apply-colors "$@"
+'''
+        args = [self.zsh, '-dfc', script, 'fixture']
+        self.env['FIXTURE_PYTHON'] = sys.executable
+        missing = self.run_command(args + ['--list'], code=1)
+        self.assertIn('No installed direct Python interpreter', missing.stderr)
+        self.assertIn('--setup', missing.stderr)
+        lookups = self.home / 'tool-lookups'
+        lookups.unlink()
+        for options in ([], ['--help'], ['-h']):
+            self.assertIn('Usage:', self.run_command(args + options).stdout)
+            self.assertFalse(lookups.exists())
+        self.mock_command('python3', r'''
+[[ $MISE_AUTO_INSTALL == false && $MISE_OFFLINE == true ]]
+if [[ $2 == -c ]]; then
+    printf 'probe\n' >> "$HOME/python-calls"
+    [[ $FIXTURE_PYTHON_VERSION != broken ]] || exit 60
+    exec "$FIXTURE_PYTHON" -EBs -c '
+import ast, os, signal, sys
+if os.environ.get("FIXTURE_PYTHON_SIGNAL"):
+    signum = getattr(signal, "SIG" + os.environ["FIXTURE_PYTHON_SIGNAL"])
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+version = tuple(map(int, sys.argv[1].split(".")))
+ast.parse(sys.argv[2], feature_version=version)
+sys.version_info = version
+exec(sys.argv[2])
+' "$FIXTURE_PYTHON_VERSION" "$3"
+fi
+printf 'helper %s\n' "$3" >> "$HOME/python-calls"
+''')
+        calls = self.home / 'python-calls'
+        for options in ([], ['--help'], ['-h']):
+            self.assertIn('Usage:', self.run_command(args + options).stdout)
+            self.assertFalse(calls.exists())
+        shim_dir = self.work / 'mise shims'
+        shim_dir.mkdir()
+        (shim_dir / 'python3').symlink_to(
+            self.mock_command('mise', 'touch "$HOME/shim-invoked"; exit 99'))
+        self.env['MISE_SHIMS_DIR'] = str(shim_dir)
+        self.env['PATH'] = f"{shim_dir}:{self.env['PATH']}"
+        for version in ('3.7', '3.8', 'broken'):
+            with self.subTest(version=version):
+                self.env['FIXTURE_PYTHON_VERSION'] = version
+                result = self.run_command(args + ['--list'], code=1)
+                self.assertIn('Python 3.9+', result.stderr)
+                self.assertIn('Could not check Python' if version == 'broken' else 'older than Python 3.9',
+                              result.stderr)
+                if version == 'broken':
+                    self.assertIn('(exit 60)', result.stderr)
+                self.assertIn('--setup', result.stderr)
+                self.assertIn('https://github.com/catppuccin/iterm', result.stderr)
+                self.assertEqual(calls.read_text().splitlines(), ['probe'])
+                calls.unlink()
+        self.env['FIXTURE_PYTHON_VERSION'] = '3.9'
+        self.run_command(args + ['--list'])
+        self.assertEqual(calls.read_text().splitlines(), ['probe', 'helper --list'])
+        self.assertFalse((self.home / 'shim-invoked').exists())
+        for signal_name, status in (('HUP', 129), ('INT', 130), ('TERM', 143)):
+            with self.subTest(signal=signal_name):
+                calls.write_text('')
+                lookups.write_text('')
+                self.env['FIXTURE_PYTHON_SIGNAL'] = signal_name
+                result = self.run_command(args + ['--setup'], code=None)
+                self.assertEqual(lookups.read_text().splitlines(), ['python3'])
+                self.assertEqual(calls.read_text().splitlines(), ['probe'])
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(result.stderr, '')
+
     def isolate_startup(self, on_plugins='', *, loader=True):
         self.plugin_root = self.home / '.zsh_data/antidote'
         self.plugin_loader = self.plugin_root / 'loader.zsh'
@@ -1572,10 +1651,11 @@ mode=dirty
         script = '''
 [[ $options[interactive] == on && -n $HISTFILE ]] || exit 10
 [[ ${_comps[dotfiles_fixture]} == "$1" && ${_comps[itp]} == __itp_completion ]] || exit 11
-(( $+functions[install-plugins] && $+functions[update-plugins] )) || exit 12
+(( $+functions[install-plugins] && $+functions[update-plugins] &&
+   $+functions[update-themes] && $+functions[update-lscolors] )) || exit 12
 [[ $(bindkey '^Z') == *fancy-ctrl-z ]] || exit 13
 [[ "$skip_global_compinit" == 1 ]] || exit 14
-for old in system-refresh local-refresh package-refresh lscolors-refresh update-lscolors \
+for old in system-refresh local-refresh package-refresh lscolors-refresh \
     __dotfiles_update_lscolors system-clean package-cleanup python-package-refresh; do
     if whence "$old" >/dev/null; then exit 15; fi
 done
@@ -1966,6 +2046,417 @@ source "$ZDOTDIR/.zshrc" && LS_COLORS=child command zsh -dic '[[ $LS_COLORS == "
         self.assertEqual(git_trace.read_bytes(), git_calls)
         self.assertEqual((self.home / 'maintenance-trace').read_bytes(), maintenance)
         self.assertEqual(self.plugin_loader.read_bytes(), published)
+
+    def test_vivid_refresh_fallback_and_post_mise_selection(self):
+        self.mock_antidote()
+        (self.bin / 'python3').symlink_to(sys.executable)
+        cache = self.xdg / 'data/dotfiles/themes/vivid/ls-colors'
+        local_config = self.home / '.zshenv.local'
+        local_config.write_text("""
+builtin zmodload -Fa zsh/terminfo -p:terminfo
+zmodload() {
+    if [[ $# == 1 && $1 == zsh/terminfo ]]; then
+        typeset -gA terminfo=(colors "${TEST_COLORS:-256}")
+    else
+        builtin zmodload "$@"
+    fi
+}
+""")
+        self.env['TEST_COLORS'] = '256'
+        self.plugin_shell('install-plugins')
+        trace = self.home / 'vivid-calls'
+        self.env['TEST_VIVID_TRACE'] = str(trace)
+        vivid = self.mock_command('vivid', r'''[[ $MISE_AUTO_INSTALL == false && $MISE_OFFLINE == true && $HOME != "$TEST_ACTUAL_HOME" ]]
+printf '%s\n' "$*" >> "$TEST_VIVID_TRACE"
+case "$*" in
+    --help) printf '%s\n' '--color-mode 24-bit 8-bit' ;;
+    themes) printf '%s\n' catppuccin-mocha ;;
+    '--color-mode 24-bit generate catppuccin-mocha') printf '%s\n' 'di=0;38;2;1;2;3' ;;
+    '--color-mode 8-bit generate catppuccin-mocha')
+        [[ ${TEST_VIVID_FAIL:-0} == 0 ]] || exit "$TEST_VIVID_FAIL"
+        printf '%s\n' "${TEST_INDEXED:-di=0;38;5;123}"
+        ;;
+    *) exit 90 ;;
+esac
+''')
+        self.env['TEST_ACTUAL_HOME'] = str(self.home)
+        self.assertFalse(cache.exists())
+        self.assertFalse(trace.exists())
+        self.assertIn('updated', self.plugin_shell('update-lscolors').stdout)
+        original = snapshot_tree(cache.parent)
+        self.assertEqual(trace.read_text().splitlines(), [
+            '--help', 'themes', '--color-mode 24-bit generate catppuccin-mocha',
+            '--color-mode 8-bit generate catppuccin-mocha',
+        ])
+        self.assertIn('unchanged', self.plugin_shell('update-lscolors').stdout)
+        self.assertEqual(snapshot_tree(cache.parent), original)
+        for failure, output in [('9', ''), ('0', 'di=0;38;2;1;2;3'), ('0', 'di=0;38;5;256'),
+                                ('0', 'bad value')]:
+            with self.subTest(failure=failure, output=output):
+                self.env.update(TEST_VIVID_FAIL=failure, TEST_INDEXED=output)
+                self.plugin_shell('update-lscolors', 1)
+                self.assertEqual(snapshot_tree(cache.parent), original)
+        self.env.pop('TEST_VIVID_FAIL')
+        self.env.pop('TEST_INDEXED')
+        previous_calls = trace.read_bytes()
+        verify = """
+[[ ${LS_COLORS-unset} == "$EXPECTED_LS" ]] || exit 51
+zstyle -a ':completion:fixture' list-colors colors || exit 52
+[[ "${(j.:.)colors}" == "${EXPECTED_LS#unset}" ]] || exit 53
+zstyle -a ':completion:x:y:-command-:anything' list-colors command_style || exit 54
+[[ -z $command_style ]] || exit 55
+"""
+        managed = 'di=0;38;5;123'
+        fallback = 'di=38;5;30:*.py=38;5;41'
+        self.env['EXPECTED_LS'] = managed
+        self.plugin_shell(verify)
+        self.env.update(TEST_COLORS='16777216', EXPECTED_LS='di=0;38;2;1;2;3')
+        self.plugin_shell(verify)
+        self.env.update(TEST_COLORS='256', TMUX='fixture', SSH_CONNECTION='fixture', EXPECTED_LS=managed)
+        self.plugin_shell(verify)
+        moved = vivid.with_name('vivid-disabled')
+        vivid.rename(moved)
+        self.env.update(EXPECTED_LS=fallback, LS_COLORS=managed)
+        self.plugin_shell(verify)
+        self.assertEqual(snapshot_tree(cache.parent), original)
+        shims = self.work / 'shims'
+        shims.mkdir()
+        (shims / 'vivid').symlink_to(moved)
+        self.env['MISE_SHIMS_DIR'] = str(shims)
+        self.env['TEST_SHIMS'] = str(shims)
+        with local_config.open('a') as stream:
+            stream.write('path=("$TEST_SHIMS" $path)\n')
+        self.plugin_shell(verify)
+        self.assertIn('skipped', self.plugin_shell('update-lscolors').stdout)
+        # The final stage must see an executable added after plugin/completion setup.
+        late = self.work / 'late-bin'
+        late.mkdir()
+        moved.rename(late / 'vivid')
+        self.env.update(TEST_LATE=str(late), EXPECTED_LS=managed)
+        (self.shell_dir / 'runtime/integrations/python.zsh').write_text('path=("$TEST_LATE" $path)\n')
+        self.plugin_shell(verify)
+        self.assertEqual(trace.read_bytes(), previous_calls)
+        original_cache = cache.read_bytes()
+        cache.write_bytes(original_cache + b'garbage')
+        self.env['EXPECTED_LS'] = fallback
+        self.plugin_shell(verify)
+        cache.write_bytes(original_cache)
+        self.env.update(LS_COLORS='', EXPECTED_LS='')
+        self.plugin_shell(verify)
+        self.env.update(LS_COLORS='di=33', EXPECTED_LS='di=33', DOTFILES_LS_COLORS_MODE='preserve')
+        self.plugin_shell(verify)
+        del self.env['DOTFILES_LS_COLORS_MODE']
+        with local_config.open('a') as stream:
+            stream.write('export LS_COLORS=di=34\n')
+        self.env['EXPECTED_LS'] = 'di=34'
+        self.plugin_shell(verify)
+        with local_config.open('a') as stream:
+            stream.write('unset LS_COLORS\n')
+        self.env['EXPECTED_LS'] = 'unset'
+        self.plugin_shell(verify)
+        self.assertEqual(trace.read_bytes(), previous_calls)
+
+    def test_ls_colors_cache_path_policy(self):
+        data = self.home / "data 'override' #[]"
+        relative = 'dotfiles/themes/vivid/ls-colors'
+        cache = data / relative
+        cache.parent.mkdir(parents=True)
+        content = b'dotfiles vivid catppuccin-mocha v1\n24-bit di=0;38;2;1;2;3\n8-bit di=0;38;5;123\n'
+        cache.write_bytes(content)
+        cache.chmod(0o600)
+        vivid = self.mock_command('vivid', 'exit 90')
+        home_alias = self.root / 'home-alias'
+        home_alias.symlink_to(self.home)
+        other = self.root / 'other-home-parent'
+        (other / 'subdir').mkdir(parents=True)
+        shutil.copytree(data, other / self.home.name / data.name)
+        (self.root / 'hop').symlink_to(other / 'subdir')
+        ambiguous_home = self.root / 'ambiguous-home'
+        ambiguous_home.symlink_to(f'hop/../{self.home.name}')
+        middle = self.home / 'alias'
+        nested = self.home / 'nested'
+        shutil.copytree(data, nested / data.name)
+        middle.symlink_to(nested)
+        (self.home / 'data-alias').symlink_to(data)
+        cache_alias = self.home / 'cache-alias'
+        cache_alias.mkdir()
+        (cache_alias / 'dotfiles').symlink_to(data / 'dotfiles')
+        unsafe = self.home / 'unsafe'
+        shutil.copytree(data, unsafe / data.name)
+        unsafe.chmod(0o777)
+        external = self.xdg / 'external data'
+        shutil.copytree(data, external)
+        shutil.copytree(data, self.home / '.cache')
+        self.env['XDG_CACHE_HOME'] = str(self.home / '.cache')
+        legacy = self.home / '.cache' / relative
+        legacy_before = snapshot_tree(legacy.parent)
+        shutil.copytree(data, self.home / '.local/share')
+        shell = '''
+source "$1"
+builtin zmodload -Fa zsh/terminfo -p:terminfo
+typeset -gA terminfo=(colors 256)
+ZSHDATADIR=$HOME/unrelated-zsh-data
+if [[ -n $TEST_SHELL_DATA ]]; then
+    typeset +x XDG_DATA_HOME
+    XDG_DATA_HOME=$TEST_SHELL_DATA
+fi
+LS_COLORS=di=33
+if [[ -n $TEST_FOREIGN ]]; then
+    zmodload zsh/stat
+    zstat() {
+        builtin zstat "$@" || return
+        if [[ ${@: -1} == "$TEST_FOREIGN" || ( $TEST_FOREIGN == file && $* == *" -f "* ) ]]; then
+            info[uid]=$((EUID + 1))
+        fi
+    }
+fi
+__dotfiles_finalize_ls_colors
+print -r -- "$LS_COLORS"
+'''
+
+        def expect(location, value, *, home=self.home, foreign='', shell_data=''):
+            self.env.update(HOME=str(home), TEST_FOREIGN=str(foreign), TEST_SHELL_DATA=shell_data)
+            if location is None:
+                self.env.pop('XDG_DATA_HOME', None)
+            else:
+                self.env['XDG_DATA_HOME'] = str(location)
+            result = self.run_command([self.zsh, '-dfc', shell, 'cache',
+                                       str(ROOT / 'zsh/runtime/terminal/colors.zsh')])
+            self.assertEqual(result.stdout.strip(), value)
+            self.assertEqual(result.stderr, '')
+
+        expect(data, 'di=0;38;5;123')
+        expect(home_alias / data.name, 'di=0;38;5;123', home=home_alias)
+        expect(data, 'di=0;38;5;123', home=home_alias)
+        expect(ambiguous_home / data.name, 'di=33', home=ambiguous_home)
+        expect(external, 'di=0;38;5;123')
+        for location in (None, '', 'relative'):
+            expect(location, 'di=0;38;5;123')
+        expect(None, 'di=0;38;5;123', shell_data=str(cache_alias))
+        (self.home / '.local/share' / relative).unlink()
+        expect(None, 'di=33')
+        self.assertEqual(snapshot_tree(legacy.parent), legacy_before)
+        for location in (middle / data.name, self.home / 'data-alias', cache_alias,
+                         unsafe / data.name, str(unsafe / '..' / data.name), f'/{data}'):
+            with self.subTest(path=location):
+                expect(location, 'di=33')
+        expect(data, 'di=33', foreign=data)
+        expect(data, 'di=33', foreign='file')
+        original = cache.with_name('original')
+        cache.rename(original)
+        cache.symlink_to(original)
+        expect(data, 'di=33')
+        cache.unlink()
+        os.link(original, cache)
+        expect(data, 'di=33')
+        cache.unlink()
+        original.rename(cache)
+        vivid.unlink()
+        expect(data, 'di=33')
+        self.assertEqual(cache.read_bytes(), content)
+
+    def test_ls_colors_sysopen_compatibility(self):
+        cache = self.xdg / 'data/dotfiles/themes/vivid/ls-colors'
+        cache.parent.mkdir(parents=True)
+        rgb, indexed = 'di=0;38;2;1;2;3', 'di=0;38;5;123'
+        content = f'dotfiles vivid catppuccin-mocha v1\n24-bit {rgb}\n8-bit {indexed}\n'.encode()
+        self.mock_command('vivid', 'exit 90')
+        replacement = cache.with_name('replacement')
+        replacement.write_bytes(content)
+        replacement.chmod(0o600)
+        self.env.update(TEST_CACHE=str(cache), TEST_MV=str(self.bin / 'mv'))
+        shell = '''
+source "$1"
+zmodload zsh/system && zmodload zsh/stat || exit 50
+builtin zmodload -Fa zsh/terminfo -p:terminfo
+typeset -A terminfo=(colors "$TEST_COLORS")
+typeset -a probes opens opened
+integer reads=0
+sysopen() {
+    if [[ ${@: -1} == /dev/null ]]; then
+        probes+=("$3")
+        if [[ $TEST_FAULT == no-probe || ($TEST_FAULT != native-failure && $3 == *nonblock*) ]]; then
+            print -ru2 -- 'fixture: sysopen probe rejected'
+            return 1
+        fi
+    else
+        opens+=("$3")
+        for opened_fd in "${opened[@]}"; do
+            [[ ! -e /dev/fd/$opened_fd ]] || exit 51
+        done
+        if [[ $TEST_FAULT == native-failure ]]; then
+            print -ru2 -- 'fixture: cache open failed'
+            return 1
+        fi
+        if [[ $TEST_FAULT == replace ]]; then
+            "$TEST_MV" -- "${TEST_CACHE:h}/replacement" "$TEST_CACHE" || exit 52
+        fi
+    fi
+    # The native-failure fixture models support even on a pre-5.9 test host.
+    if [[ $TEST_FAULT == native-failure ]]; then
+        builtin sysopen -r -o nofollow,cloexec -u "$5" -- "${@: -1}" || return
+    else
+        builtin sysopen "$@" || return
+    fi
+    opened+=("${(P)5}")
+}
+zstat() {
+    builtin zstat "$@" || return
+    case $TEST_FAULT:$* in
+        (owner:*-L*"$TEST_CACHE") info[uid]=$(( EUID + 1 )) ;;
+        (after-file:*-L*"$TEST_CACHE"|after-home:*-H*"$HOME"|after-path:*-L*"${TEST_CACHE:h}")
+            if (( reads )); then
+                (( info[inode] += 1 ))
+            fi
+            ;;
+    esac
+    return 0
+}
+sysread() {
+    (( ++reads ))
+    builtin sysread "$@"
+}
+LS_COLORS=di=33
+if [[ $TEST_FAULT == preserve ]]; then
+    DOTFILES_LS_COLORS_MODE=preserve
+fi
+if [[ $TEST_FAULT == fifo ]]; then
+    # Exercise the pre-open check even if the startup eligibility check passed earlier.
+    __dotfiles_read_ls_colors "$TEST_CACHE" || :
+else
+    __dotfiles_finalize_ls_colors
+    zstyle -a ':completion:fixture' list-colors colors || exit 53
+    [[ ${(j.:.)colors} == "$LS_COLORS" ]] || exit 54
+fi
+for opened_fd in "${opened[@]}"; do
+    [[ ! -e /dev/fd/$opened_fd ]] || exit 55
+done
+print -r -- "$LS_COLORS" "${(j.:.)probes}" "${(j.:.)opens}" "$reads"
+'''
+        supported = 'nofollow,nonblock,cloexec'
+        compatible = 'nofollow,cloexec'
+        probes = f'{supported}:{compatible}'
+
+        def expect(fault='', *, colors=256, value='di=33', probe=probes, opened='', reads=0):
+            self.env.update(TEST_FAULT=fault, TEST_COLORS=str(colors))
+            result = self.run_command([self.zsh, '-dfc', shell, 'cache',
+                                       str(ROOT / 'zsh/runtime/terminal/colors.zsh')], timeout=5)
+            self.assertEqual(result.stdout, f'{value} {probe} {opened} {reads}\n')
+            self.assertEqual(result.stderr, '')
+
+        expect(probe='')
+        cache.write_bytes(content)
+        cache.chmod(0o600)
+        expect(value=indexed, opened=compatible, reads=1)
+        expect(colors=16777216, value=rgb, opened=compatible, reads=1)
+        expect(colors=16, probe='')
+        expect('preserve', probe='')
+        expect('no-probe')
+        expect('native-failure', probe=supported, opened=supported)
+        expect('owner')
+        cache.parent.chmod(0o770)
+        expect(probe='')
+        cache.parent.chmod(0o700)
+        cache.chmod(0o640)
+        expect()
+        cache.chmod(0o600)
+        for invalid in (b'', b'x' * 131073):
+            with self.subTest(size=len(invalid)):
+                cache.write_bytes(invalid)
+                expect()
+        for invalid in (content + b'extra', content.replace(b'v1', b'v2'),
+                        content.replace(b'8-bit ', b'24-bit '), content.replace(b';123', b';256')):
+            with self.subTest(content=invalid):
+                cache.write_bytes(invalid)
+                expect(opened=compatible, reads=1)
+        cache.unlink()
+        os.mkfifo(cache, 0o600)
+        expect('fifo')
+        cache.unlink()
+        cache.symlink_to(replacement)
+        expect()
+        cache.unlink()
+        os.link(replacement, cache)
+        expect()
+        cache.unlink()
+        cache.write_bytes(content)
+        cache.chmod(0o600)
+        expect('replace', opened=compatible)
+        for fault in ('after-file', 'after-home', 'after-path'):
+            with self.subTest(fault=fault):
+                expect(fault, opened=compatible, reads=1)
+
+    def test_theme_maintenance_preserves_required_failures_and_interruption(self):
+        self.isolate_maintenance()
+        setup = """
+function __dotfiles_refresh_theme() {
+    print -r -- "$1" >&3
+    if [[ $1 == "${TEST_THEME_FAILURE:-}" ]]; then return "$TEST_THEME_STATUS"; fi
+}
+"""
+        self.env.update(TEST_THEME_FAILURE='atuin', TEST_THEME_STATUS='73')
+        targets = ('iterm2', 'atuin', 'delta', 'mc', 'lscolors')
+        self.run_maintenance('update-themes', setup=setup, code=1,
+                             calls=(*targets, 'update-themes: 1 of 5 targets failed.'))
+        self.run_maintenance('update-themes', 'atuin', setup=setup, code=73, calls=('atuin',))
+        self.run_maintenance('update-themes', 'mc', setup=setup, calls=('mc',))
+        self.run_maintenance('update-lscolors', setup=setup, calls=('lscolors',))
+        self.run_maintenance('update-themes', 'lscolors', setup=setup, code=2)
+        diagnostics = self.run_maintenance('update-user', setup=setup,
+                                            calls=(*USER_UPDATE_CALLS, *targets, 'clean-system'))
+        self.assertIn('optional theme refresh failed', diagnostics)
+        for status in ('130', '143'):
+            with self.subTest(status=status):
+                self.env['TEST_THEME_STATUS'] = status
+                self.run_maintenance('update-user', setup=setup, code=int(status),
+                                     calls=(*USER_UPDATE_CALLS, 'iterm2', 'atuin'))
+        self.env['TEST_THEME_STATUS'] = '73'
+        self.run_maintenance('update-user', setup=setup + '\nfunction clean-system() { return 81; }\n',
+                             code=81, calls=(*USER_UPDATE_CALLS, *targets))
+
+    def test_mc_refresh_uses_identical_helper_arguments_for_both_commands(self):
+        self.isolate_maintenance()
+        direct = self.mock_command('mc', 'exit 77')
+        mise = self.mock_command('mise', 'exit 88')
+        shims = self.work / 'shims'
+        shims.mkdir()
+        (shims / 'mc').symlink_to(mise)
+        other = self.work / 'other'
+        other.mkdir()
+        os.link(mise, other / 'mc')
+        self.env.update(TEST_MC_SHIMS=str(shims), TEST_MC_OTHER=str(other), TEST_MC_DIRECT=str(direct))
+        self.mock_command('python3', r'''
+if [[ $* == '-IB -c '* ]]; then exit 0; fi
+[[ $MISE_AUTO_INSTALL == false && $MISE_OFFLINE == true ]]
+[[ $# == 9 && $1 == -IB && $2 == "$HOME/.local/libexec/dotfiles/theme_assets.py" &&
+   $3 == mc && $4 == --tool && $5 == "$TEST_MC_DIRECT" && $6 == --curl &&
+   $7 == "${TEST_MC_DIRECT%/*}/curl" && $8 == --git && -z $9 ]]
+printf 'mc refreshed\n'
+exit "${TEST_MC_STATUS:-0}"
+''')
+        setup = '''
+path=("$TEST_MC_SHIMS" "$TEST_MC_OTHER" $path)
+function update-lscolors() { print -r -- lscolors; }
+functions[fixture_refresh]=$functions[__dotfiles_refresh_theme]
+__dotfiles_refresh_theme() {
+    if [[ $1 == mc ]]; then fixture_refresh "$@"; else print -r -- "$1"; fi
+}
+'''
+        self.run_maintenance('update-themes', 'mc', setup=setup, calls=('mc refreshed',))
+        self.run_maintenance('update-themes', setup=setup,
+                             calls=('iterm2', 'atuin', 'delta', 'mc refreshed', 'lscolors',
+                                    'update-themes: 0 of 5 targets failed.'))
+        self.env['TEST_MC_STATUS'] = '73'
+        self.run_maintenance('update-themes', 'mc', setup=setup, code=73, calls=('mc refreshed',))
+        self.run_maintenance('update-themes', setup=setup, code=1,
+                             calls=('iterm2', 'atuin', 'delta', 'mc refreshed', 'lscolors',
+                                    'update-themes: 1 of 5 targets failed.'))
+        direct.unlink()
+        skipped = 'mc: skipped: installed executable unavailable'
+        self.run_maintenance('update-themes', 'mc', setup=setup, calls=(skipped,))
+        self.run_maintenance('update-themes', setup=setup,
+                             calls=('iterm2', 'atuin', 'delta', skipped, 'lscolors',
+                                    'update-themes: 0 of 5 targets failed.'))
 
     def test_invalid_lscolors_targets_keep_the_published_loader(self):
         self.mock_antidote()
@@ -2733,14 +3224,109 @@ __dotfiles_uv_completions
 [[ ${_comps[uv]} == _files && ${_comps[uvx]} == _files ]] || exit 12
 [[ $widgets[fzf-history-widget] == user:fzf_fixture ]] || exit 13
 [[ $(bindkey -M emacs '^R') == *atuin-search ]] || exit 14
-[[ $aliases[ell] == eza* && $aliases[bcat] == bat* ]] || exit 15
+[[ $aliases[ell] == eza* && $aliases[bcat] == 'bat --paging=never' ]] || exit 15
 '''])
-        for cmd in ('atuin', 'eza', 'bat', 'zoxide'):
+        (self.home / '.zshenv.local').write_text("""
+builtin zmodload -Fa zsh/terminfo -p:terminfo
+zmodload() {
+    if [[ $# == 1 && $1 == zsh/terminfo ]]; then
+        typeset -gA terminfo=(colors 16777216)
+    else
+        builtin zmodload "$@"
+    fi
+}
+""")
+        preview_opts = self.run_command([self.zsh, '-dic', '''
+[[ $FZF_DEFAULT_OPTS == *"prompt:#cba6f7"* ]] || exit 16
+[[ $FZF_CTRL_T_OPTS == *"bat-preview "* && $FZF_CTRL_T_OPTS != *--theme* ]] || exit 17
+print -r -- "$FZF_CTRL_T_OPTS"
+''']).stdout.strip()
+        _, preview = shlex.split(preview_opts)
+        odd_file = self.work / "-quote's\nline.py"
+        odd_file.write_text('fixture\n')
+        preview = preview.replace('{}', shlex.quote(str(odd_file)))
+        for bat in ('bat', 'batcat'):
+            self.mock_command(bat, f'''printf '%s\\0' {bat} "$@"''')
+            self.assertEqual(self.run_command(['/bin/sh', '-c', preview]).stdout.split('\0'), [
+                bat, '--color=always', '--style=numbers', '--paging=never', '--line-range=:300',
+                '--', str(odd_file), '',
+            ])
+            (self.bin / bat).unlink()
+        self.env['FZF_DEFAULT_OPTS'] = '--color=fg:blue'
+        self.run_command([self.zsh, '-dic', '''
+[[ $FZF_DEFAULT_OPTS == '--color=fg:blue' && ! -v FZF_CTRL_T_OPTS ]]
+'''])
+        del self.env['FZF_DEFAULT_OPTS']
+        self.env['FZF_DEFAULT_OPTS_FILE'] = str(self.fixtures / 'user-fzf')
+        self.run_command([self.zsh, '-dic', '[[ ! -v FZF_DEFAULT_OPTS && ! -v FZF_CTRL_T_OPTS ]]'])
+        del self.env['FZF_DEFAULT_OPTS_FILE']
+        for cmd in ('atuin', 'eza', 'zoxide'):
             (self.bin / cmd).unlink()
         self.run_command([self.zsh, '-dic', '''
 (( ! $+functions[z] && ! $+aliases[bcat] )) || exit 11
 [[ $(bindkey -M emacs '^R') != *atuin-search ]] || exit 12
 '''])
+
+    def test_bat_shortcuts_preserve_zsh_alias_and_function_priority(self):
+        cli = ROOT / 'zsh/runtime/integrations/cli.zsh'
+        first = self.mock_command('bat', 'printf "raw <%s>\n" "$*"')
+        replacement = self.work / 'replacement'
+        replacement.mkdir()
+        replaced = replacement / 'bat'
+        replaced.write_text('#!/bin/sh\nprintf "replacement <%s>\\n" "$*"\n')
+        replaced.chmod(0o755)
+        self.env.update(REPLACEMENT=str(replacement), RAW_BAT=str(first))
+        script = self.fixtures / 'bat-shortcuts.zsh'
+        script.write_text('''
+rehash
+alias bat='print -r -- early'
+source "$1"
+bcat one
+alias bat='print -r -- late'
+bat one
+bcat two
+bplain three
+unalias bat
+bcat four
+function bat { print -r -- "user-fn $*" }
+bplain five
+function bat { print -r -- "new-fn $*" }
+bcat six
+command bat direct
+"$RAW_BAT" absolute
+unfunction bat
+path=("$REPLACEMENT" "$path[@]")
+bcat seven
+''')
+        result = self.run_command([self.zsh, '-dfi', str(script), str(cli)])
+        self.assertEqual(result.stdout.splitlines(), [
+            'early --paging=never one', 'late one', 'late --paging=never two',
+            'late --plain --paging=never three', 'raw <--paging=never four>',
+            'user-fn --plain --paging=never five', 'new-fn --paging=never six',
+            'raw <direct>', 'raw <absolute>', 'replacement <--paging=never seven>',
+        ])
+        self.mock_command('batcat', 'printf "batcat <%s>\n" "$*"')
+        for both in (True, False):
+            if not both:
+                first.unlink()
+            script.write_text('''
+rehash
+function bcat { print -r -- "user bcat $*" }
+alias bplain='print -r -- user-bplain'
+source "$1"
+bcat one
+bplain two
+unfunction bcat
+unalias bplain
+source "$1"
+bcat three
+batcat four
+''')
+            result = self.run_command([self.zsh, '-dfi', str(script), str(cli)])
+            self.assertEqual(result.stdout.splitlines(), [
+                'user bcat one', 'user-bplain two',
+                ('raw' if both else 'batcat') + ' <--paging=never three>', 'batcat <four>',
+            ])
 
     def test_base_paths_keep_inherited_order_without_startup_writes(self):
         local, go = self.user_paths()
@@ -2778,7 +3364,6 @@ print -r -- "$PATH"
                 self.assertEqual(first.split(':'), expected)
                 self.assertEqual(second.split(':'), [entry for entry in expected if entry != local])
         self.assertFalse(trace.exists())
-        self.assertFalse((self.home / '.local').exists())
         self.assertEqual(before, snapshot_tree(self.home))
 
     def test_search_and_build_variables_keep_inherited_values(self):
@@ -2807,6 +3392,7 @@ done
 # An older .zshrc still uses the directory helper.
 (( $+functions[__ensure_dir_exists] ))
 '''
+        before = snapshot_tree(home)
         for state in ('unset', 'empty', 'explicit'):
             with self.subTest(state=state):
                 expected = []
@@ -2824,7 +3410,7 @@ done
                     expected.append(f'{name} unset' if value is None else f'{name}={value}')
                 result = self.startup_shell(script, *names)
                 self.assertEqual(result.stdout.splitlines(), expected)
-        self.assertFalse((self.home / '.local').exists())
+        self.assertEqual(before, snapshot_tree(home))
 
     def test_user_override_runs_once_per_shell_and_is_final(self):
         local, go = self.user_paths()

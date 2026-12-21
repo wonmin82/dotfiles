@@ -9,8 +9,9 @@ platform file utilities, including `stat`, `cmp`, `mktemp`, and `ln`. Install op
 shell tools separately. After installing the Zsh files, open a new Zsh
 session and run `install-plugins && exec zsh` for first-time plugin setup.
 Antidote maintains the plugins and the full Oh My Zsh library bundle.
-Python is needed only to run tests.
-[Zsh maintenance and recovery](zsh/README.md#install-and-update-zsh-plugins)
+Python is used for tests and optional theme maintenance.
+[Software inventory](docs/software.md) · [Catppuccin setup and recovery](docs/themes.md)
+· [Zsh plugin maintenance](zsh/README.md#install-and-update-zsh-plugins)
 
 | Installer | Scope |
 | --- | --- |
@@ -138,7 +139,7 @@ manifests.
 | Type | Default | With `--force` |
 | --- | --- | --- |
 | Managed regular files and links | Install missing files and links. Skip exact matches and preserve existing differences | Back up differences before replacing them. Skip exact matches |
-| Initialize-only `~/.vimrc.local` and `~/.vim/coc-settings.json` | Create from the template if absent | Preserve existing paths |
+| Initialize-only `~/.vimrc.local`, `~/.vim/coc-settings.json` and `~/.gitconfig.local` | Create from the template if absent | Preserve existing paths |
 | Unmanaged data | Installer leaves these paths alone | Same policy |
 
 New regular files use mode `0644`. For existing user files, content determines
@@ -148,13 +149,25 @@ rejects managed files with foreign ownership, special mode bits or group/other
 write access. Ubuntu system files use root ownership, the root group and mode
 `0644`. Symlinks are compared by their literal destination.
 
+The shared Git configuration reads `~/.gitconfig.local` last. Review any
+pre-existing contents before updating the managed Git file. Git-only
+installation includes private pager helpers in `~/.local/libexec/dotfiles/`.
+Prepared vivid, delta and iTerm2 theme files live under
+`${XDG_DATA_HOME:-$HOME/.local/share}/dotfiles/themes`. The delta and bat
+capability records live under `${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/capabilities`.
+Export protected absolute XDG paths to share custom locations between Git and
+Zsh. Both `update-themes` and `update-themes mc` prepare the Midnight Commander
+skin and select it when a safe native configuration leaves `skin` unset or
+sets `skin=default`. Close MC before refreshing.
+[Theme preparation, activation and opt-out](docs/themes.md)
+
 The Zsh and macOS installers manage the Atuin TOML and bat options. On
 Liquidprompt platforms they also manage `${XDG_CONFIG_HOME:-$HOME/.config}/liquidpromptrc`,
 including when the plugin is absent. Synology DSM uses Risto and omits
 that file. [Prompt styles and configuration](zsh/README.md#prompt-styles)
 
 Set `ATUIN_CONFIG_DIR` to an absolute directory to select its `config.toml` for any
-Atuin version. This also skips executable lookup and ignores `ATUIN_HOME`.
+Atuin version. This takes precedence over `ATUIN_HOME` for the config file.
 Otherwise, the installer applies the following rules.
 
 | Atuin release family | Configuration path |
@@ -170,14 +183,21 @@ legacy file exists, the 18.24+ rules still select the current XDG legacy path.
 The 18.24+ existence checks follow Atuin and treat dangling symlinks as missing.
 The installer rejects symlinks at the actual installation target. [Atuin configuration paths](https://github.com/atuinsh/atuin/blob/v18.24.0/crates/atuin-common/src/dirs.rs)
 
-The installer may run the PATH executable with `atuin --version` once while
-planning, including during dry-run. It accepts version output with optional
-prerelease and build suffixes and a parenthesized Git SHA or `NO_GIT`. A failed
-or unrecognized response uses the unknown-version rules. As root, the installer
-uses those rules for an installed executable without running it. This is the
-only application subprocess. Dry-run assumes a trusted `PATH` and normal Atuin
-behavior. It performs no installer writes, backups, locks, or login-shell changes
-and does not sandbox the executable's side effects.
+The installer can query `atuin --version` while planning, including during
+dry-run. It accepts version output with optional prerelease and build suffixes
+and a parenthesized Git SHA or `NO_GIT`. A failed or unrecognized response uses
+the unknown-version rules. Running as root does not execute Atuin or select
+a theme. Dry-run applies the same checks without installer writes, backups,
+locks, or login-shell changes. Use a trusted PATH.
+
+`update-themes atuin` automatically selects the Catppuccin theme in the exact
+managed config after preparing a valid asset. An existing config is preserved
+on ordinary installation. For new files and force replacements, an optional
+Python 3.11+ validator can select a verified asset already in Atuin's active
+theme directory. A valid selected variant is idempotent, including with
+`--force`. Force uses the standard verified backup policy, including when it
+restores the base template because the asset cannot be verified. Installation
+never downloads themes. [Atuin activation and recovery](docs/themes.md#atuin-theme-selection)
 
 An invalid applicable environment override or unsafe installation target stops
 installation before any changes.

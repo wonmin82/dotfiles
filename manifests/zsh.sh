@@ -14,6 +14,7 @@ file zsh/runtime/completion/init.zsh .zsh/runtime/completion/init.zsh
 file zsh/runtime/completion/styles.zsh .zsh/runtime/completion/styles.zsh
 file zsh/runtime/terminal/prompt.zsh .zsh/runtime/terminal/prompt.zsh
 file zsh/runtime/terminal/settings.zsh .zsh/runtime/terminal/settings.zsh
+file zsh/runtime/terminal/colors.zsh .zsh/runtime/terminal/colors.zsh
 file zsh/runtime/terminal/zle.zsh .zsh/runtime/terminal/zle.zsh
 file zsh/runtime/shell/history.zsh .zsh/runtime/shell/history.zsh
 file zsh/runtime/shell/options.zsh .zsh/runtime/shell/options.zsh
@@ -31,6 +32,7 @@ file zsh/runtime/commands/tools.zsh .zsh/runtime/commands/tools.zsh
 if [[ $manifest_platform == macos ]]; then
     file zsh/runtime/integrations/homebrew.zsh .zsh/runtime/integrations/homebrew.zsh
     file zsh/runtime/integrations/iterm2.zsh .zsh/runtime/integrations/iterm2.zsh
+    file zsh/runtime/commands/iterm2_apply_colors.py .local/libexec/dotfiles/iterm2_apply_colors.py
 else
     for terminal in xterm-256color screen-256color tmux-256color; do
         for mapping in ubuntu-linux-gnu pc-linux-gnu apple-darwin26.0; do

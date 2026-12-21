@@ -1,7 +1,9 @@
+import hashlib
 import os
 import shlex
+import sys
 
-from support import IsolatedTest, snapshot_tree
+from support import IsolatedTest, ROOT, snapshot_tree
 
 
 class ApplicationConfigs(IsolatedTest):
@@ -25,6 +27,7 @@ if [[ $# != 1 || $1 != --version || ! /dev/fd/0 -ef /dev/null ]]; then
     touch "$HOME/ran-an-application"
     exit 99
 fi
+[[ $MISE_AUTO_INSTALL == false && $MISE_OFFLINE == true ]] || exit 98
 printf '%s\\n' "$1" >> {shlex.quote(str(self.version_calls))}
 printf '%s\\n' 'mock Atuin stderr' >&2
 printf '%b\\n' {shlex.quote(version)}
@@ -44,11 +47,98 @@ exit {code}
             self.assertIn(f'/atuin/config.toml -> {target} (', result.stdout)
         self.assertNotIn('mock Atuin stderr', result.stdout + result.stderr)
 
+    def precede_atuin_tools_with_shims(self):
+        mise = self.mock_command('mise', 'touch "$HOME/ran-an-application"; exit 99')
+        configured = self.fixtures / 'external mise'
+        configured.write_bytes(mise.read_bytes())
+        configured.chmod(0o755)
+        custom = self.work / 'custom mise executables'
+        alias = self.work / 'custom alias'
+        standard = self.xdg / 'data/mise/shims'
+        symlinks = self.work / 'symlinks'
+        hardlinks = self.work / 'hardlinks'
+        external_links = self.work / 'external hardlinks'
+        for path in (custom, standard, symlinks, hardlinks, external_links):
+            path.mkdir(parents=True)
+        alias.symlink_to(custom)
+        for tool in ('atuin', 'python3'):
+            for directory in (custom, standard):
+                stub = directory / tool
+                stub.write_bytes(mise.read_bytes())
+                stub.chmod(0o755)
+            (symlinks / tool).symlink_to(mise)
+            os.link(mise, hardlinks / tool)
+            os.link(configured, external_links / tool)
+        self.env.update(MISE_SHIMS_DIR=str(custom), DOTFILES_MISE_BIN=str(configured))
+        self.env['PATH'] = ':'.join(map(str, (alias, standard, symlinks, hardlinks,
+                                             external_links, self.bin)))
+
+    def test_atuin_path_skips_mise_shims_for_legacy_and_modern(self):
+        self.precede_atuin_tools_with_shims()
+        for version, target in (('18.23.0', self.legacy), ('18.24.0', self.modern)):
+            with self.subTest(version=version):
+                (self.home / '.config/atuin/config.toml').unlink(missing_ok=True)
+                self.mock_atuin_version(f'atuin {version}')
+                before = snapshot_tree(self.home)
+                self.assert_atuin_plan(self.run_installer('zsh', '--dry-run', '--verbose'), target)
+                self.assertEqual(snapshot_tree(self.home), before)
+                self.run_installer('zsh')
+                self.assertTrue(target.is_file())
+                self.assert_version_calls(2)
+        (self.bin / 'atuin').unlink()
+        self.modern.unlink()
+        self.assert_atuin_plan(self.run_installer('zsh', '--dry-run', '--verbose'), self.legacy)
+
     def test_missing_programs_choose_fresh_legacy_and_bat_defaults(self):
         self.env['XDG_CONFIG_HOME'] = str(self.xdg / 'config')
         self.run_installer('zsh')
         for source in ('atuin/config.toml', 'bat/config', 'liquidpromptrc'):
             self.assert_file_matches(self.xdg / 'config' / source, f'common/.config/{source}')
+
+    def test_atuin_installation_selects_only_verified_native_asset(self):
+        if sys.version_info < (3, 11):
+            return
+        self.mock_atuin_version('atuin 18.29.0')
+        (self.bin / 'python3').symlink_to(sys.executable)
+        self.precede_atuin_tools_with_shims()
+        name = 'dotfiles-catppuccin-mocha-mauve'
+        theme = self.home / f'.atuin/themes/{name}.toml'
+        from test_themes import assets
+
+        colors = ''.join(f'{key} = "#123456"\n' for key in sorted(assets.ATUIN_CORE_COLORS))
+        value = f'[theme]\nname = "{name}"\n\n[colors]\n{colors}'.encode()
+        theme.parent.mkdir(parents=True)
+        theme.write_bytes(b'# Dotfiles theme content: ' + hashlib.sha256(value).hexdigest().encode() +
+                          b'\n' + value)
+        theme.chmod(0o600)
+        base = (ROOT / 'common/.config/atuin/config.toml').read_bytes()
+        before = snapshot_tree(self.home)
+        preview = self.run_installer('zsh', '--dry-run')
+        self.assertIn('selects verified managed theme', preview.stdout)
+        self.assertEqual(snapshot_tree(self.home), before)
+        self.run_installer('zsh')
+        self.assertEqual(self.modern.read_bytes(), base + assets.ATUIN_SELECTION)
+        before = snapshot_tree(self.home)
+        self.run_installer('zsh', '--force')
+        self.assertEqual(snapshot_tree(self.home), before)
+        theme.unlink()
+        self.run_installer('zsh')
+        self.assertEqual(self.modern.read_bytes(), base + assets.ATUIN_SELECTION)
+        self.run_installer('zsh', '--force')
+        self.assertEqual(self.modern.read_bytes(), base)
+        backup, = self.backup_runs()
+        self.assertEqual((backup / 'home/.atuin/config.toml').read_bytes(), base + assets.ATUIN_SELECTION)
+        # A protected theme directory does not make a separate config safe.
+        config_dir = self.home / 'shared-atuin'
+        config_dir.mkdir(mode=0o777)
+        config_dir.chmod(0o777)
+        self.env['ATUIN_CONFIG_DIR'] = str(config_dir)
+        theme.write_bytes(b'# Dotfiles theme content: ' + hashlib.sha256(value).hexdigest().encode() +
+                          b'\n' + value)
+        theme.chmod(0o600)
+        self.assertNotIn('selects verified managed theme', self.run_installer('zsh', '--dry-run').stdout)
+        self.run_installer('zsh')
+        self.assertEqual((config_dir / 'config.toml').read_bytes(), base)
 
     def test_empty_xdg_uses_the_same_defaults_as_unset_xdg(self):
         unset = self.run_installer('zsh', '--force', '--dry-run')

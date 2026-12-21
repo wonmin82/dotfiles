@@ -1,8 +1,9 @@
-"""Compare the pre-refactor main revision with the checked-out Zsh startup."""
+"""Compare a baseline revision with the checked-out Zsh startup."""
 
 import argparse
 from collections import Counter
 import json
+from pathlib import Path
 import platform
 import re
 import shlex
@@ -15,9 +16,30 @@ from test_zsh import ZshRegression
 
 WARMUPS = 4
 SAMPLES = 24
+LOADER_SAMPLES = 36
+LOADER_REPEATS = 40
+COMPATIBILITY = r'''
+if [[ ${TEST_BENCH_LEGACY-} == 1 ]]; then
+    zmodload zsh/system
+    sysopen() {
+        [[ $* != *nonblock* ]] && builtin sysopen "$@"
+    }
+fi
+'''
 STARTUP = r'''
 zmodload zsh/datetime
 PS4='+ %N:%i> '
+if [[ -n ${TEST_BENCH_COLORS-} ]]; then
+    builtin zmodload -Fa zsh/terminfo -p:terminfo
+    zmodload() {
+        if [[ $# == 1 && $1 == zsh/terminfo ]]; then
+            typeset -gA terminfo=(colors "$TEST_BENCH_COLORS")
+        else
+            builtin zmodload "$@"
+        fi
+    }
+fi
+''' + COMPATIBILITY + r'''
 [[ $1 != trace ]] || setopt xtrace
 typeset -F 9 start=$EPOCHREALTIME
 builtin source "$HOME/.zshenv"
@@ -36,8 +58,31 @@ if [[ $1 == trace ]]; then
     unsetopt xtrace
 fi
 [[ ${_comps[uv]} == _files && ${_comps[uvx]} == _files ]] || exit 72
+case ${TEST_BENCH_MODE-} in
+    rgb) [[ $LS_COLORS == *";38;2;"* ]] || exit 73 ;;
+    indexed) [[ $LS_COLORS == *";38;5;"* && $LS_COLORS != *";38;2;"* ]] || exit 74 ;;
+    fallback) [[ ${LS_COLORS-} != *"di=0;38;"* ]] || exit 75 ;;
+esac
 print -r -- "$((1000*(startup-start))) $((1000*(first-start))) $((100*(later-first)))"
 print -rl -- "${(j: :)precmd_functions}" "${(j: :)chpwd_functions}"
+'''
+LOADER = COMPATIBILITY + r'''
+zmodload zsh/datetime
+builtin source "$HOME/.zshenv"
+builtin source "$ZDOTDIR/runtime/terminal/colors.zsh"
+builtin zmodload -Fa zsh/terminfo -p:terminfo
+typeset -gA terminfo=(colors "$TEST_BENCH_COLORS")
+typeset -F 9 start=$EPOCHREALTIME
+for (( step=0; step<$2; ++step )); do
+    __dotfiles_read_ls_colors "$1"
+    (( $? == $3 )) || exit 76
+done
+typeset -F 9 elapsed=$((1000*(EPOCHREALTIME-start)/$2))
+case $TEST_BENCH_MODE in
+    rgb) [[ $LS_COLORS == *";38;2;"* ]] || exit 73 ;;
+    indexed) [[ $LS_COLORS == *";38;5;"* && $LS_COLORS != *";38;2;"* ]] || exit 74 ;;
+esac
+print -r -- "$elapsed"
 '''
 
 
@@ -47,7 +92,7 @@ def git(*args):
 
 def summary(samples):
     for values in zip(*samples):
-        yield statistics.median(values), statistics.quantiles(values, n=4)[::2]
+        yield statistics.median(values), (min(values), max(values))
 
 
 def work_counts(fixture, result):
@@ -58,7 +103,9 @@ def work_counts(fixture, result):
         'bindkey': r'bindkey\b',
         'widgets_and_keypad': r'(?:add-zle-hook-widget |zle -(?:N|C) )',
         'hook_registrations': r'add-zsh-hook (?:precmd|chpwd) ',
-        'maintenance_or_external_changes': r'(?:command )?(?:zsh -df|curl |wget |git |sudo |brew )',
+        'maintenance_or_external_changes': r'(?:command )?(?:zsh -df|curl |wget |git |sudo |brew |vivid |delta |bat |batcat )',
+        'theme_capability_probes': r'(?:command )?(?:(?:/bin/sh )?[^ ]*pager-colors\.sh |'
+                                   r'(?:vivid|delta|bat|batcat) .*--(?:version|list-themes|diagnostic)\b)',
     }
     counts = {key: sum(bool(re.match(pattern, command)) for command in commands)
               for key, pattern in patterns.items()}
@@ -68,7 +115,7 @@ def work_counts(fixture, result):
     return counts
 
 
-def compare(fixture, baseline):
+def compare(fixture, baseline, args):
     fixture.setUp()
     fixture.isolate_startup()
     fixture.mise_fixture('legacy', startup=False)
@@ -79,13 +126,13 @@ def compare(fixture, baseline):
             f'#!/bin/sh\nprintf "%s\\n" "{command} completion" >> "$TEST_MISE_LOG"\n'
             f'printf "%s\\n" "compdef _files {command}"\n')
     fixture.work = fixture.mise_project(fixture.work / 'project', tool)
-    paths = fixture.shell_dir, fixture.home / '.zshenv'
+    startup_paths = fixture.shell_dir, fixture.home / '.zshenv'
     slots = {name: fixture.fixtures / name for name in ('baseline', 'candidate')}
     for slot in slots.values():
         slot.mkdir()
 
     def park(name):
-        for path in paths:
+        for path in startup_paths:
             path.rename(slots[name] / path.name)
 
     park('candidate')
@@ -95,11 +142,14 @@ def compare(fixture, baseline):
     fixture.checkout.mkdir()
     subprocess.run(['tar', '-xf', str(archive), '-C', str(fixture.checkout)], check=True)
     fixture.run_installer('zsh')
-    # Use the same X11 fixture path as the normalized completion styles.
-    fixture.redirect_fixture_paths('.zshrc', (('/etc/X11/rgb.txt', f'{fixture.etc}/X11/rgb.txt'),))
+    # Older baselines kept completion styles in the startup entry point.
+    styles = 'runtime/completion/styles.zsh'
+    if not (fixture.shell_dir / styles).is_file():
+        styles = '.zshrc'
+    fixture.redirect_fixture_paths(styles, (('/etc/X11/rgb.txt', f'{fixture.etc}/X11/rgb.txt'),))
     park('baseline')
 
-    def sample(name, cold=False, trace=False):
+    def sample(name, cold=False, trace=False, loader_path=None, expected='0'):
         cache = fixture.plugin_root.parent
         if cold:
             for dump in cache.glob('.zcompdump-dotfiles.*'):
@@ -107,13 +157,20 @@ def compare(fixture, baseline):
         fixture.mise_log.unlink(missing_ok=True)
         loader_trace = fixture.home / 'startup-trace'
         loader_trace.unlink(missing_ok=True)
-        for path in paths:
+        for path in startup_paths:
             (slots[name] / path.name).rename(path)
         try:
-            result = fixture.run_command([fixture.zsh, '-dfic', STARTUP, 'benchmark',
-                                          'trace' if trace else 'measure'])
+            if loader_path is None:
+                command = [fixture.zsh, '-dfic', STARTUP, 'benchmark', 'trace' if trace else 'measure']
+            else:
+                command = [fixture.zsh, '-dfic', LOADER, 'benchmark', str(loader_path),
+                           str(LOADER_REPEATS), expected]
+            result = fixture.run_command(command)
         finally:
             park(name)
+        if loader_path is not None:
+            fixture.assertEqual(result.stderr, '')
+            return float(result.stdout)
         fixture.assertEqual(loader_trace.read_text().splitlines(),
                             ['paths', 'plugins', 'liquidprompt', 'autosuggestions', 'highlighting'])
         fixture.assertEqual(len(list(cache.glob('.zcompdump-dotfiles.*'))), 1)
@@ -122,26 +179,99 @@ def compare(fixture, baseline):
         fixture.assertEqual(result.stderr, '')
         return [float(value) for value in result.stdout.splitlines()[0].split()]
 
-    version = fixture.run_command([fixture.zsh, '--version']).stdout.strip()
-    print(f'{platform.platform()} / {version} / {WARMUPS} warm-ups / {SAMPLES} samples per case')
-    for _ in range(WARMUPS):
-        for name in slots:
-            sample(name)
+    scenarios = {'no-vivid': (False, None, '', '')}
+    if args.vivid:
+        vivid = Path(args.vivid).resolve(strict=True)
+        results = []
+        for mode in ('24-bit', '8-bit'):
+            data = fixture.run_command([str(vivid), '--color-mode', mode,
+                                        'generate', 'catppuccin-mocha']).stdout.rstrip('\n')
+            results.append(f'{mode} {data}\n')
+        data = ('dotfiles vivid catppuccin-mocha v1\n' + ''.join(results)).encode()
+        scenarios.update({
+            'vivid-uncached': (True, None, '256', 'fallback'),
+            'vivid-indexed': (True, data, '256', 'indexed'),
+            'vivid-rgb': (True, data, '16777216', 'rgb'),
+            'vivid-corrupt': (True, data + b'corrupt\n', '256', 'fallback'),
+        })
 
+    cache_key = {'candidate': 'XDG_DATA_HOME', 'baseline': 'XDG_CACHE_HOME'}
+    baseline_colors = git('show', f'{baseline}:zsh/runtime/terminal/colors.zsh') if args.vivid else ''
+    if 'XDG_DATA_HOME == /*' in baseline_colors:
+        cache_key['baseline'] = 'XDG_DATA_HOME'
+    if args.default_paths:
+        fixture.env.pop('XDG_CACHE_HOME', None)
+        fixture.env.pop('XDG_DATA_HOME', None)
+    else:
+        fixture.env['XDG_DATA_HOME'] = str(fixture.xdg / 'custom data')
+    fixture.env['TEST_BENCH_LEGACY'] = str(int(args.compatibility))
+
+    def prepare(scenario):
+        installed, data, colors, mode = scenarios[scenario]
+        tool = fixture.bin / 'vivid'
+        tool.unlink(missing_ok=True)
+        if installed:
+            tool.symlink_to(vivid)
+        defaults = {'XDG_CACHE_HOME': fixture.home / '.cache', 'XDG_DATA_HOME': fixture.home / '.local/share'}
+        paths = {name: Path(fixture.env.get(key, defaults[key])) / 'dotfiles/themes/vivid/ls-colors'
+                 for name, key in cache_key.items()}
+        for cache in set(paths.values()):
+            cache.unlink(missing_ok=True)
+            if data:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_bytes(data)
+                cache.chmod(0o600)
+        fixture.env.update(TEST_BENCH_COLORS=colors, TEST_BENCH_MODE=mode)
+        return paths
+
+    version = fixture.run_command([fixture.zsh, '--version']).stdout.strip()
+    print(f'{platform.platform()} / {version} / {WARMUPS} warm-ups / {SAMPLES} samples per case', flush=True)
+    if args.vivid:
+        print(f"{fixture.run_command([str(vivid), '--version']).stdout.strip()} / "
+              f"{len(scenarios['vivid-rgb'][1])} valid bytes / {len(scenarios['vivid-corrupt'][1])} corrupt bytes / "
+              f"{'default' if args.default_paths else 'custom'} XDG paths / "
+              f"{'simulated option rejection' if args.compatibility else 'native sysopen'}", flush=True)
     conditions = ('warm', 'cold')
-    for condition in conditions:
-        samples = {name: [] for name in slots}
-        for index in range(SAMPLES):
-            order = tuple(slots) if index % 2 == 0 else tuple(reversed(slots))
-            for name in order:
-                samples[name].append(sample(name, cold=condition == 'cold'))
-        for phase, base, candidate in zip(('startup', 'first_precmd', 'later_precmd'),
-                                          summary(samples['baseline']), summary(samples['candidate'])):
-            delta = candidate[0] - base[0]
-            print(f'{condition} {phase}: '
-                  f'{base[0]:.3f} [{base[1][0]:.3f}, {base[1][1]:.3f}] -> '
-                  f'{candidate[0]:.3f} [{candidate[1][0]:.3f}, {candidate[1][1]:.3f}] ms '
-                  f'({delta:+.3f} ms, {100 * delta / base[0]:+.2f}%)', flush=True)
+    for scenario in scenarios:
+        paths = prepare(scenario)
+
+        def snapshot():
+            return {path: (path.read_bytes(), path.stat().st_mtime_ns)
+                    for path in set(paths.values()) if path.exists()}
+
+        before = snapshot()
+        for _ in range(WARMUPS):
+            for name in slots:
+                sample(name)
+        for condition in conditions:
+            samples = {name: [] for name in slots}
+            for index in range(SAMPLES):
+                order = tuple(slots) if index % 2 == 0 else tuple(reversed(slots))
+                for name in order:
+                    samples[name].append(sample(name, cold=condition == 'cold'))
+            for phase, base, candidate in zip(('startup', 'first_precmd', 'later_precmd'),
+                                              summary(samples['baseline']), summary(samples['candidate'])):
+                delta = candidate[0] - base[0]
+                print(f'{scenario} {condition} {phase}: '
+                      f'{base[0]:.3f} [{base[1][0]:.3f}, {base[1][1]:.3f}] -> '
+                      f'{candidate[0]:.3f} [{candidate[1][0]:.3f}, {candidate[1][1]:.3f}] ms '
+                      f'({delta:+.3f} ms, {100 * delta / base[0]:+.2f}%)', flush=True)
+        if args.loader and scenario != 'no-vivid':
+            loader = {name: [] for name in slots}
+            expected = '1' if scenarios[scenario][3] == 'fallback' else '0'
+            for index in range(LOADER_SAMPLES + WARMUPS):
+                order = tuple(slots) if index % 2 == 0 else tuple(reversed(slots))
+                for name in order:
+                    measurement = sample(name, loader_path=paths[name], expected=expected)
+                    if index >= WARMUPS:
+                        loader[name].append((measurement,))
+            base, = summary(loader['baseline'])
+            candidate, = summary(loader['candidate'])
+            print(f'{scenario} loader ({LOADER_SAMPLES} × {LOADER_REPEATS}, ms per call): '
+                  f'{base[0]:.4f} [{base[1][0]:.4f}, {base[1][1]:.4f}] -> '
+                  f'{candidate[0]:.4f} [{candidate[1][0]:.4f}, {candidate[1][1]:.4f}] '
+                  f'({candidate[0] - base[0]:+.4f} ms)', flush=True)
+        fixture.assertEqual(snapshot(), before)
 
     # Count external commands in separate traced samples so the wrappers and
     # tracing stay out of the timing samples.
@@ -151,21 +281,29 @@ def compare(fixture, baseline):
             executable = shlex.quote(str(path.readlink()))
             fixture.mock_command(command, f'printf "%s\\n" {command} >> "$HOME/process-trace"\n'
                                           f'exec {executable} "$@"')
-    for condition in conditions:
-        counts = {}
-        for name in slots:
-            (fixture.home / 'process-trace').unlink(missing_ok=True)
-            counts[name] = sample(name, cold=condition == 'cold', trace=True)
-            print(f'{condition} {name} work: {json.dumps(counts[name], sort_keys=True)}', flush=True)
-        fixture.assertEqual(counts['baseline'], counts['candidate'])
-        fixture.assertEqual(counts['candidate']['compinit'], 1)
-        fixture.assertEqual(counts['candidate']['external_commands']['cksum'], 1)
-        fixture.assertEqual(counts['candidate']['maintenance_or_external_changes'], 0)
+    for scenario in scenarios:
+        prepare(scenario)
+        for condition in conditions:
+            counts = {}
+            for name in slots:
+                (fixture.home / 'process-trace').unlink(missing_ok=True)
+                counts[name] = sample(name, cold=condition == 'cold', trace=True)
+                print(f'{scenario} {condition} {name} work: {json.dumps(counts[name], sort_keys=True)}',
+                      flush=True)
+            fixture.assertEqual(counts['baseline'], counts['candidate'])
+            fixture.assertEqual(counts['candidate']['compinit'], 1)
+            fixture.assertEqual(counts['candidate']['external_commands']['cksum'], 1)
+            fixture.assertEqual(counts['candidate']['maintenance_or_external_changes'], 0)
+            fixture.assertEqual(counts['candidate']['theme_capability_probes'], 0)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('baseline', help='the pre-refactor main commit')
+    parser.add_argument('baseline', help='the revision to compare with HEAD')
+    parser.add_argument('--vivid', help='installed vivid binary for real-cache comparisons')
+    parser.add_argument('--default-paths', action='store_true', help='use each revision’s default XDG paths')
+    parser.add_argument('--compatibility', action='store_true', help='simulate sysopen rejecting nonblock')
+    parser.add_argument('--loader', action='store_true', help='also time the vivid file loader in isolation')
     args = parser.parse_args()
     baseline = git('rev-parse', '--verify', '--end-of-options', f'{args.baseline}^{{commit}}')
     candidate = git('rev-parse', 'HEAD')
@@ -174,7 +312,7 @@ def main():
     print(f'baseline {baseline}\ncandidate {candidate}', flush=True)
     fixture = ZshRegression()
     try:
-        compare(fixture, baseline)
+        compare(fixture, baseline, args)
     finally:
         if not fixture.doCleanups():
             raise RuntimeError('benchmark fixture cleanup failed')

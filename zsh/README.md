@@ -395,12 +395,19 @@ Antidote manages `trapd00r/LS_COLORS` through `install-plugins` and `update-plug
 regardless of the maintenance terminal. Normal shell startup does not download
 the repository. A compatible loader sources its upstream `lscolors.sh` before
 completion color setup when the current terminal's terminfo reports at least
-256 colors. With fewer or unknown colors, the shell keeps any inherited
-`LS_COLORS` value.
+256 colors. After optional PATH setup, the shell reads the prepared vivid
+data or keeps the fallback and updates ordinary completion colors. With
+fewer or unknown colors, the shell keeps any inherited `LS_COLORS` value.
 
 After installing the updated dotfiles, run `install-plugins && exec zsh` to
-rebuild the loader with this declaration. `update-plugins` replaces
-`update-lscolors`. The legacy `$ZSHDATADIR/LS_COLORS` checkout stays in place
+rebuild an older loader. `update-plugins` maintains the fallback checkout.
+`update-lscolors` prepares both vivid modes in
+`~/.local/share/dotfiles/themes/vivid/ls-colors` by default. The reader and refresh
+use the same exported `XDG_DATA_HOME` when it names a protected absolute
+directory. Vivid availability does not require rebuilding the loader.
+Private theme helpers are installed under `~/.local/libexec/dotfiles/`.
+[Theme preparation and cache paths](../docs/themes.md#helper-and-cache-locations)
+The legacy `$ZSHDATADIR/LS_COLORS` checkout stays in place
 for reference. Antidote prepares a separate checkout, and local customizations
 from the legacy checkout are not carried over automatically.
 
@@ -535,8 +542,11 @@ the misspelled read-only `SYSENV_PSEUDONAME`. Local configuration that read
 them now sees them unset; use `$OSTYPE`, `uname -r` or `uname -m` instead.
 
 `update-user` updates Antidote and its plugins (including LS_COLORS), updates Vim
-plugins, and runs local cleanup where supported. If Antidote has never been
-installed, it prints installation guidance and continues. Plugin management
+plugins, calls `update-themes` once, and runs local cleanup where supported.
+Theme refresh failures are reported and cleanup continues unless the command
+was interrupted. [Theme commands and lifecycle](../docs/themes.md)
+
+If Antidote has never been installed, it prints installation guidance and continues. Plugin management
 checks the configuration files and parses its maintenance script with clean Zsh
 before any update. A failed check stops `update-system` before package updates
 and `update-user` before the plugin check, Vim updates or cleanup. With valid
@@ -1183,6 +1193,13 @@ detected only where they are visible. The function does not lock Kervlo.
 After installing MC for the first time, open a new interactive shell to get
 the function.
 
+Close MC and run `update-themes mc` or `update-themes` to prepare the official
+Catppuccin ANSI skin. Both commands select it for an absent `skin` entry or
+`skin=default` in a safe native ini. Custom skins and exported `MC_SKIN` retain
+their priority. Use `export MC_SKIN=default` to keep the native default across
+refreshes. The skin file is usually `~/.local/share/mc/skins/dotfiles-catppuccin.ini`.
+[Native MC settings, fallback and recovery](../docs/themes.md#midnight-commander-skin)
+
 ## Optional CLI tools
 
 Interactive Zsh gives Ctrl-R to Atuin when its history widget is available,
@@ -1240,7 +1257,10 @@ configurations when applying `--force`. The installer selects the Atuin
 configuration path using the installed release family. If the path cannot be
 determined, set `ATUIN_CONFIG_DIR` to an absolute directory. The root installation
 guide covers path precedence, environment overrides, and restoration using the
-backup manifest. [Root installation guide](../README.md)
+backup manifest. After a valid `update-themes atuin` refresh, an eligible
+managed config selects Mocha automatically. Existing assets can also be
+verified during install. [Root installation guide](../README.md) ·
+[Theme activation and recovery](../docs/themes.md#atuin-theme-selection)
 
 ```sh
 ./install-zsh-config.sh --force --dry-run
@@ -1265,6 +1285,10 @@ otherwise passes the patch through cat. Install optional packages separately
 using the package manager for your system.
 
 ## iTerm2 profiles
+
+Use `iterm2-apply-colors --setup` once to prepare the isolated official SDK
+with uv and an installed Python. The command can then inspect or apply Mocha
+to eligible saved profiles. [Setup, API permissions and manual import](../docs/themes.md#iterm2-saved-profiles)
 
 `itp` switches the profile of the iTerm2 session running your interactive
 macOS Zsh shell. By default it requests the profile's saved Rows and Columns
@@ -1338,3 +1362,13 @@ available, a separate acceptance test also runs the real mise with linked
 fixture tools, real `man` and GNU `info` lookups and real Tab completion in a
 private tmux server. Hosted CI installs them. Native tmux tests use a
 separate socket and server.
+
+### Automatic CLI colors
+
+Interactive `bat`, `batcat`, `bcat`, `bplain` and the managed fzf preview
+can select the installed built-in Mocha theme at invocation time. An existing
+user alias, function or preview keeps precedence. Git uses the optional
+pager helper from the common installation, including Git-only shells.
+Color capability checks run on demand and keep the selected executable's
+original invocation when compatibility or user priority is unclear.
+[Theme preparation, personal settings and opt-out](../docs/themes.md)

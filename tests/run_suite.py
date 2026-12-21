@@ -17,7 +17,7 @@ import unittest
 import support
 
 QUICK_GROUPS = ('test_cli', 'test_install_engine', 'test_manifests', 'test_backup', 'test_safety', 'test_app_configs')
-RUNTIME_GROUPS = ('test_vim', 'test_zsh', 'test_tmux')
+RUNTIME_GROUPS = ('test_vim', 'test_zsh', 'test_tmux', 'test_themes')
 NATIVE = 'test_platforms.NativeInstallers.test_'
 OUTCOMES = ('started', 'passed', 'failures', 'errors', 'skips', 'expected', 'unexpected')
 
@@ -90,7 +90,8 @@ def run(suite, *, verbosity=1, required_groups=(), allowed_skips=(), stream=None
 
 def ci_groups(system):
     required = QUICK_GROUPS + RUNTIME_GROUPS + ('test_platforms.PlatformEntryPoints', 'test_run_suite')
-    mac = {NATIVE + 'macos_system_bash'}
+    mac = {NATIVE + 'macos_system_bash',
+           'test_themes.ItermScriptEnvironment.test_uv_sdk_setup_and_guarded_offline_reuse'}
     ubuntu = {NATIVE + 'ubuntu_user', NATIVE + 'ubuntu_system_in_disposable_container'}
     optional = {NATIVE + 'synology_tools'}
     if system == 'Darwin':

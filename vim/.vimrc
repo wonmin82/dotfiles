@@ -20,6 +20,7 @@ let g:dotvim_root = isdirectory(s:vimrc_dir . '/runtime/config/clang-format')
 let &runtimepath = escape(g:dotvim_root, ',') . ',' . &runtimepath
 
 execute 'source ' . fnameescape(g:dotvim_root . '/config/paths.vim')
+execute 'source ' . fnameescape(g:dotvim_root . '/config/terminal.vim')
 let g:c_syntax_for_h = 1
 if filereadable(expand('~/.vimrc.local'))
     execute 'source ' . fnameescape(expand('~/.vimrc.local'))
