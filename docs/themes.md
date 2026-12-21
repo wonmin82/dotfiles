@@ -95,6 +95,15 @@ upstream licenses for [iTerm2](https://github.com/catppuccin/iterm/blob/main/LIC
   Reading uses the same path and ownership checks as maintenance. A verified
   HOME alias is supported. Links below HOME or along an external cache path,
   unprotected directories and unsafe cache files leave the fallback in use.
+  When a cache is eligible, Zsh probes `sysopen` on `/dev/null` using builtins.
+  With `nonblock` support, it opens the cache with `nofollow,nonblock,cloexec`.
+  Zsh 5.8.1 lacks `nonblock` upstream. If the basic probe succeeds, the reader
+  checks the cache with `zstat -L` and verifies its identity against the open
+  descriptor before reading. Both paths retain descriptor validation and the
+  post-read file and directory checks, with no new processes or dependencies.
+  On the compatibility path, a pre-existing FIFO is rejected, but a process
+  with the same user ID or administrator access can still make startup block
+  by replacing the verified file with a FIFO between the check and open.
 - **Overrides.** Set `LS_COLORS` in `~/.zshenv.local`, or set
   `DOTFILES_LS_COLORS_MODE=preserve` there to keep the inherited value even when
   it is empty or unset. An inherited, explicitly empty `LS_COLORS` also opts

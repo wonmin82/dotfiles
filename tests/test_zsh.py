@@ -2248,6 +2248,137 @@ print -r -- "$LS_COLORS"
         expect(data, 'di=33')
         self.assertEqual(cache.read_bytes(), content)
 
+    def test_ls_colors_sysopen_compatibility(self):
+        cache = self.xdg / 'cache/dotfiles/themes/vivid/ls-colors'
+        cache.parent.mkdir(parents=True)
+        rgb, indexed = 'di=0;38;2;1;2;3', 'di=0;38;5;123'
+        content = f'dotfiles vivid catppuccin-mocha v1\n24-bit {rgb}\n8-bit {indexed}\n'.encode()
+        self.mock_command('vivid', 'exit 90')
+        replacement = cache.with_name('replacement')
+        replacement.write_bytes(content)
+        replacement.chmod(0o600)
+        self.env.update(TEST_CACHE=str(cache), TEST_MV=str(self.bin / 'mv'))
+        shell = '''
+source "$1"
+zmodload zsh/system && zmodload zsh/stat || exit 50
+builtin zmodload -Fa zsh/terminfo -p:terminfo
+typeset -A terminfo=(colors "$TEST_COLORS")
+typeset -a probes opens opened
+integer reads=0
+sysopen() {
+    if [[ ${@: -1} == /dev/null ]]; then
+        probes+=("$3")
+        if [[ $TEST_FAULT == no-probe || ($TEST_FAULT != native-failure && $3 == *nonblock*) ]]; then
+            print -ru2 -- 'fixture: sysopen probe rejected'
+            return 1
+        fi
+    else
+        opens+=("$3")
+        for opened_fd in "${opened[@]}"; do
+            [[ ! -e /dev/fd/$opened_fd ]] || exit 51
+        done
+        if [[ $TEST_FAULT == native-failure ]]; then
+            print -ru2 -- 'fixture: cache open failed'
+            return 1
+        fi
+        if [[ $TEST_FAULT == replace ]]; then
+            "$TEST_MV" -- "${TEST_CACHE:h}/replacement" "$TEST_CACHE" || exit 52
+        fi
+    fi
+    # The native-failure fixture models support even on a pre-5.9 test host.
+    if [[ $TEST_FAULT == native-failure ]]; then
+        builtin sysopen -r -o nofollow,cloexec -u "$5" -- "${@: -1}" || return
+    else
+        builtin sysopen "$@" || return
+    fi
+    opened+=("${(P)5}")
+}
+zstat() {
+    builtin zstat "$@" || return
+    case $TEST_FAULT:$* in
+        (owner:*-L*"$TEST_CACHE") info[uid]=$(( EUID + 1 )) ;;
+        (after-file:*-L*"$TEST_CACHE"|after-home:*-H*"$HOME"|after-path:*-L*"${TEST_CACHE:h}")
+            if (( reads )); then
+                (( info[inode] += 1 ))
+            fi
+            ;;
+    esac
+    return 0
+}
+sysread() {
+    (( ++reads ))
+    builtin sysread "$@"
+}
+LS_COLORS=di=33
+if [[ $TEST_FAULT == preserve ]]; then
+    DOTFILES_LS_COLORS_MODE=preserve
+fi
+if [[ $TEST_FAULT == fifo ]]; then
+    # Exercise the pre-open check even if the startup eligibility check passed earlier.
+    __dotfiles_read_ls_colors "$TEST_CACHE" || :
+else
+    __dotfiles_finalize_ls_colors
+    zstyle -a ':completion:fixture' list-colors colors || exit 53
+    [[ ${(j.:.)colors} == "$LS_COLORS" ]] || exit 54
+fi
+for opened_fd in "${opened[@]}"; do
+    [[ ! -e /dev/fd/$opened_fd ]] || exit 55
+done
+print -r -- "$LS_COLORS" "${(j.:.)probes}" "${(j.:.)opens}" "$reads"
+'''
+        supported = 'nofollow,nonblock,cloexec'
+        compatible = 'nofollow,cloexec'
+        probes = f'{supported}:{compatible}'
+
+        def expect(fault='', *, colors=256, value='di=33', probe=probes, opened='', reads=0):
+            self.env.update(TEST_FAULT=fault, TEST_COLORS=str(colors))
+            result = self.run_command([self.zsh, '-dfc', shell, 'cache',
+                                       str(ROOT / 'zsh/runtime/terminal/colors.zsh')], timeout=5)
+            self.assertEqual(result.stdout, f'{value} {probe} {opened} {reads}\n')
+            self.assertEqual(result.stderr, '')
+
+        expect(probe='')
+        cache.write_bytes(content)
+        cache.chmod(0o600)
+        expect(value=indexed, opened=compatible, reads=1)
+        expect(colors=16777216, value=rgb, opened=compatible, reads=1)
+        expect(colors=16, probe='')
+        expect('preserve', probe='')
+        expect('no-probe')
+        expect('native-failure', probe=supported, opened=supported)
+        expect('owner')
+        cache.parent.chmod(0o770)
+        expect(probe='')
+        cache.parent.chmod(0o700)
+        cache.chmod(0o640)
+        expect()
+        cache.chmod(0o600)
+        for invalid in (b'', b'x' * 131073):
+            with self.subTest(size=len(invalid)):
+                cache.write_bytes(invalid)
+                expect()
+        for invalid in (content + b'extra', content.replace(b'v1', b'v2'),
+                        content.replace(b'8-bit ', b'24-bit '), content.replace(b';123', b';256')):
+            with self.subTest(content=invalid):
+                cache.write_bytes(invalid)
+                expect(opened=compatible, reads=1)
+        cache.unlink()
+        os.mkfifo(cache, 0o600)
+        expect('fifo')
+        cache.unlink()
+        cache.symlink_to(replacement)
+        expect()
+        cache.unlink()
+        os.link(replacement, cache)
+        expect()
+        cache.unlink()
+        cache.write_bytes(content)
+        cache.chmod(0o600)
+        expect('replace', opened=compatible)
+        for fault in ('after-file', 'after-home', 'after-path'):
+            with self.subTest(fault=fault):
+                expect(fault, opened=compatible, reads=1)
+
     def test_theme_maintenance_preserves_required_failures_and_interruption(self):
         self.isolate_maintenance()
         setup = """

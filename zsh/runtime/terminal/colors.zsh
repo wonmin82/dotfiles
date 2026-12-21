@@ -104,11 +104,20 @@ function __dotfiles_ls_path()
 	REPLY=$current
 }
 
+function __dotfiles_ls_file_identity()
+{
+	(( (info[mode] & 8#177777) == 8#100600 && info[uid] == EUID &&
+	   info[nlink] == 1 && info[size] > 0 && info[size] <= max_size )) || return 1
+	REPLY="${info[device]}:${info[inode]}:${info[uid]}:${info[mode]}:${info[nlink]}:${info[size]}:${info[mtime]}:${info[ctime]}"
+}
+
 function __dotfiles_read_ls_colors()
 {
 	emulate -L zsh
 	local LC_ALL=C
 	local cache home home_lexical home_identity data=${1:h} rgb indexed payload count fd REPLY path identity
+	local probe_fd before_open open_options=nofollow,cloexec
+	local -i max_size=131072
 	local -A info directories
 	local -a lines
 	zmodload zsh/system && zmodload zsh/stat || return 1
@@ -128,16 +137,26 @@ function __dotfiles_read_ls_colors()
 		__dotfiles_ls_path / "$data" 0 2>/dev/null || return 1
 	fi
 	cache=$REPLY/ls-colors
-	sysopen -r -o nofollow,nonblock,cloexec -u fd -- "$cache" 2>/dev/null || return 1
+	if sysopen -r -o nofollow,nonblock,cloexec -u probe_fd -- /dev/null 2>/dev/null; then
+		exec {probe_fd}<&-
+		open_options=nofollow,nonblock,cloexec
+	else
+		# A failed probe alone does not establish that only nonblock is unavailable.
+		sysopen -r -o "$open_options" -u probe_fd -- /dev/null 2>/dev/null || return 1
+		exec {probe_fd}<&-
+		# Older Zsh can only check the type before opening and compare afterward.
+		zstat -L -H info -- "$cache" 2>/dev/null && __dotfiles_ls_file_identity || return 1
+		before_open=$REPLY
+	fi
+	sysopen -r -o "$open_options" -u fd -- "$cache" 2>/dev/null || return 1
 	{
-		zstat -H info -f "$fd" || return 1
-		(( (info[mode] & 8#177777) == 8#100600 && info[uid] == EUID &&
-		   info[nlink] == 1 && info[size] > 0 && info[size] <= 131072 )) || return 1
-		identity="${info[device]}:${info[inode]}:${info[uid]}:${info[mode]}:${info[nlink]}:${info[size]}:${info[mtime]}:${info[ctime]}"
-		sysread -c count -s 131073 -i "$fd" payload || return 1
+		zstat -H info -f "$fd" && __dotfiles_ls_file_identity || return 1
+		identity=$REPLY
+		[[ -z $before_open || $before_open == "$identity" ]] || return 1
+		sysread -c count -s $(( max_size + 1 )) -i "$fd" payload || return 1
 		(( count == info[size] )) || return 1
-		zstat -L -H info -- "$cache" 2>/dev/null || return 1
-		[[ $identity == "${info[device]}:${info[inode]}:${info[uid]}:${info[mode]}:${info[nlink]}:${info[size]}:${info[mtime]}:${info[ctime]}" ]] || return 1
+		zstat -L -H info -- "$cache" 2>/dev/null && __dotfiles_ls_file_identity || return 1
+		[[ $identity == "$REPLY" ]] || return 1
 		zstat -H info -- "$HOME" 2>/dev/null || return 1
 		[[ $home_identity == "${info[device]}:${info[inode]}:${info[uid]}:${info[mode]}" ]] || return 1
 		for path in "${(@k)directories}"; do
