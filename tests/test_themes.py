@@ -1131,7 +1131,6 @@ exit 1
             config.unlink()
 
 
-@unittest.skipUnless(sys.platform == 'darwin', 'native uv lookup guard requires macOS')
 class McThemes(IsolatedTest):
     skin = ('[skin]\n description = Fixture\n[Lines]\n horiz = ─\n vert = │\n'
             ' lefttop = ╭\n righttop = ╮\n leftbottom = ╰\n rightbottom = ╯\n'
@@ -1399,6 +1398,7 @@ if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n'
         self.assertEqual(self.config.read_bytes(), b'[Midnight-Commander]\nskin=dotfiles-catppuccin\n')
 
 
+@unittest.skipUnless(sys.platform == 'darwin', 'native uv lookup guard requires macOS')
 class ItermScriptEnvironment(IsolatedTest):
     def wheel(self, name, body, dependency=''):
         directory = self.fixtures / 'wheels'
