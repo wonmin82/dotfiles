@@ -29,10 +29,13 @@
 #   discovery: not run, pending until the first prompt, valid, empty, partial,
 #     failed, unavailable or disabled.
 typeset -gA _dotfiles_mise=(
-	exe '' source none note '' activation none initial unknown boundary unknown
+	exe '' source none note '' activation none initial unknown natives pending
 	wrapper '' parser unknown discovery 'not run' signature '' good ''
 	result 'not run' self '' self_id '' self_map 0 self_failed 0 limits 0
 )
+# Per-event assessment and the native position/name used to check it cheaply.
+# An unusable event keeps a snapshot for change detection until it is repaired.
+typeset -gA _dotfiles_mise_layout=()
 # Active installations in PATH precedence:
 # "rank<TAB>tool<TAB>version<TAB>path<TAB>real path<TAB>how". how is PATH for an
 # installation with an entry on PATH, shim for one whose commands run through
@@ -562,8 +565,10 @@ function __dotfiles_mise_owned_paths()
 # Add the manual and Info directories of the last refresh, unless turned off.
 function __dotfiles_mise_apply_paths()
 {
-	__dotfiles_mise_off DOTFILES_MISE_MANPATH || __dotfiles_mise_path_add MANPATH "${_dotfiles_mise_man[@]}"
-	__dotfiles_mise_off DOTFILES_MISE_INFOPATH || __dotfiles_mise_path_add INFOPATH "${_dotfiles_mise_info[@]}"
+	(( ! $#_dotfiles_mise_man )) || __dotfiles_mise_off DOTFILES_MISE_MANPATH ||
+		__dotfiles_mise_path_add MANPATH "${_dotfiles_mise_man[@]}"
+	(( ! $#_dotfiles_mise_info )) || __dotfiles_mise_off DOTFILES_MISE_INFOPATH ||
+		__dotfiles_mise_path_add INFOPATH "${_dotfiles_mise_info[@]}"
 }
 
 # function: __dotfiles_mise_audit
@@ -861,11 +866,11 @@ function __dotfiles_mise_self_state()
 }
 
 # function: __dotfiles_mise_natives_known
-# Succeed when mise has updated this shell before the reconciliation, so its
-# native completions, such as those of packslip tools, are already registered.
+# A usable boundary makes an update possible. Native application evidence
+# also matters before we register ahead of potential native completions.
 function __dotfiles_mise_natives_known()
 {
-	[[ $_dotfiles_mise[boundary] == verified || $_dotfiles_mise[initial] == verified ]]
+	[[ $_dotfiles_mise[natives] == ready ]]
 }
 
 # function: __dotfiles_mise_completions
@@ -945,15 +950,14 @@ function __dotfiles_mise_completions()
 # directory change tries again. Comparing it starts no process.
 function __dotfiles_mise_signature()
 {
-	local name
 	local -a shims=(
 		"${MISE_SHIMS_DIR:-${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/shims}"
 		"${MISE_SYSTEM_DATA_DIR:-/usr/local/share/mise}/shims"
 	)
 	REPLY=$PATH$'\0'${+MISE_ENV}:${MISE_ENV-}
-	for name in DOTFILES_MISE_MANPATH DOTFILES_MISE_INFOPATH DOTFILES_MISE_COMPLETIONS; do
-		REPLY+=$'\0'${+parameters[$name]}:${(P)name}
-	done
+	REPLY+=$'\0'${+DOTFILES_MISE_MANPATH}:${DOTFILES_MISE_MANPATH-}
+	REPLY+=$'\0'${+DOTFILES_MISE_INFOPATH}:${DOTFILES_MISE_INFOPATH-}
+	REPLY+=$'\0'${+DOTFILES_MISE_COMPLETIONS}:${DOTFILES_MISE_COMPLETIONS-}
 	if (( ${#${(@M)_dotfiles_mise_installs:#*$'\t'shim}} || ${#${(@)path:*shims}} )) ||
 			[[ ${1-} != base && $_dotfiles_mise[discovery] == failed ]]; then
 		REPLY+=$'\0'$PWD
@@ -973,8 +977,10 @@ function __dotfiles_mise_reasons()
 	reply=()
 	[[ -n $_dotfiles_mise[exe] ]] || reply+=("$_dotfiles_mise[note]")
 	if ! __dotfiles_mise_all_off; then
-		[[ $_dotfiles_mise[boundary] != unavailable ]] ||
-			reply+=('no verified mise hook was found, so only startup and refresh-mise update the resources')
+		case $boundary in
+			(partial) reply+=('only one mise event can reliably update the resources') ;;
+			(unavailable) reply+=('no verified mise hook was found, so only startup and refresh-mise update the resources') ;;
+		esac
 		[[ $_dotfiles_mise[parser] != unavailable ]] ||
 			reply+=('no trusted jq or python3 was found, so active tools are not discovered')
 	fi
@@ -1000,7 +1006,8 @@ function __dotfiles_mise_reasons()
 				(unmapped) reply+=('the _mise of dotfiles is not mapped to mise; the next reconciliation or refresh-mise maps it again') ;;
 			esac
 		fi
-		__dotfiles_mise_natives_known ||
+		[[ $_dotfiles_mise[discovery] == pending && $_dotfiles_mise_layout[precmd] == verified ]] ||
+			__dotfiles_mise_natives_known ||
 			reply+=('native mise completions cannot be confirmed first, so package completions are off')
 		(( ${+functions_source} )) ||
 			reply+=('this Zsh has no functions_source (before Zsh 5.4), so package completions are off')
@@ -1010,7 +1017,8 @@ function __dotfiles_mise_reasons()
 }
 
 # function: __dotfiles_mise_state
-# Set REPLY to active, degraded, failed or inactive from the recorded facts:
+# Set REPLY to active, degraded, failed or inactive, and derive the caller's
+# boundary from the assessment of each event:
 # inactive after deactivation, failed when activation failed, no executable
 # was found for a new activation or the last query failed, even with kept
 # resources, degraded with any other limitation, and otherwise active. A
@@ -1019,10 +1027,18 @@ function __dotfiles_mise_state()
 {
 	emulate -L zsh
 	local -a reply
+	boundary=unknown
 	case $_dotfiles_mise[activation] in
 		(inactive) REPLY=inactive ;;
 		(failed|none) REPLY=failed ;;
 		(*)
+			if [[ $_dotfiles_mise_layout[precmd] == verified && $_dotfiles_mise_layout[chpwd] == verified ]]; then
+				boundary=verified
+			elif [[ $_dotfiles_mise_layout[precmd] == verified || $_dotfiles_mise_layout[chpwd] == verified ]]; then
+				boundary=partial
+			else
+				boundary=unavailable
+			fi
 			__dotfiles_mise_reasons
 			if [[ $_dotfiles_mise[discovery] == failed ]]; then
 				REPLY=failed
@@ -1110,31 +1126,95 @@ function __dotfiles_mise_refresh()
 }
 
 # function: __dotfiles_mise_hooks
-# $1: install or remove
-# Place __dotfiles_mise_before immediately before, and __dotfiles_mise_after
-# immediately after, the mise hook in precmd_functions and chpwd_functions.
-# The verified hooks are _mise_hook_precmd and _mise_hook_chpwd (mise 2026.1
-# and later) and _mise_hook in both arrays (earlier releases). Set the
-# boundary to verified when a mise hook was found.
+# $1: install, check (repair a changed layout), inspect (local report), or remove
+# Keep native and third-party callbacks in their original order. Only a
+# unique, defined native callback can anchor our before and after entries.
+# REPLY is 1 if an array was edited, since an in-flight dispatch has its own copy.
 function __dotfiles_mise_hooks()
 {
 	emulate -L zsh
-	local array hook
+	local event array modern hook native state snapshot
+	local -i index at before after count
 	local -a entries
-	_dotfiles_mise[boundary]=unavailable
-	for array in precmd_functions chpwd_functions; do
-		entries=("${(@)${(P)array}:#__dotfiles_mise_(before|after)}")
-		if [[ $1 == install ]]; then
-			for hook in "_mise_hook_${array%%_*}" _mise_hook; do
-				(( ${entries[(Ie)$hook]} )) || continue
-				entries[${entries[(ie)$hook]}]=(__dotfiles_mise_before "$hook" __dotfiles_mise_after)
-				_dotfiles_mise[boundary]=verified
-				break
-			done
+	REPLY=0
+	for event in precmd chpwd; do
+		array=${event}_functions modern=_mise_hook_$event
+		if [[ $1 == check ]]; then
+			at=${_dotfiles_mise_layout[${event}_at]:-0}
+			native=${_dotfiles_mise_layout[${event}_native]}
+			if (( at )); then
+				if [[ ${${(P)array}[at-1]} == __dotfiles_mise_before &&
+						${${(P)array}[at]} == "$native" &&
+						${${(P)array}[at+1]} == __dotfiles_mise_after ]] &&
+						(( ${+functions[$native]} )); then
+					continue
+				fi
+			else
+				snapshot="${+functions[$modern]}${+functions[_mise_hook]}:${(pj:\0:)${(P)array}}"
+				[[ $snapshot != "${_dotfiles_mise_layout[${event}_snapshot]}" ]] || continue
+			fi
 		fi
-		set -A "$array" "${entries[@]}"
+		entries=("${(@P)array}")
+		if [[ $1 == remove ]]; then
+			entries=("${(@)entries:#__dotfiles_mise_(before|after)}")
+			(( $#entries == ${#${(P)array}} )) || set -A "$array" "${entries[@]}"
+			continue
+		fi
+		index=0 at=0 count=0 before=0 after=0 native=''
+		for hook in "${entries[@]}"; do
+			(( ++index ))
+			case $hook in
+				($modern|_mise_hook) (( ++count )); at=$index native=$hook ;;
+				(__dotfiles_mise_before) (( ++before )) ;;
+				(__dotfiles_mise_after) (( ++after )) ;;
+			esac
+		done
+		if (( count > 1 )); then
+			state=duplicate
+		elif (( ! count || ! ${+functions[$native]} )); then
+			state=missing
+		elif (( before == 1 && after == 1 )) &&
+				[[ $entries[at-1] == __dotfiles_mise_before && $entries[at+1] == __dotfiles_mise_after ]]; then
+			state=verified
+		else
+			state=misplaced
+		fi
+		if [[ $1 != inspect ]]; then
+			if [[ $state == misplaced ]]; then
+				entries=("${(@)entries:#__dotfiles_mise_(before|after)}")
+				at=${entries[(ie)$native]}
+				entries[at]=(__dotfiles_mise_before "$native" __dotfiles_mise_after)
+				(( ++at ))
+				set -A "$array" "${entries[@]}"
+				state=verified REPLY=1
+			elif [[ $state != verified ]] && (( before > 1 || after > 1 )); then
+				# Without a unique anchor, retain only the first of each of our
+				# entries at its existing position.
+				entries=()
+				before=0 after=0
+				for hook in "${(@P)array}"; do
+					case $hook in
+						(__dotfiles_mise_before) (( ++before == 1 )) || continue ;;
+						(__dotfiles_mise_after) (( ++after == 1 )) || continue ;;
+					esac
+					entries+=("$hook")
+				done
+				set -A "$array" "${entries[@]}"
+				REPLY=1
+			fi
+		fi
+		_dotfiles_mise_layout[$event]=$state
+		if [[ $state == verified ]]; then
+			_dotfiles_mise_layout[${event}_at]=$at _dotfiles_mise_layout[${event}_native]=$native
+			unset "_dotfiles_mise_layout[${event}_snapshot]" "_dotfiles_mise_layout[${event}_unverified_after]"
+		elif [[ $1 != inspect ]]; then
+			_dotfiles_mise_layout[${event}_at]=0
+			unset "_dotfiles_mise_layout[${event}_native]"
+			_dotfiles_mise_layout[${event}_snapshot]="${+functions[$modern]}${+functions[_mise_hook]}:${(pj:\0:)entries}"
+			_dotfiles_mise_layout[${event}_unverified_after]=$after
+		fi
 	done
-	[[ $1 == install ]] || _dotfiles_mise[boundary]=unknown
+	[[ $1 != remove ]] || _dotfiles_mise_layout=()
 }
 
 # function: __dotfiles_mise_before
@@ -1160,31 +1240,65 @@ function __dotfiles_mise_after()
 	emulate -L zsh
 	setopt extended_glob
 	(( ! _dotfiles_mise_busy )) || return 0
-	local -i _dotfiles_mise_busy=1
+	local -i _dotfiles_mise_busy=1 observed=0
+	local -i precmd_at=${_dotfiles_mise_layout[precmd_at]:-0} chpwd_at=${_dotfiles_mise_layout[chpwd_at]:-0}
 	local REPLY record entry
-	local -a paths
 	if (( ! $+functions[_mise_hook] )); then
 		__dotfiles_mise_deactivated
 		return 0
 	fi
-	if [[ ${functions[mise]-} != "$_dotfiles_mise[wrapper]" ]]; then
-		__dotfiles_mise_reactivated
-		__dotfiles_mise_refresh 0 prompt
-		return 0
+	if [[ ${functions[mise]-} != "$_dotfiles_mise[wrapper]" ||
+			$precmd_functions[precmd_at] != "$_dotfiles_mise_layout[precmd_native]" ||
+			$precmd_functions[precmd_at-1] != __dotfiles_mise_before ||
+			$precmd_functions[precmd_at+1] != __dotfiles_mise_after ||
+			$chpwd_functions[chpwd_at] != "$_dotfiles_mise_layout[chpwd_native]" ||
+			$chpwd_functions[chpwd_at-1] != __dotfiles_mise_before ||
+			$chpwd_functions[chpwd_at+1] != __dotfiles_mise_after ]] ||
+			(( ! ${+functions[$_dotfiles_mise_layout[precmd_native]]} ||
+			   ! ${+functions[$_dotfiles_mise_layout[chpwd_native]]} )); then
+		if [[ ${functions[mise]-} != "$_dotfiles_mise[wrapper]" ]]; then
+			__dotfiles_mise_reactivated
+			__dotfiles_mise_hooks install
+			if [[ -z $_dotfiles_mise[exe] ]]; then
+				__dotfiles_mise_unverified prompt
+				return 0
+			fi
+			_dotfiles_mise[signature]=''
+		else
+			__dotfiles_mise_hooks check
+		fi
+		# A repaired array describes the next dispatch. The current after may
+		# still precede its native callback, so keep the last discovery signature.
+		if (( REPLY )) || [[ $_dotfiles_mise_layout[precmd_at] == 0 && $_dotfiles_mise_layout[chpwd_at] == 0 ]]; then
+			__dotfiles_mise_apply_paths
+			return 0
+		fi
 	fi
 	[[ -n $_dotfiles_mise[exe] ]] || return 0
+	# A callback position alone, or status zero from an empty eval, does not
+	# show that mise applied an environment. Wait for its environment record
+	# and an after callback that can only follow a unique native callback.
+	if [[ $_dotfiles_mise[natives] == pending && -n ${__MISE_DIFF-} ]] &&
+			(( ! ${_dotfiles_mise_layout[precmd_unverified_after]:-0} &&
+			   ! ${_dotfiles_mise_layout[chpwd_unverified_after]:-0} )); then
+		_dotfiles_mise[natives]=ready
+		observed=1
+	fi
 	__dotfiles_mise_signature
 	if [[ $REPLY != "$_dotfiles_mise[signature]" ]]; then
 		__dotfiles_mise_refresh 0 prompt
 		return 0
 	fi
-	paths=("${_dotfiles_mise_man[@]}" "${_dotfiles_mise_info[@]}" "${(@)_dotfiles_mise_sites%%$'\t'*}"
-		"${(@v)_dotfiles_mise_comps##*$'\t'}")
-	for record in "${_dotfiles_mise_installs[@]}"; do
-		paths+=("${${(@ps:\t:)record}[4]}")
-	done
-	for entry in "${paths[@]}"; do
+	(( ! observed )) || __dotfiles_mise_completions 0
+	for entry in "${_dotfiles_mise_man[@]}" "${_dotfiles_mise_info[@]}" "${(@)_dotfiles_mise_sites%%$'\t'*}" \
+			"${(@v)_dotfiles_mise_comps##*$'\t'}"; do
 		if [[ ! -e $entry ]]; then
+			__dotfiles_mise_refresh 0 prompt
+			return 0
+		fi
+	done
+	for record in "${_dotfiles_mise_installs[@]}"; do
+		if [[ ! -e ${${(@ps:\t:)record}[4]} ]]; then
 			__dotfiles_mise_refresh 0 prompt
 			return 0
 		fi
@@ -1193,12 +1307,12 @@ function __dotfiles_mise_after()
 }
 
 # function: __dotfiles_mise_reactivated
-# Treat a changed or new activation as one made elsewhere: place the hooks
-# again and select its executable.
+# Treat a changed or new activation as one made elsewhere and select its
+# executable again. Hook placement is checked separately.
 function __dotfiles_mise_reactivated()
 {
 	_dotfiles_mise[activation]=existing _dotfiles_mise[initial]=unknown _dotfiles_mise[wrapper]=${functions[mise]-}
-	__dotfiles_mise_hooks install
+	_dotfiles_mise[natives]=pending
 	__dotfiles_mise_select activation
 }
 
@@ -1207,7 +1321,7 @@ function __dotfiles_mise_reactivated()
 # itself stays, because mise remains installed.
 function __dotfiles_mise_deactivated()
 {
-	local command
+	local REPLY command
 	__dotfiles_mise_path_restore MANPATH
 	__dotfiles_mise_path_restore INFOPATH
 	_dotfiles_mise_installs=() _dotfiles_mise_man=() _dotfiles_mise_info=() _dotfiles_mise_sites=()
@@ -1216,15 +1330,15 @@ function __dotfiles_mise_deactivated()
 		__dotfiles_mise_unregister "$command"
 	done
 	__dotfiles_mise_hooks remove
-	_dotfiles_mise[activation]=inactive _dotfiles_mise[discovery]='not run'
+	_dotfiles_mise[activation]=inactive _dotfiles_mise[discovery]='not run' _dotfiles_mise[natives]=pending
 	_dotfiles_mise[signature]='' _dotfiles_mise[good]=''
 	_dotfiles_mise[result]='mise was deactivated, so the package resources were removed'
 }
 
 # function: __dotfiles_mise_initial
 # $1: activation script
-# Succeed when the script runs _mise_hook at its top level, as mise 2025.3 and
-# later do, so the initial tool environment exists after activation.
+# Check whether activation attempts an initial update, as mise 2025.3 and
+# later do. The resulting environment record is checked separately.
 function __dotfiles_mise_initial()
 {
 	emulate -L zsh
@@ -1264,7 +1378,7 @@ function __dotfiles_mise_activate()
 	fi
 	typeset -gx MISE_ACTIVATE_SHIMS=$shims
 	if __dotfiles_mise_initial "$code"; then
-		_dotfiles_mise[initial]=verified
+		_dotfiles_mise[initial]=unconfirmed
 	else
 		_dotfiles_mise[initial]=deferred
 	fi
@@ -1272,6 +1386,9 @@ function __dotfiles_mise_activate()
 		_dotfiles_mise[activation]=failed _dotfiles_mise[result]='evaluating mise activate zsh failed'
 		__dotfiles_mise_warn activation 'evaluating mise activate zsh failed, so mise may be only partly active and dotfiles adds no resources. Run mise-status for details.'
 		return 1
+	fi
+	if [[ $_dotfiles_mise[initial] == unconfirmed && -n ${__MISE_DIFF-} ]]; then
+		_dotfiles_mise[initial]=verified _dotfiles_mise[natives]=ready
 	fi
 	_dotfiles_mise[activation]=dotfiles _dotfiles_mise[wrapper]=${functions[mise]-}
 }
@@ -1286,9 +1403,10 @@ function __dotfiles_mise_start()
 	emulate -L zsh
 	setopt extended_glob
 	local -i _dotfiles_mise_busy=1
+	local REPLY
 	__dotfiles_mise_hooks install
 	[[ $_dotfiles_mise[initial] != verified ]] || _dotfiles_mise_initial_env=1
-	if [[ -n $_dotfiles_mise[exe] && $_dotfiles_mise[boundary] == verified &&
+	if [[ -n $_dotfiles_mise[exe] && $_dotfiles_mise_layout[precmd] == verified &&
 			$_dotfiles_mise[initial] != verified ]]; then
 		_dotfiles_mise[discovery]=pending _dotfiles_mise[result]='startup: waiting for the first prompt'
 	else
@@ -1309,7 +1427,7 @@ if (( ! $+functions[refresh-mise] && ! $+aliases[refresh-mise] &&
 		emulate -L zsh
 		setopt extended_glob
 		local -i force=0 _dotfiles_mise_busy=1
-		local REPLY
+		local REPLY boundary
 		local -a reply man info
 		case $#:${1-} in
 			(0:) ;;
@@ -1328,9 +1446,15 @@ if (( ! $+functions[refresh-mise] && ! $+aliases[refresh-mise] &&
 			# mise was activated again.
 			__dotfiles_mise_reactivated
 		else
-			__dotfiles_mise_hooks install
 			# Check DOTFILES_MISE_BIN and the trust of the executable again.
 			__dotfiles_mise_select activation
+		fi
+		__dotfiles_mise_hooks install
+		# Existing shell state can establish that native mise has already
+		# applied an environment before this explicit reconciliation.
+		if [[ -n ${__MISE_DIFF-} ]] &&
+				[[ $_dotfiles_mise_layout[precmd] == verified || $_dotfiles_mise_layout[chpwd] == verified ]]; then
+			_dotfiles_mise[natives]=ready
 		fi
 		_dotfiles_mise[parser]=unknown
 		__dotfiles_mise_path_restore MANPATH
@@ -1358,16 +1482,20 @@ fi
 if (( ! $+functions[mise-status] && ! $+aliases[mise-status] &&
 		! $+builtins[mise-status] && ! $+commands[mise-status] )); then
 	# function: mise-status
-	# Print the last known state of the integration in this shell. It runs no
-	# command and changes nothing.
+	# Report the current hook layout and last reconciliation without running
+	# external commands or changing the integration.
 	function mise-status()
 	{
 		emulate -L zsh
-		local REPLY record name value
+		local REPLY boundary record name value
 		local -a reply fields
+		local -A _dotfiles_mise_layout
 		if (( $# )); then
 			print -ru2 -- 'Usage: mise-status'
 			return 2
+		fi
+		if [[ $_dotfiles_mise[activation] == (dotfiles|existing) ]]; then
+			__dotfiles_mise_hooks inspect
 		fi
 		__dotfiles_mise_state
 		# A healthy integration says that its initial discovery is still pending.
@@ -1375,7 +1503,12 @@ if (( ! $+functions[mise-status] && ! $+aliases[mise-status] &&
 		print -r -- "mise integration: $REPLY"
 		print -r -- "executable: ${_dotfiles_mise[exe]:-unknown} (from $_dotfiles_mise[source])"
 		print -r -- "activation: $_dotfiles_mise[activation], initial environment: $_dotfiles_mise[initial], MISE_ACTIVATE_SHIMS=${MISE_ACTIVATE_SHIMS-unset}"
-		print -r -- "update boundary: $_dotfiles_mise[boundary]"
+		print -r -- "update boundary: $boundary"
+		if [[ $boundary == (partial|unavailable) ]]; then
+			for name in precmd chpwd; do
+				print -r -- "  $name: $_dotfiles_mise_layout[$name]"
+			done
+		fi
 		print -r -- "JSON parser: $_dotfiles_mise[parser]"
 		print -r -- "last discovery: $_dotfiles_mise[discovery]"
 		print -r -- "active installations: $#_dotfiles_mise_installs"
