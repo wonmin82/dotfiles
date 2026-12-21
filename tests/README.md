@@ -203,7 +203,8 @@ paths, including HOME aliases, unsafe overrides and earlier cache paths.
 The MC fixtures exercise native directory report parsing, XDG and profile
 root overrides, old paths, rejected shims, validated ANSI and Unicode, safe
 publication, ownership conflicts, exact config edits and verified backups.
-They cover explicit versus bulk selection, MC_SKIN, native defaults,
+They cover the same MC selection policy through both maintenance commands,
+`MC_SKIN`, native defaults,
 ambiguous settings, known running processes, and concurrent changes to `ini`.
 
 The Atuin config regressions cover byte-exact managed selection, an explicit

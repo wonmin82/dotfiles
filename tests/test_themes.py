@@ -1139,6 +1139,7 @@ class McThemes(IsolatedTest):
 
     def setUp(self):
         super().setUp()
+        self.zsh = shutil.which('zsh')
         self.config = self.xdg / 'custom config/mc/ini'
         self.theme = self.xdg / 'data/mc/skins' / (assets.MC_NAME + '.ini')
         self.sysconfig = self.fixtures / 'system config'
@@ -1183,8 +1184,8 @@ if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n'
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def refresh(self, explicit=False, tool=None):
-        args = SimpleNamespace(tool=str(self.tool) if tool is None else tool, curl='fixture-curl', mc_explicit=explicit)
+    def refresh(self, tool=None):
+        args = SimpleNamespace(tool=str(self.tool) if tool is None else tool, curl='fixture-curl')
         self.output = io.StringIO()
         with redirect_stdout(self.output):
             return assets.refresh_mc(args, self.home)
@@ -1259,10 +1260,10 @@ if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n'
         before = snapshot_tree(self.home), snapshot_tree(self.fixtures)
         with patch.dict(os.environ, TEST_MC_VERSION='4.8.18', MC_HOME='relative'):
             with self.assertRaises(assets.Unsupported):
-                self.refresh(True)
+                self.refresh()
         with patch.dict(os.environ, TEST_MC_VERSION='4.8.18', MC_HOME=str(alias)):
             with self.assertRaises(OSError):
-                self.refresh(True)
+                self.refresh()
         self.assertEqual((snapshot_tree(self.home), snapshot_tree(self.fixtures)), before)
         assets.download.assert_not_called()
 
@@ -1309,7 +1310,7 @@ if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n'
                     patch.object(assets, 'probe', return_value=b'') as probe:
                 self.tool = self.tool.rename(self.tool.with_name(name))
                 assets.download.return_value = self.skin.replace(b'Fixture', description)
-                self.assertIn('activation deferred: MC process state could not be verified', self.refresh(True))
+                self.assertIn('activation deferred: MC process state could not be verified', self.refresh())
                 probe.assert_not_called()
                 self.assertIn('skin updated', self.output.getvalue())
                 self.assertEqual(self.theme.read_bytes().partition(b'\n')[2], assets.download.return_value)
@@ -1331,7 +1332,7 @@ if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n'
         original = b'[Midnight-Commander]\nskin=default\n'
         self.write_config(original)
         assets.mc_closed.side_effect = (None, assets.Unsupported('MC is running'))
-        self.assertIn('activation deferred: MC is running', self.refresh(True))
+        self.assertIn('activation deferred: MC is running', self.refresh())
         self.assertEqual(assets.mc_closed.call_count, 2)
         self.assertTrue(self.theme.is_file())
         self.assertEqual(self.config.read_bytes(), original)
@@ -1339,7 +1340,8 @@ if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n'
         self.assertEqual(backup.read_bytes(), original)
 
     def test_skin_validation_noop_and_conflicting_user_files(self):
-        self.write_config(b'[Midnight-Commander]\nskin=custom\n')
+        custom = b'[Midnight-Commander]\nskin=custom\n'
+        self.write_config(custom)
         self.assertIn('preserved', self.refresh())
         original = snapshot_tree(self.theme.parent)
         self.assertIn(self.skin, self.theme.read_bytes())
@@ -1355,6 +1357,9 @@ if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n'
                 with self.assertRaises((assets.ThemeError, UnicodeError)):
                     self.refresh()
                 self.assertEqual(snapshot_tree(self.theme.parent), original)
+        default = custom.replace(b'custom', b'default')
+        self.write_config(default)
+        before = snapshot_tree(self.config.parent)
         assets.download.side_effect = assets.ThemeError('offline')
         with self.assertRaisesRegex(assets.ThemeError, 'offline'):
             self.refresh()
@@ -1365,6 +1370,9 @@ if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n'
             with self.assertRaises(PermissionError):
                 self.refresh()
         self.assertEqual(snapshot_tree(self.theme.parent), original)
+        self.assertEqual(snapshot_tree(self.config.parent), before)
+        self.assertFalse((self.home / '.dotfiles-backup').exists())
+        self.write_config(custom)
         self.refresh()
         self.assertIn(b'Next', self.theme.read_bytes())
         for foreign in (self.skin, self.theme.read_bytes() + b'# edited\n'):
@@ -1409,7 +1417,7 @@ if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n'
                 else:
                     self.theme.with_suffix('').symlink_to(source)
                 with self.assertRaises(assets.ThemeError):
-                    self.refresh(True)
+                    self.refresh()
                 self.assertIn(b'skin=default', self.config.read_bytes())
         self.theme.with_suffix('').unlink()
         self.theme.write_bytes(good)
@@ -1424,16 +1432,16 @@ if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n'
 
         with patch.object(assets.os, 'stat', side_effect=foreign_owner), \
                 self.assertRaisesRegex(assets.ThemeError, 'unsafe existing file'):
-            self.refresh(True)
+            self.refresh()
         self.theme.unlink()
         self.config.chmod(0o666)
         with self.assertRaisesRegex(assets.ThemeError, 'activation failed'):
-            self.refresh(True)
+            self.refresh()
         self.assertIn('skin updated', self.output.getvalue())
         self.assertIn(b'skin=default', self.config.read_bytes())
         self.assertFalse((self.home / '.dotfiles-backup').exists())
 
-    def test_explicit_and_bulk_selection_preserve_native_ini_bytes(self):
+    def test_selection_preserves_native_ini_bytes_and_unchanged_files(self):
         base = b'# comment\r\n[Midnight-Commander]\r\nuse_internal_edit=1\r\n[Layout]\r\ncols=4'
         self.write_config(base)
         self.assertIn('activated', self.refresh())
@@ -1443,19 +1451,107 @@ if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n'
         backup, = (self.home / '.dotfiles-backup').glob('run.*/ini')
         self.assertEqual(backup.read_bytes(), base)
         self.assertEqual(backup.stat().st_gid, self.config.stat().st_gid)
-        self.assertIn('preserved', self.refresh(True))
+        before = snapshot_tree(self.home), snapshot_tree(self.config.parent)
+        self.assertIn('preserved', self.refresh())
+        self.assertEqual((snapshot_tree(self.home), snapshot_tree(self.config.parent)), before)
         original = selected.replace(b'skin=dotfiles-catppuccin', b'  skin =  default  ')
         self.write_config(original)
-        self.assertIn('preserved', self.refresh())
-        for value in ('', 'custom'):
-            with patch.dict(os.environ, MC_SKIN=value):
-                self.assertIn('MC_SKIN', self.refresh(True))
-                self.assertEqual(self.config.read_bytes(), original)
-        self.assertIn('activated', self.refresh(True))
+        before = snapshot_tree(self.home), snapshot_tree(self.config.parent)
+        for value in ('', 'custom', 'default'):
+            with self.subTest(MC_SKIN=value), patch.dict(os.environ, MC_SKIN=value):
+                self.assertIn('MC_SKIN', self.refresh())
+                self.assertEqual((snapshot_tree(self.home), snapshot_tree(self.config.parent)), before)
+        self.assertIn('activated', self.refresh())
         self.assertEqual(self.config.read_bytes(), original.replace(b'default', b'dotfiles-catppuccin'))
-        self.write_config(original.replace(b'default', b'custom'))
-        self.assertIn('preserved', self.refresh(True))
-        self.assertIn(b'skin =  custom', self.config.read_bytes())
+        backups = [path.read_bytes() for path in (self.home / '.dotfiles-backup').glob('run.*/ini')]
+        self.assertCountEqual(backups, (base, original))
+        for value in (b'custom', b'', b'Default'):
+            with self.subTest(skin=value):
+                self.write_config(original.replace(b'default', value))
+                before = snapshot_tree(self.home), snapshot_tree(self.config.parent)
+                self.assertIn('preserved', self.refresh())
+                self.assertEqual((snapshot_tree(self.home), snapshot_tree(self.config.parent)), before)
+
+    def test_both_maintenance_commands_apply_the_same_mc_selection_policy(self):
+        if not self.zsh:
+            self.skipTest('zsh is unavailable on this host')
+        (self.bin / 'python3').symlink_to(sys.executable)
+        skin = self.fixtures / 'catppuccin.ini'
+        skin.write_bytes(self.skin)
+        self.mock_command('curl', '''
+[[ ${TEST_MC_OFFLINE-} != yes ]] || exit 7
+cat "$TEST_MC_SKIN"
+printf '\\n200'
+''')
+        commands = ROOT / 'zsh/runtime/commands'
+        helper = self.home / '.local/libexec/dotfiles/theme_assets.py'
+        helper.parent.mkdir(parents=True)
+        # Keep the subprocess offline and independent of any MC on the host.
+        helper.write_text(f'''\
+import os
+import sys
+from unittest.mock import patch
+sys.path.insert(0, {str(commands)!r})
+import theme_assets
+
+def mc_closed(tool):
+    if 'TEST_MC_PROCESS' in os.environ:
+        raise theme_assets.Unsupported(os.environ['TEST_MC_PROCESS'])
+
+with patch.object(theme_assets, 'mc_closed', mc_closed):
+    sys.exit(theme_assets.main())
+''')
+        shell = '''\
+source "$1"
+source "$2"
+shift 2
+functions[fixture_refresh]=$functions[__dotfiles_refresh_theme]
+__dotfiles_refresh_theme() {
+    [[ $1 == mc ]] || return 0
+    fixture_refresh "$@"
+}
+update-themes "$@"
+'''
+        section = b'[Midnight-Commander]\n'
+        selected = section + b'skin=dotfiles-catppuccin\n'
+        default = section + b'skin=default\n'
+        for args in (('mc',), ()):
+            for ini, overrides, expected, diagnostic in (
+                (section, {}, selected, 'activated'),
+                (default, {}, selected, 'activated'),
+                (selected, {}, selected, 'preserved'),
+                (section + b'skin=custom\n', {}, None, 'preserved'),
+                (section + b'skin=\n', {}, None, 'preserved'),
+                (default, {'MC_SKIN': 'custom'}, None, 'MC_SKIN selection preserved'),
+                (default, {'MC_SKIN': 'default'}, None, 'MC_SKIN selection preserved'),
+                (default, {'MC_SKIN': ''}, None, 'MC_SKIN selection preserved'),
+                (None, {}, selected, 'activated'),
+                (None, {'TEST_MC_VERSION': 'custom'}, None, 'defaults are unverified'),
+                (default, {'TEST_MC_PROCESS': 'MC is running'}, None, 'activation deferred: MC is running'),
+                (default, {'TEST_MC_PROCESS': 'process state could not be verified'}, None,
+                 'activation deferred: process state could not be verified'),
+                (default + b'skin=custom\n', {}, None, 'refresh failed: activation failed'),
+                (default, {'TEST_MC_UNSAFE_INI': 'yes'}, None, 'refresh failed: activation failed'),
+                (default, {'TEST_MC_OFFLINE': 'yes'}, None, 'refresh failed'),
+            ):
+                with self.subTest(args=args, ini=ini, overrides=overrides):
+                    self.config.unlink(missing_ok=True)
+                    if ini is not None:
+                        self.write_config(ini)
+                    if 'TEST_MC_UNSAFE_INI' in overrides:
+                        self.config.chmod(0o666)
+                    before = snapshot_tree(self.home), snapshot_tree(self.config.parent)
+                    failed = diagnostic.startswith('refresh failed')
+                    with patch.dict(self.env, TEST_MC_SKIN=str(skin), **overrides):
+                        result = self.run_command(
+                            [self.zsh, '-dfc', shell, 'mc-themes', str(ROOT / 'zsh/runtime/terminal/colors.zsh'),
+                             str(commands / 'maintenance.zsh'), *args], code=int(failed))
+                    self.assertIn(diagnostic, result.stderr if failed else result.stdout)
+                    self.assertEqual(result.stdout.count('mc: skin '), int('TEST_MC_OFFLINE' not in overrides))
+                    if expected is None or expected == ini:
+                        self.assertEqual((snapshot_tree(self.home), snapshot_tree(self.config.parent)), before)
+                    else:
+                        self.assertEqual(self.config.read_bytes(), expected)
 
     def test_invalid_configuration_and_concurrent_edits_are_preserved(self):
         for invalid in (b'[Midnight-Commander]\nskin=default\nskin=other\n',
@@ -1464,13 +1560,13 @@ if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n'
                         b'[Midnight-Commander]\n[Midnight-Commander]\n'):
             self.write_config(invalid)
             with self.assertRaisesRegex(assets.ThemeError, 'activation failed'):
-                self.refresh(True)
+                self.refresh()
             self.assertIn('skin ', self.output.getvalue())
             self.assertEqual(self.config.read_bytes(), invalid)
         original = b'[Midnight-Commander]\nskin=default\n'
         self.write_config(original)
         with patch.object(assets, 'mc_closed', side_effect=assets.Unsupported('MC is running')):
-            self.assertIn('activation deferred: MC is running', self.refresh(True))
+            self.assertIn('activation deferred: MC is running', self.refresh())
         self.assertEqual(self.config.read_bytes(), original)
 
         external = original.replace(b'default', b'other')
@@ -1483,7 +1579,7 @@ if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n'
 
         with patch.object(assets, 'backup_theme_config', side_effect=changed), \
                 self.assertRaisesRegex(assets.ThemeError, 'activation failed.*destination changed'):
-            self.refresh(True)
+            self.refresh()
         self.assertEqual(self.config.read_bytes(), external)
         copy, = (self.home / '.dotfiles-backup').glob('run.*/ini')
         self.assertEqual(copy.read_bytes(), original)

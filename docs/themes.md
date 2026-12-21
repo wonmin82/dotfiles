@@ -329,19 +329,21 @@ selection, unset the corresponding variable or use `auto`.
 
 ## Midnight Commander skin
 
-Exit MC and run `update-themes mc`. Dotfiles asks the installed MC to report
-its paths in an isolated diagnostic environment, accounting for exported XDG
-paths, `MC_PROFILE_ROOT` and the older `MC_HOME` override. It validates the
+Exit MC and run `update-themes mc` or `update-themes`. Dotfiles asks the
+installed MC to report its paths in an isolated diagnostic environment,
+accounting for exported XDG paths, `MC_PROFILE_ROOT` and the older `MC_HOME`
+override. It validates the
 official ANSI skin and writes the single managed `dotfiles-catppuccin.ini` to
 the native skin directory, usually `~/.local/share/mc/skins/`. MC uses your
 terminal's ANSI palette and
 can display the skin with other palettes as well. Dotfiles reports preparation
 and activation separately and preserves edited or conflicting files.
 
-Both refresh forms select the skin when the native `[Midnight-Commander]`
-section has no `skin` entry. The explicit MC target also replaces `skin=default`.
-An all-target refresh preserves an explicit `default`. Both forms preserve
-another selected skin and any exported `MC_SKIN`, including an empty value.
+Both refresh forms select the skin when the safe native `[Midnight-Commander]`
+settings have no `skin` entry or use `skin=default`. They leave the ini as is
+when it already selects `dotfiles-catppuccin`, selects another skin, or has an
+explicitly empty `skin=`. Any exported `MC_SKIN`, including `default` or an empty
+value, takes precedence over automatic selection.
 MC still gives `-S` or `--skin` priority over `MC_SKIN` and the native ini.
 
 Activation changes only the selected entry in the user's native `ini`, normally
@@ -360,8 +362,10 @@ exceeds the 15-byte limit for exact process-name checks. If process detection
 is unavailable or native paths or settings are ambiguous, select
 `dotfiles-catppuccin` in MC's **Options → Appearance**, or
 use `mc -S dotfiles-catppuccin` for an individual run after skin preparation.
-Choose `default` in that menu to return to native defaults, or use `manifest.txt`
-in the verified backup to restore a prior ini. Process checks and identity
+Choose `default` in that menu to return to the native skin. A later refresh can
+select Catppuccin again. To retain the native default across refreshes, set
+`export MC_SKIN=default` in your shell. Use `manifest.txt` in the verified backup
+to restore a prior ini. Process checks and identity
 revalidation narrow the window for concurrent changes. MC can still start or
 save settings after the final check. The directory-changing Zsh wrapper uses
 the same native invocation and arguments as before.

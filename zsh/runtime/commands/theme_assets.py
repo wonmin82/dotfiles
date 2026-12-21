@@ -994,7 +994,7 @@ def mc_default_config(system):
     return b'', None, None
 
 
-def mc_skin_selection(data, explicit, *, initialize=False):
+def mc_skin_selection(data, *, initialize=False):
     sections = mc_ini(data)
     if any(name.lower() == MC_SECTION.lower() and name != MC_SECTION for name in sections):
         raise ThemeError('ambiguous MC settings section')
@@ -1008,7 +1008,7 @@ def mc_skin_selection(data, explicit, *, initialize=False):
         raise ThemeError('ambiguous MC skin entry')
     if b'skin' in keys:
         value, start, end = keys[b'skin']
-        if initialize or explicit and value == b'default':
+        if initialize or value == b'default':
             return data[:start] + name + data[end:]
         return None
     return data[:offset] + (b'' if ending else newline) + b'skin=' + name + (ending or newline) + data[offset:]
@@ -1044,7 +1044,7 @@ def mc_skin_unshadowed(path):
     raise ThemeError('an extensionless MC skin shadows the managed name')
 
 
-def activate_mc(home, path, theme, payload, tool, system, explicit, verify_tool):
+def activate_mc(home, path, theme, payload, tool, system, verify_tool):
     if 'MC_SKIN' in os.environ:
         return 'MC_SKIN selection preserved'
     try:
@@ -1058,7 +1058,7 @@ def activate_mc(home, path, theme, payload, tool, system, explicit, verify_tool)
             defaults = mc_default_config(system)
         except (OSError, ThemeError) as error:
             raise Unsupported(f'effective MC system defaults could not be verified ({error})') from error
-    updated = mc_skin_selection(defaults[0] if defaults else config, explicit, initialize=defaults is not None)
+    updated = mc_skin_selection(defaults[0] if defaults else config, initialize=defaults is not None)
     if updated is None:
         return 'existing skin selection preserved'
     mc_closed(tool)
@@ -1102,7 +1102,7 @@ def refresh_mc(args, home):
     status = publish(theme, payload, mc_owned, before_replace=verify_skin_destination)
     print(f'mc: skin {status} {theme}', flush=True)
     try:
-        return activate_mc(home, path, theme, payload, tool, system, args.mc_explicit, verify_tool)
+        return activate_mc(home, path, theme, payload, tool, system, verify_tool)
     except Unsupported as error:
         return f'activation deferred: {error}'
     except (OSError, ValueError) as error:
@@ -1124,7 +1124,6 @@ def main():
     parser.add_argument('--rgb')
     parser.add_argument('--indexed')
     parser.add_argument('--install-atuin-config', help=argparse.SUPPRESS)
-    parser.add_argument('--mc-explicit', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, terminate)

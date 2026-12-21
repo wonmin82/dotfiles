@@ -2414,7 +2414,7 @@ function __dotfiles_refresh_theme() {
         self.run_maintenance('update-user', setup=setup + '\nfunction clean-system() { return 81; }\n',
                              code=81, calls=(*USER_UPDATE_CALLS, *targets))
 
-    def test_mc_refresh_selects_direct_tool_and_passes_intent_only_on_request(self):
+    def test_mc_refresh_uses_identical_helper_arguments_for_both_commands(self):
         self.isolate_maintenance()
         direct = self.mock_command('mc', 'exit 77')
         mise = self.mock_command('mise', 'exit 88')
@@ -2428,8 +2428,11 @@ function __dotfiles_refresh_theme() {
         self.mock_command('python3', r'''
 if [[ $* == '-IB -c '* ]]; then exit 0; fi
 [[ $MISE_AUTO_INSTALL == false && $MISE_OFFLINE == true ]]
-[[ $3 == mc && $4 == --tool && $5 == "$TEST_MC_DIRECT" ]]
-printf 'mc intent <%s>\n' "${10-}"
+[[ $# == 9 && $1 == -IB && $2 == "$HOME/.local/libexec/dotfiles/theme_assets.py" &&
+   $3 == mc && $4 == --tool && $5 == "$TEST_MC_DIRECT" && $6 == --curl &&
+   $7 == "${TEST_MC_DIRECT%/*}/curl" && $8 == --git && -z $9 ]]
+printf 'mc refreshed\n'
+exit "${TEST_MC_STATUS:-0}"
 ''')
         setup = '''
 path=("$TEST_MC_SHIMS" "$TEST_MC_OTHER" $path)
@@ -2439,13 +2442,21 @@ __dotfiles_refresh_theme() {
     if [[ $1 == mc ]]; then fixture_refresh "$@"; else print -r -- "$1"; fi
 }
 '''
-        self.run_maintenance('update-themes', 'mc', setup=setup, calls=('mc intent <--mc-explicit>',))
+        self.run_maintenance('update-themes', 'mc', setup=setup, calls=('mc refreshed',))
         self.run_maintenance('update-themes', setup=setup,
-                             calls=('iterm2', 'atuin', 'delta', 'mc intent <>', 'lscolors',
+                             calls=('iterm2', 'atuin', 'delta', 'mc refreshed', 'lscolors',
                                     'update-themes: 0 of 5 targets failed.'))
+        self.env['TEST_MC_STATUS'] = '73'
+        self.run_maintenance('update-themes', 'mc', setup=setup, code=73, calls=('mc refreshed',))
+        self.run_maintenance('update-themes', setup=setup, code=1,
+                             calls=('iterm2', 'atuin', 'delta', 'mc refreshed', 'lscolors',
+                                    'update-themes: 1 of 5 targets failed.'))
         direct.unlink()
-        self.run_maintenance('update-themes', 'mc', setup=setup,
-                             calls=('mc: skipped: installed executable unavailable',))
+        skipped = 'mc: skipped: installed executable unavailable'
+        self.run_maintenance('update-themes', 'mc', setup=setup, calls=(skipped,))
+        self.run_maintenance('update-themes', setup=setup,
+                             calls=('iterm2', 'atuin', 'delta', skipped, 'lscolors',
+                                    'update-themes: 0 of 5 targets failed.'))
 
     def test_invalid_lscolors_targets_keep_the_published_loader(self):
         self.mock_antidote()

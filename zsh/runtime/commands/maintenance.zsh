@@ -139,8 +139,6 @@ function __dotfiles_refresh_theme()
 			__dotfiles_theme_tool curl && curl=$REPLY || :
 			if [[ $1 == delta ]]; then
 				__dotfiles_theme_tool git && git=$REPLY || :
-			elif [[ $1 == mc && ${2-} == explicit ]]; then
-				options=(--mc-explicit)
 			fi
 			;;
 	esac
@@ -180,7 +178,7 @@ function update-themes()
 		return 2
 	fi
 	if (( $# )); then
-		__dotfiles_refresh_theme "$1" explicit
+		__dotfiles_refresh_theme "$1"
 		return $?
 	fi
 

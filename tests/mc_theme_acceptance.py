@@ -96,7 +96,7 @@ def exercise(fixture, tool, skin):
 
     def refresh_while_running():
         before = config.read_bytes()
-        diagnostics = fixture.run_command([*inputs, '--mc-explicit']).stdout
+        diagnostics = fixture.run_command(inputs).stdout
         assert 'activation deferred: MC is running' in diagnostics, diagnostics
         assert config.read_bytes() == before
 

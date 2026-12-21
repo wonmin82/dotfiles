@@ -156,8 +156,9 @@ Prepared vivid, delta and iTerm2 theme files live under
 `${XDG_DATA_HOME:-$HOME/.local/share}/dotfiles/themes`. The delta and bat
 capability records live under `${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/capabilities`.
 Export protected absolute XDG paths to share custom locations between Git and
-Zsh. `update-themes` refreshes applicable themes, and `update-themes mc` prepares
-and selects the Midnight Commander skin in eligible native configurations.
+Zsh. Both `update-themes` and `update-themes mc` prepare the Midnight Commander
+skin and select it when a safe native configuration leaves `skin` unset or
+sets `skin=default`. Close MC before refreshing.
 [Theme preparation, activation and opt-out](docs/themes.md)
 
 The Zsh and macOS installers manage the Atuin TOML and bat options. On

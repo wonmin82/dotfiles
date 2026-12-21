@@ -1193,11 +1193,11 @@ detected only where they are visible. The function does not lock Kervlo.
 After installing MC for the first time, open a new interactive shell to get
 the function.
 
-Run `update-themes mc` with MC closed to prepare the official Catppuccin ANSI
-skin and select it in eligible native configurations. A standalone MC refresh
-can replace an explicit `skin=default`. The all-target refresh preserves it.
-Custom skins and exported `MC_SKIN` retain their existing priority. The
-default skin file is `~/.local/share/mc/skins/dotfiles-catppuccin.ini`.
+Close MC and run `update-themes mc` or `update-themes` to prepare the official
+Catppuccin ANSI skin. Both commands select it for an absent `skin` entry or
+`skin=default` in a safe native ini. Custom skins and exported `MC_SKIN` retain
+their priority. Use `export MC_SKIN=default` to keep the native default across
+refreshes. The skin file is usually `~/.local/share/mc/skins/dotfiles-catppuccin.ini`.
 [Native MC settings, fallback and recovery](../docs/themes.md#midnight-commander-skin)
 
 ## Optional CLI tools
