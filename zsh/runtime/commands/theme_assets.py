@@ -865,11 +865,15 @@ def mc_ini(data):
             keys = {}
             sections[section] = (position, raw[len(line):], keys)
             continue
-        entry = re.fullmatch(rb'[ \t]*([^=\[\]]+(?:\[[A-Za-z0-9_.@-]+\])?)[ \t]*='
-                             rb'[ \t]*(.*?)[ \t]*', line)
-        if keys is None or entry is None or not (key := entry[1].strip(b' \t')) or key in keys:
+        key, equals, value = line.partition(b'=')
+        key = key.strip(b' \t')
+        if (keys is None or not equals or key in keys or
+                not re.fullmatch(rb'[^\[\]]+(?:\[[A-Za-z0-9_.@-]+\])?', key)):
             raise ThemeError('invalid or duplicate MC INI entry')
-        keys[key] = (entry[2], offset + entry.start(2), offset + entry.end(2))
+        value = value.lstrip(b' \t')
+        start = offset + len(line) - len(value)
+        value = value.rstrip(b' \t')
+        keys[key] = (value, start, start + len(value))
     return sections
 
 

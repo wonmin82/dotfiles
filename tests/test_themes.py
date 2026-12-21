@@ -1342,6 +1342,7 @@ if [[ ${TEST_MC_REPORT-} == ambiguous ]]; then printf '\tskins: %s/elsewhere/\n'
     def test_invalid_configuration_and_concurrent_edits_are_preserved(self):
         for invalid in (b'[Midnight-Commander]\nskin=default\nskin=other\n',
                         b'[Midnight-Commander]\nSkin=default\n', b'broken',
+                        b'[Midnight-Commander]\n' + b' ' * (assets.MAX_BYTES // 2) + b'incomplete\n',
                         b'[Midnight-Commander]\n[Midnight-Commander]\n'):
             self.write_config(invalid)
             with self.assertRaisesRegex(assets.ThemeError, 'activation failed'):
