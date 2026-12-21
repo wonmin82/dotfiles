@@ -53,12 +53,23 @@ jobs:
         if: runner.os == 'macOS'
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
+          MISE_RELEASE: v2026.12.14
+          MISE_SHA256: 7c6b84b0b74f7533a48f46bec110ec9166da7fd06c884a62e95e0233cab1bf7c
           UV_RELEASE: "0.14.0"
           UV_SHA256: 9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1
         run: |
-          for tool in shellcheck tmux mise; do
+          for tool in shellcheck tmux; do
             command -v "$tool" >/dev/null || brew install "$tool"
           done
+          # The native cleanup preview requires this release even if the
+          # runner image already provides an older mise.
+          mise_test_dir="$RUNNER_TEMP/dotfiles-mise"
+          mkdir "$mise_test_dir"
+          curl -fsSLo "$mise_test_dir/mise" \
+            "https://github.com/jdx/mise/releases/download/$MISE_RELEASE/mise-$MISE_RELEASE-macos-arm64"
+          printf '%s  %s\n' "$MISE_SHA256" "$mise_test_dir/mise" | shasum -a 256 -c -
+          chmod 0755 "$mise_test_dir/mise"
+          echo "$mise_test_dir" >> "$GITHUB_PATH"
           # Use the audited script-lookup release for the offline SDK fixture.
           uv_test_dir="$RUNNER_TEMP/dotfiles-uv"
           mkdir "$uv_test_dir"
