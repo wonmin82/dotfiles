@@ -129,6 +129,11 @@ and `chpwd` dispatch. It records the current dispatch and the next one after
 same-executable reactivation and equal-length reordering. The real mise
 acceptance check also reactivates in the private terminal and checks paths,
 completions and hook placement before any manual refresh.
+The fixture also covers repair of the other event in both directions and an
+in-flight callback removed from the live array. Additional cases verify
+read-only diagnosis of missing hook definitions, repeat checks of empty and
+ambiguous arrays, and completion precedence before and after fresh native
+environment evidence.
 The `mise-status` checks change recorded facts in the test shell to show
 that one classifier orders inactive, failed, degraded and pending discovery,
 and also start shells whose `compinit` fails, so that `compdef` is really

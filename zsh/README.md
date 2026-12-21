@@ -1036,7 +1036,10 @@ Reactivating mise can move its hooks even when the executable stays the
 same. When an observer detects the change, it moves only the dotfiles hooks
 around each unique, defined native callback. Zsh can already be dispatching
 the old order, so the first event can temporarily leave paths or completions
-out of sync. The new order applies to the next dispatch. Resource changes
+out of sync. The same deferral applies when only the other event needs
+repair. Both events call the same observer without identifying themselves,
+and a callback removed from the live array can still be running from
+Zsh's copy. The new order applies to the next dispatch. Resource changes
 follow the native environment when mise reevaluates it. For example, mise
 may skip the first prompt update after a directory change. Dotfiles leaves
 native invocations and skips to mise.
@@ -1079,16 +1082,26 @@ Both commands derive the state from the same facts of the shell:
 | `inactive` | mise was deactivated |
 
 The update boundary is `verified` when both `precmd` and `chpwd` have a
-unique, defined native callback bracketed by the dotfiles hooks, `partial`
+unique, defined native callback bracketed by defined dotfiles hooks, `partial`
 when only one does, and `unavailable` when neither does. An incomplete
 boundary reports each event as `verified`, `missing`, `duplicate` or
 `misplaced`. A callback without a function definition counts as missing.
+`mise-status` distinguishes missing definitions from absent registrations.
+Start a new Zsh session to restore a removed dotfiles hook function.
 Multiple supported registrations, including a mixture of legacy and modern
 callbacks, count as duplicates. Dotfiles preserves those native registrations.
 A duplicate outside the checked positions can go unnoticed until a full
 inspection, such as `mise-status` or `refresh-mise`. If there is no usable
 prompt hook at startup, dotfiles reconciles resources with the environment
 already present instead of waiting for a prompt callback it cannot receive.
+
+When an incomplete boundary leaves native completion precedence unconfirmed,
+dotfiles waits for a changed mise environment record at an observer that can
+only run after the native callback. An ambiguous event that still contains an
+after observer can prevent this confirmation. `refresh-mise` can restore
+placement, after which a subsequent native update can enable package
+completions. A fresh interactive session also restores the normal activation
+path. Existing native and user completions keep precedence.
 
 A requested package completion that could not be added is one that
 `compaudit` rejects with its directory, a file that everyone can write, that

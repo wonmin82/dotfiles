@@ -116,7 +116,7 @@ __fixture_mise_apply() {
         functions[_native_$(<.fixture-native-comp)]='REPLY=native'
         compdef _native_$(<.fixture-native-comp) $(<.fixture-native-comp)
     fi
-    export __MISE_DIFF=fixture
+    export __MISE_DIFF=${TEST_MISE_ENV_RECORD:-fixture}
 }
 _mise_hook() {
     print -r -- 'mise <hook-env>' >> "$TEST_MISE_LOG"
@@ -3868,7 +3868,7 @@ print -r -- "${(j: :)${(@M)precmd_functions:#__dotfiles_mise*}} ${+__DOTFILES_MI
         one, two = (self.mise_install('zig', version) for version in ('1.0', '2.0'))
         self.work = self.mise_project(self.work / 'one', one)
         second = self.mise_project(self.work.parent / 'two', two)
-        self.env['TEST_MISE_TWO'] = str(second)
+        self.env.update(TEST_MISE_ONE=str(self.work), TEST_MISE_TWO=str(second))
         (self.home / 'dispatch').touch()
         setup = self.home / 'dispatch.zsh'
         setup.write_text(r'''
@@ -3935,6 +3935,43 @@ cd "$TEST_MISE_TWO"; show early
         self.assertEqual(self.mise_calls().count('parser'), 2)
         self.assertEqual(self.mise_calls('completion'), [])
 
+        # The repaired array can belong to the other event. Neither event
+        # identifies itself to the shared after callback, so defer once in
+        # both directions and catch up through the next dispatch.
+        dispatch('precmd_functions=(left _mise_hook_precmd right); cd "$TEST_MISE_ONE"; show other-precmd',
+                 'repair-precmd')
+        dispatch('show precmd-repaired; chpwd_functions=(left _mise_hook_chpwd right); '
+                 'print -r -- "$(<"$TEST_MISE_TWO/.fixture-tools")" >| .fixture-tools; '
+                 'print -r -- "$(<"$TEST_MISE_TWO/.fixture-json")" >| .fixture-json',
+                 'repair-chpwd')
+        dispatch('show other-chpwd', 'settle-chpwd')
+        dispatch('show chpwd-repaired', 'other-repaired')
+        lines = (self.home / 'dispatch').read_text().splitlines()
+        for label, active, resources in (
+            ('other-precmd', one, two), ('precmd-repaired', one, one),
+            ('other-chpwd', two, one), ('chpwd-repaired', two, two),
+        ):
+            with self.subTest(event=label):
+                line = next(line for line in lines if line.startswith(label + ' '))
+                self.assertTrue(line.startswith(f'{label} bin {active.name} '), line)
+                self.assertIn(f'{resources}/share/man', line)
+                self.assertIn(f'{resources}/share/info', line)
+                self.assertTrue(line.endswith(f'{resources}/share/zsh/site-functions/_zig'), line)
+        self.assertEqual(len(self.mise_calls('ls')), 4)
+
+        # Absence from the live array is no proof of which event dispatched
+        # this callback. A third party can edit that array mid-dispatch.
+        dispatch('remove_owned() { trace removed; precmd_functions=(left _mise_hook_precmd right); }; '
+                 'trace snapshot; precmd_functions=(left __dotfiles_mise_before remove_owned '
+                 '__dotfiles_mise_after _mise_hook_precmd right)', 'snapshot-edited')
+        dispatch('trace snapshot-next', 'snapshot-repaired')
+        lines = (self.home / 'dispatch').read_text().splitlines()
+        self.assertEqual(lines[lines.index('snapshot'):], [
+            'snapshot', 'left', 'before', 'removed', 'after', 'precmd', 'right',
+            'snapshot-next', 'left', 'before', 'precmd', 'after', 'right',
+        ])
+        self.assertEqual(len(self.mise_calls('ls')), 4)
+
     def test_mise_initial_discovery_uses_a_working_precmd(self):
         self.mise_fixture()
         project = self.mise_project(self.work / 'project', self.mise_install('zig', '1.0'))
@@ -3952,6 +3989,7 @@ cd "$TEST_MISE_TWO"; show early
                 self.mise_log.unlink(missing_ok=True)
                 result = self.run_command([self.zsh, '-dic', PROMPT + r'''
 mise-status | sed -n '1p;4p; /last discovery/p'
+TEST_MISE_ENV_RECORD=fixture-precmd
 prompt; prompt
 print -r -- "${_comps[zig]-none} $_dotfiles_mise[discovery]"
 '''])
@@ -4088,6 +4126,142 @@ show
         self.assertNotIn('> entries=(', result.stderr)
         self.assertEqual(len(self.mise_calls('ls')), 2)  # startup and explicit refresh
         self.assertEqual(self.mise_calls().count('parser'), 2)
+
+    def test_mise_reports_missing_hook_definitions_without_reinstalling_them(self):
+        self.mise_fixture()
+        for removed, event_status, message in (
+            ('__dotfiles_mise_before', 'unavailable', '__dotfiles_mise_before'),
+            ('__dotfiles_mise_after', 'unavailable', '__dotfiles_mise_after'),
+            ('__dotfiles_mise_before __dotfiles_mise_after', 'unavailable',
+             '__dotfiles_mise_before __dotfiles_mise_after'),
+            ('_mise_hook_precmd', 'partial', '_mise_hook_precmd'),
+        ):
+            with self.subTest(removed=removed):
+                result = self.run_command([self.zsh, '-dic', PROMPT + r'''
+unfunction ${=1}
+snapshot() { typeset -p precmd_functions chpwd_functions _dotfiles_mise _dotfiles_mise_layout; }
+before=$(snapshot)
+mise-status
+[[ $(snapshot) == "$before" ]] || exit 70
+arrays=$(typeset -p precmd_functions chpwd_functions)
+refresh-mise >| "$HOME/refresh"
+print -r -- "refresh $?"
+[[ $(typeset -p precmd_functions chpwd_functions) == "$arrays" ]] || exit 71
+if [[ $1 == *__dotfiles* ]]; then
+    for hook in ${=1}; do precmd_functions=("${(@)precmd_functions:#$hook}"); done
+    arrays=$(typeset -p precmd_functions chpwd_functions)
+    refresh-mise >/dev/null 2>&1
+    [[ $(typeset -p precmd_functions chpwd_functions) == "$arrays" ]] || exit 72
+fi
+PS4='+ %N> '
+setopt xtrace
+prompt; prompt
+unsetopt xtrace
+mise-status | sed -n '1p;4p'
+''', 'fixture', removed])
+                lines = result.stdout.splitlines()
+                self.assertEqual(lines[0], 'mise integration: degraded')
+                self.assertEqual(lines[3], f'update boundary: {event_status}')
+                self.assertEqual(lines[-3:], [
+                    'refresh 1', 'mise integration: degraded', f'update boundary: {event_status}'])
+                self.assertIn(message, result.stdout)
+                self.assertNotIn('> set -A', result.stderr)
+                self.assertNotIn('> entries=(', result.stderr)
+
+    def test_mise_detects_changes_to_missing_hooks_without_repeated_inspection(self):
+        self.mise_fixture()
+        result = self.run_command([self.zsh, '-dic', PROMPT + r'''
+external() { :; }
+native=$functions[_mise_hook_chpwd]
+chpwd_functions=(); prompt
+PS4='+ %N> '
+setopt xtrace
+prompt; prompt
+unsetopt xtrace
+mise-status | sed -n '4p; /chpwd: native/p'
+chpwd_functions=(external external); prompt
+chpwd_functions=(external _mise_hook_chpwd)
+unfunction _mise_hook_chpwd
+prompt
+mise-status | sed -n '4p; /chpwd: native/p'
+functions[_mise_hook_chpwd]=$native
+prompt
+print -r -- "${(j: :)chpwd_functions}"
+mise-status | sed -n 4p
+chpwd_functions=(external _mise_hook); prompt
+print -r -- "${(j: :)chpwd_functions}"
+precmd_functions=(_mise_hook_precmd __dotfiles_mise_after)
+mise-status | sed -n '/^  precmd: dotfiles/p'
+precmd_functions=(__dotfiles_mise_before _mise_hook_precmd)
+mise-status | sed -n '/^  precmd: dotfiles/p'
+'''])
+        self.assertEqual(result.stdout.splitlines(), [
+            'update boundary: partial', '  chpwd: native callback is not registered',
+            'update boundary: partial', '  chpwd: native callback _mise_hook_chpwd is undefined',
+            'external __dotfiles_mise_before _mise_hook_chpwd __dotfiles_mise_after',
+            'update boundary: verified',
+            'external __dotfiles_mise_before _mise_hook __dotfiles_mise_after',
+            '  precmd: dotfiles before callback is not registered',
+            '  precmd: dotfiles after callback is not registered',
+        ])
+        self.assertNotIn('> snapshot=', result.stderr)
+        self.assertNotIn('> set -A', result.stderr)
+        self.assertNotIn('> entries=(', result.stderr)
+        self.assertEqual(len(self.mise_calls('ls')), 1)
+
+    def test_mise_partial_hooks_wait_for_native_completion_evidence(self):
+        self.mise_fixture()
+        root = self.mise_install('fixture', '1.0', 'zig', 'native-tool', 'user-tool')
+        self.work = self.mise_project(self.work / 'one', root)
+        other = self.mise_project(self.work.parent / 'two', root)
+        setup = self.home / '.zshenv.local'
+        for damage, event in (
+            ('chpwd_functions+=(_mise_hook_chpwd __dotfiles_mise_after)', 'precmd'),
+            ('precmd_functions+=(_mise_hook_precmd __dotfiles_mise_after)', 'chpwd'),
+            ('unfunction _mise_hook_chpwd; chpwd_functions+=(__dotfiles_mise_after)', 'precmd'),
+        ):
+            with self.subTest(damage=damage):
+                for directory in (self.work, other):
+                    (directory / '.fixture-native-comp').unlink(missing_ok=True)
+                setup.write_text('eval "$(MISE_ACTIVATE_SHIMS=false mise activate zsh)"\n'
+                                 'saved_chpwd=$functions[_mise_hook_chpwd]\n' + damage + '\n')
+                self.mise_log.unlink(missing_ok=True)
+                result = self.run_command([self.zsh, '-dic', PROMPT + r'''
+show() {
+    local boundary=$(mise-status | sed -n 's/^update boundary: //p')
+    print -r -- "$1 $boundary $_dotfiles_mise[natives] $_dotfiles_mise[discovery] ${_comps[zig]-none} ${_comps[native-tool]-none} ${_comps[user-tool]-none}"
+}
+compdef _files user-tool
+show startup
+print -r -- native-tool >| "$2/.fixture-native-comp"
+print -r -- native-tool >| .fixture-native-comp
+if [[ $1 == precmd ]]; then prompt; else cd "$2"; fi
+show ambiguous
+refresh-mise >/dev/null 2>&1; show refresh
+refresh-mise --force >/dev/null 2>&1; show forced
+functions[_mise_hook_chpwd]=$saved_chpwd
+precmd_functions=(_mise_hook_precmd)
+chpwd_functions=(_mise_hook_chpwd)
+refresh-mise >/dev/null 2>&1; show repaired
+prompt; show stale
+mise-status >| "$HOME/status"
+grep -Fxq '  native mise completions cannot be confirmed first, so package completions are off' "$HOME/status" || exit 73
+TEST_MISE_ENV_RECORD=fixture-new-update
+prompt; show updated
+''', 'fixture', event, str(other)])
+                initial = 'pending' if event == 'precmd' else 'valid'
+                self.assertEqual(result.stdout.splitlines(), [
+                    f'startup partial pending {initial} none none _files',
+                    'ambiguous partial pending valid none _native_native-tool _files',
+                    'refresh partial pending valid none _native_native-tool _files',
+                    'forced partial pending valid none _native_native-tool _files',
+                    'repaired verified pending valid none _native_native-tool _files',
+                    'stale verified pending valid none _native_native-tool _files',
+                    'updated verified ready valid _zig _native_native-tool _files',
+                ])
+                self.assertEqual(len(self.mise_calls('ls')), 4)
+                self.assertEqual(self.mise_calls('completion'), [])
+                self.assertEqual(result.stderr, '')
 
     def test_mise_executable_selection_requires_trusted_paths(self):
         self.mise_fixture()

@@ -14,6 +14,9 @@
 #     from (activation, DOTFILES_MISE_BIN or PATH), and why there is none.
 #   activation: none, dotfiles, existing, failed or inactive.
 #   wrapper: the activation's mise function when the executable was selected.
+#   native_baseline: the mise environment record seen while a pending
+#     activation has an incomplete boundary. An ordered observer needs
+#     evidence of a subsequent native update before adding package completions.
 #   good: the base signature of the last successful discovery and the identity
 #     of the executable file that it ran, which a failed discovery must match
 #     to keep the installations that it verified.
@@ -34,7 +37,7 @@ typeset -gA _dotfiles_mise=(
 	result 'not run' self '' self_id '' self_map 0 self_failed 0 limits 0
 )
 # Per-event assessment and the native position/name used to check it cheaply.
-# An unusable event keeps a snapshot for change detection until it is repaired.
+# An unusable nonempty event keeps a snapshot until it is repaired.
 typeset -gA _dotfiles_mise_layout=()
 # Active installations in PATH precedence:
 # "rank<TAB>tool<TAB>version<TAB>path<TAB>real path<TAB>how". how is PATH for an
@@ -972,8 +975,8 @@ function __dotfiles_mise_signature()
 # completion limits only while completions are on.
 function __dotfiles_mise_reasons()
 {
-	local REPLY record
-	local -a fields
+	local REPLY record event callback
+	local -a fields undefined
 	reply=()
 	[[ -n $_dotfiles_mise[exe] ]] || reply+=("$_dotfiles_mise[note]")
 	if ! __dotfiles_mise_all_off; then
@@ -981,6 +984,17 @@ function __dotfiles_mise_reasons()
 			(partial) reply+=('only one mise event can reliably update the resources') ;;
 			(unavailable) reply+=('no verified mise hook was found, so only startup and refresh-mise update the resources') ;;
 		esac
+		if [[ $boundary == (partial|unavailable) ]]; then
+			for event in precmd chpwd; do
+				[[ -z ${_dotfiles_mise_layout[${event}_detail]} ]] ||
+					reply+=("$event: ${_dotfiles_mise_layout[${event}_detail]}")
+			done
+			for callback in __dotfiles_mise_before __dotfiles_mise_after; do
+				(( ${+functions[$callback]} )) || undefined+=("$callback")
+			done
+			(( ! $#undefined )) ||
+				reply+=("undefined dotfiles hook functions: ${(j: :)undefined}. Start a new Zsh session to restore them")
+		fi
 		[[ $_dotfiles_mise[parser] != unavailable ]] ||
 			reply+=('no trusted jq or python3 was found, so active tools are not discovered')
 	fi
@@ -1133,8 +1147,9 @@ function __dotfiles_mise_refresh()
 function __dotfiles_mise_hooks()
 {
 	emulate -L zsh
-	local event array modern hook native state snapshot
+	local event array modern hook native state detail snapshot
 	local -i index at before after count
+	local -i before_defined=${+functions[__dotfiles_mise_before]} after_defined=${+functions[__dotfiles_mise_after]}
 	local -a entries
 	REPLY=0
 	for event in precmd chpwd; do
@@ -1143,14 +1158,19 @@ function __dotfiles_mise_hooks()
 			at=${_dotfiles_mise_layout[${event}_at]:-0}
 			native=${_dotfiles_mise_layout[${event}_native]}
 			if (( at )); then
+				# Match the indexed checks in after. Counts and owned
+				# function definitions also matter on inspection.
 				if [[ ${${(P)array}[at-1]} == __dotfiles_mise_before &&
 						${${(P)array}[at]} == "$native" &&
 						${${(P)array}[at+1]} == __dotfiles_mise_after ]] &&
-						(( ${+functions[$native]} )); then
+						(( ${+functions[$native]} && before_defined && after_defined )); then
 					continue
 				fi
+			elif [[ -z ${_dotfiles_mise_layout[${event}_snapshot]} ]] && (( ! ${#${(P)array}} )); then
+				# An empty array stays missing regardless of definitions.
+				continue
 			else
-				snapshot="${+functions[$modern]}${+functions[_mise_hook]}:${(pj:\0:)${(P)array}}"
+				snapshot="$before_defined$after_defined${+functions[$modern]}${+functions[_mise_hook]}:${(pj:\0:)${(P)array}}"
 				[[ $snapshot != "${_dotfiles_mise_layout[${event}_snapshot]}" ]] || continue
 			fi
 		fi
@@ -1160,7 +1180,7 @@ function __dotfiles_mise_hooks()
 			(( $#entries == ${#${(P)array}} )) || set -A "$array" "${entries[@]}"
 			continue
 		fi
-		index=0 at=0 count=0 before=0 after=0 native=''
+		index=0 at=0 count=0 before=0 after=0 native='' detail=''
 		for hook in "${entries[@]}"; do
 			(( ++index ))
 			case $hook in
@@ -1171,15 +1191,21 @@ function __dotfiles_mise_hooks()
 		done
 		if (( count > 1 )); then
 			state=duplicate
-		elif (( ! count || ! ${+functions[$native]} )); then
+		elif (( ! count )); then
+			state=missing detail='native callback is not registered'
+		elif (( ! ${+functions[$native]} )); then
+			state=missing detail="native callback $native is undefined"
+		elif (( ! before_defined || ! after_defined )); then
 			state=missing
 		elif (( before == 1 && after == 1 )) &&
 				[[ $entries[at-1] == __dotfiles_mise_before && $entries[at+1] == __dotfiles_mise_after ]]; then
 			state=verified
 		else
 			state=misplaced
+			(( before )) || detail='dotfiles before callback is not registered'
+			(( after )) || detail="${detail:+$detail, }dotfiles after callback is not registered"
 		fi
-		if [[ $1 != inspect ]]; then
+		if [[ $1 != inspect ]] && (( before_defined && after_defined )); then
 			if [[ $state == misplaced ]]; then
 				entries=("${(@)entries:#__dotfiles_mise_(before|after)}")
 				at=${entries[(ie)$native]}
@@ -1206,12 +1232,23 @@ function __dotfiles_mise_hooks()
 		_dotfiles_mise_layout[$event]=$state
 		if [[ $state == verified ]]; then
 			_dotfiles_mise_layout[${event}_at]=$at _dotfiles_mise_layout[${event}_native]=$native
-			unset "_dotfiles_mise_layout[${event}_snapshot]" "_dotfiles_mise_layout[${event}_unverified_after]"
-		elif [[ $1 != inspect ]]; then
-			_dotfiles_mise_layout[${event}_at]=0
-			unset "_dotfiles_mise_layout[${event}_native]"
-			_dotfiles_mise_layout[${event}_snapshot]="${+functions[$modern]}${+functions[_mise_hook]}:${(pj:\0:)entries}"
-			_dotfiles_mise_layout[${event}_unverified_after]=$after
+			unset "_dotfiles_mise_layout[${event}_snapshot]" "_dotfiles_mise_layout[${event}_unverified_after]" \
+				"_dotfiles_mise_layout[${event}_detail]"
+		else
+			_dotfiles_mise_layout[${event}_detail]=$detail
+			if [[ $1 != inspect ]]; then
+				_dotfiles_mise_layout[${event}_at]=0
+				unset "_dotfiles_mise_layout[${event}_native]"
+				if (( $#entries )); then
+					_dotfiles_mise_layout[${event}_snapshot]="$before_defined$after_defined${+functions[$modern]}${+functions[_mise_hook]}:${(pj:\0:)entries}"
+				else
+					unset "_dotfiles_mise_layout[${event}_snapshot]"
+				fi
+				_dotfiles_mise_layout[${event}_unverified_after]=$after
+				if [[ $_dotfiles_mise[natives] == pending ]] && (( ! ${+_dotfiles_mise[native_baseline]} )); then
+					_dotfiles_mise[native_baseline]=${__MISE_DIFF-}
+				fi
+			fi
 		fi
 	done
 	[[ $1 != remove ]] || _dotfiles_mise_layout=()
@@ -1247,6 +1284,8 @@ function __dotfiles_mise_after()
 		__dotfiles_mise_deactivated
 		return 0
 	fi
+	# Keep the anchors in sync with hooks check. Counts, including distant
+	# duplicates, and owned-definition checks belong to full inspection.
 	if [[ ${functions[mise]-} != "$_dotfiles_mise[wrapper]" ||
 			$precmd_functions[precmd_at] != "$_dotfiles_mise_layout[precmd_native]" ||
 			$precmd_functions[precmd_at-1] != __dotfiles_mise_before ||
@@ -1267,8 +1306,9 @@ function __dotfiles_mise_after()
 		else
 			__dotfiles_mise_hooks check
 		fi
-		# A repaired array describes the next dispatch. The current after may
-		# still precede its native callback, so keep the last discovery signature.
+		# Both events call this function without an event identifier. A hook
+		# absent from the live array may still run from the dispatcher's copy.
+		# Defer for either repair and keep the last discovery signature.
 		if (( REPLY )) || [[ $_dotfiles_mise_layout[precmd_at] == 0 && $_dotfiles_mise_layout[chpwd_at] == 0 ]]; then
 			__dotfiles_mise_apply_paths
 			return 0
@@ -1278,10 +1318,12 @@ function __dotfiles_mise_after()
 	# A callback position alone, or status zero from an empty eval, does not
 	# show that mise applied an environment. Wait for its environment record
 	# and an after callback that can only follow a unique native callback.
-	if [[ $_dotfiles_mise[natives] == pending && -n ${__MISE_DIFF-} ]] &&
+	if [[ $_dotfiles_mise[natives] == pending && -n ${__MISE_DIFF-} &&
+			$__MISE_DIFF != "${_dotfiles_mise[native_baseline]-}" ]] &&
 			(( ! ${_dotfiles_mise_layout[precmd_unverified_after]:-0} &&
 			   ! ${_dotfiles_mise_layout[chpwd_unverified_after]:-0} )); then
 		_dotfiles_mise[natives]=ready
+		unset '_dotfiles_mise[native_baseline]'
 		observed=1
 	fi
 	__dotfiles_mise_signature
@@ -1313,6 +1355,7 @@ function __dotfiles_mise_reactivated()
 {
 	_dotfiles_mise[activation]=existing _dotfiles_mise[initial]=unknown _dotfiles_mise[wrapper]=${functions[mise]-}
 	_dotfiles_mise[natives]=pending
+	(( ! ${+_dotfiles_mise[native_baseline]} )) || _dotfiles_mise[native_baseline]=${__MISE_DIFF-}
 	__dotfiles_mise_select activation
 }
 
@@ -1331,6 +1374,7 @@ function __dotfiles_mise_deactivated()
 	done
 	__dotfiles_mise_hooks remove
 	_dotfiles_mise[activation]=inactive _dotfiles_mise[discovery]='not run' _dotfiles_mise[natives]=pending
+	unset '_dotfiles_mise[native_baseline]'
 	_dotfiles_mise[signature]='' _dotfiles_mise[good]=''
 	_dotfiles_mise[result]='mise was deactivated, so the package resources were removed'
 }
@@ -1450,10 +1494,11 @@ if (( ! $+functions[refresh-mise] && ! $+aliases[refresh-mise] &&
 			__dotfiles_mise_select activation
 		fi
 		__dotfiles_mise_hooks install
-		# Existing shell state can establish that native mise has already
-		# applied an environment before this explicit reconciliation.
-		if [[ -n ${__MISE_DIFF-} ]] &&
-				[[ $_dotfiles_mise_layout[precmd] == verified || $_dotfiles_mise_layout[chpwd] == verified ]]; then
+		# A pending incomplete activation still needs an ordered observer
+		# to confirm a native update, even if this refresh repairs its layout.
+		if (( ! ${+_dotfiles_mise[native_baseline]} )) &&
+				[[ -n ${__MISE_DIFF-} && $_dotfiles_mise_layout[precmd] == verified &&
+				   $_dotfiles_mise_layout[chpwd] == verified ]]; then
 			_dotfiles_mise[natives]=ready
 		fi
 		_dotfiles_mise[parser]=unknown
