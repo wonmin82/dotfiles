@@ -979,9 +979,9 @@ usual. While completions are off or no executable is verified,
 `_mise` generates nothing, also for another command that still uses it.
 
 mise registers the completions of packslip tools itself, in its own hook.
-Dotfiles adds package completions only after mise has updated the shell, at
-the verified hook boundary or after an activation that selects the initial
-tools, so those registrations come first and are never replaced. Where that
+Dotfiles adds package completions after there is evidence that mise applied
+an environment and had an opportunity to register its completions. A
+correctly placed hook alone only shows where an update can occur. Where that
 order cannot be confirmed, dotfiles adds no package completion and
 `mise-status` reports it, while the completion for mise still works.
 
@@ -1028,9 +1028,23 @@ With all three features off, dotfiles does not query the active tools.
 
 Dotfiles places one hook immediately before and one immediately after each
 mise prompt and directory hook, `_mise_hook_precmd` and `_mise_hook_chpwd` in
-mise 2026.1 and later and `_mise_hook` in earlier releases. It never runs a
-mise hook itself, so mise updates the environment once. Dotfiles queries the
-active tools again only when `PATH`, `MISE_ENV` or a setting changes, when an
+mise 2026.1 and later and `_mise_hook` in earlier releases. The before hook
+restores the manual and Info paths that dotfiles supplemented. The after
+hook reconciles those paths and the completions with the active tools.
+
+Reactivating mise can move its hooks even when the executable stays the
+same. When an observer detects the change, it moves only the dotfiles hooks
+around each unique, defined native callback. Zsh can already be dispatching
+the old order, so the first event can temporarily leave paths or completions
+out of sync. The same deferral applies when only the other event needs
+repair. Both events call the same observer without identifying themselves,
+and a callback removed from the live array can still be running from
+Zsh's copy. The new order applies to the next dispatch. Resource changes
+follow the native environment when mise reevaluates it. For example, mise
+may skip the first prompt update after a directory change. Dotfiles leaves
+native invocations and skips to mise.
+
+Dotfiles queries the active tools again only when `PATH`, `MISE_ENV` or a setting changes, when an
 installation, a resource directory or a completion file in use disappears, or
 when the directory changes after a failed query, while an installation runs
 through mise shims, or while mise's shims directory is on `PATH`, also next to
@@ -1042,28 +1056,56 @@ that leaves `PATH` unchanged queries nothing. The shims directory is the one tha
 `~/.local/share/mise/shims`), or its system shims directory from
 `MISE_SYSTEM_DATA_DIR` (by default `/usr/local/share/mise/shims`). A directory
 change followed by a prompt queries once, and an unchanged prompt starts no
-process. Not detected are a tool reinstalled in the same directory and a
+supplemental process. Not detected are a tool reinstalled in the same directory and a
 configuration change that leaves `PATH` and, for installations that run
 through shims, the directory unchanged; run `refresh-mise` or start a new
 shell. Changes that mise makes outside its hooks, such as after installing a
 missing tool, are reconciled at the next prompt. After `mise deactivate`, the
 next prompt removes the package resources, while the completion for mise
-stays.
+stays. Reactivating before that prompt leaves the observers available for
+automatic repair. If cleanup has already removed them, reactivate mise and
+run `refresh-mise` once to restore the integration.
 
 | Command | Effect |
 | --- | --- |
-| `refresh-mise` | Query the active tools again and update the paths and completions |
+| `refresh-mise` | Repair the dotfiles hook placement where possible, query the active tools again and update the paths and completions |
 | `refresh-mise --force` | Also register the completions that dotfiles owns again, including the one for mise |
-| `mise-status` | Print the last known state without running anything or changing anything |
+| `mise-status` | Inspect live hook arrays and function definitions and report the last resource reconciliation, using only shell state |
 
 Both commands derive the state from the same facts of the shell:
 
 | State | Meaning |
 | --- | --- |
 | `active` | mise is active and every enabled feature works. Until the first prompt of a shell whose activation did not select the initial tools, `mise-status` shows `active (initial discovery pending)` |
-| `degraded` | mise is active, but a limitation applies: an unverified executable, no hook boundary or parser while a feature is on, an installation that could not be verified or that the shell does not run, a failed completion for mise, or a requested completion that could not be added |
+| `degraded` | mise is active with a limitation such as an unverified executable, an incomplete hook boundary or unavailable parser while a feature is on, an installation that could not be verified or that the shell does not run, or a completion that could not be added |
 | `failed` | Activation failed, no trusted executable exists for a new activation, or the last query of the active tools failed, also when the verified installations were kept |
 | `inactive` | mise was deactivated |
+
+The update boundary is `verified` when both `precmd` and `chpwd` have a
+unique, defined native callback bracketed by defined dotfiles hooks, `partial`
+when only one does, and `unavailable` when neither does. An incomplete
+boundary reports each event as `verified`, `missing`, `duplicate` or
+`misplaced`. A callback without a function definition counts as missing.
+`mise-status` distinguishes missing definitions from absent registrations.
+Start a new Zsh session to restore a removed dotfiles hook function.
+Multiple supported registrations, including a mixture of legacy and modern
+callbacks, count as duplicates. Dotfiles preserves those native registrations.
+A duplicate outside the checked positions can go unnoticed until a full
+inspection, such as `mise-status` or `refresh-mise`. If there is no usable
+prompt hook at startup, dotfiles reconciles resources with the environment
+already present instead of waiting for a prompt callback it cannot receive.
+
+When an incomplete boundary leaves native completion precedence unconfirmed,
+dotfiles waits for a changed mise environment record at an observer that can
+only run after the native callback. An ambiguous event that still contains an
+after observer can prevent this confirmation. `refresh-mise` can restore
+placement. When that restores reliable observation, dotfiles uses the
+environment record at recovery as its reference. A later native update that
+changes the record can enable package completions. A skipped hook or a
+successful hook with an identical record leaves them pending. The `--force`
+option still registers owned completions again where possible and follows the
+same evidence requirement. A fresh interactive session also restores the
+normal activation path. Existing native and user completions keep precedence.
 
 A requested package completion that could not be added is one that
 `compaudit` rejects with its directory, a file that everyone can write, that
@@ -1111,13 +1153,14 @@ never hides a failure or limitation.
 `refresh-mise` prints the state and returns 0 when it is `active`, 1 otherwise
 with the reasons, and 2 for invalid arguments. It selects the executable again
 from the activation and checks `DOTFILES_MISE_BIN`. It never installs or
-updates anything, runs no extra native environment update, and leaves mise
+updates anything or switches native PATH versions, and leaves mise
 settings, caches, trust and the checks above unchanged. `mise-status` prints
 the state, the executable and where it came from, the activation, the active
 installations with their `PATH` rank and whether mise shims run them, the
 entries and completions that dotfiles added, the settings, the last refresh,
-limitations, ownership events and skipped files. It runs nothing and changes
-nothing. The two commands are defined only when no command, alias or function
+limitations, ownership events and skipped files. It reads in-memory data and
+leaves the filesystem, hooks and resource state untouched. The two commands
+are defined only when no command, alias or function
 already uses the name.
 
 Supplemental mise commands run with `MISE_OFFLINE=true`,
@@ -1152,7 +1195,8 @@ how many installations were kept.
 | --- | --- |
 | mise 2025.3 or later | Activation selects the initial tools, so Python, `uv` and the optional CLI tools see them during startup |
 | mise 2024.12 or earlier | The first prompt selects the tools, and dotfiles adds the resources then |
-| Unknown hook names | Only startup and `refresh-mise` update the resources, and `mise-status` reports it |
+| Missing or ambiguous native hooks | `mise-status` reports the affected event. Correct the external registration and run `refresh-mise` if the observers were removed |
+| Native `hook-env` fails with no output | Its Zsh wrapper can return success from an empty `eval`. Dotfiles uses observable shell state to reconcile resources and cannot reliably diagnose failures hidden by the wrapper |
 | mise activated before `.zshrc` | Dotfiles keeps the activation and uses the executable that its `mise` function runs. `DOTFILES_MISE_BIN`, when set, must name the same file. A `mise` function that names no single absolute executable leaves the supplemental features off |
 | Order of native completions unknown | No package completions; the completion for mise still works |
 | No trusted `jq` or `python3` in a standard directory, or a mise without the JSON listing | No discovery. Activation and the completion for mise still work |
