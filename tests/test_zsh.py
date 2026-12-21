@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -47,6 +48,12 @@ case "$*" in
     --version)
         [[ ${TEST_MISE_VERSION-} != fail ]] || exit 1
         printf '%s\n' "${TEST_MISE_VERSION:-2026.12.7 fixture}"
+        ;;
+    'prune --tools'|'prune --tools --dry-run')
+        [[ -z ${MISE_CD+x} && $MISE_SELF_UPDATE_AUTO == false &&
+           $MISE_SYSTEM_DEPS == warn && $MISE_SYSTEM_PACKAGES_SUDO == false ]] || exit 95
+        printf 'pruning from %s\n' "$PWD"
+        exit "${TEST_MISE_PRUNE_STATUS:-0}"
         ;;
     'ls --current --installed --json')
         supplemental
@@ -3761,6 +3768,89 @@ print -r -- "${VIRTUALENV_PYTHON-unset}|${VIRTUALENVWRAPPER_PYTHON-unset}"
         calls = self.mise_log.read_text().splitlines() if self.mise_log.exists() else []
         return [call for call in calls if kind is None or call.startswith(f'mise <{kind}>')]
 
+    def test_clean_mise_preserves_hook_state_and_native_status(self):
+        self.mise_fixture()
+        self.env['TEST_MISE_VERSION'] = '2026.12.14 fixture'
+        result = self.run_command([self.zsh, '-dic', r'''
+snapshot() {
+    typeset -p precmd_functions chpwd_functions _dotfiles_mise _dotfiles_mise_layout \
+        _dotfiles_mise_warned _dotfiles_mise_comps
+    print -rl -- "${MANPATH-}" "${INFOPATH-}" "${functions[_mise_hook]-}" "${functions[mise]-}"
+}
+export MISE_CD="$HOME/elsewhere" MISE_SELF_UPDATE_AUTO=true MISE_SYSTEM_DEPS=auto MISE_SYSTEM_PACKAGES_SUDO=true
+before=$(snapshot) here=$PWD previous=$OLDPWD
+print -r -- '-- clean' >> "$TEST_MISE_LOG"
+clean-mise --help || exit 60
+clean-mise --dry-run extra && exit 61
+[[ $? == 2 ]] || exit 62
+clean-mise --dry-run || exit 63
+TEST_MISE_PRUNE_STATUS=130 clean-mise
+[[ $? == 130 ]] || exit 64
+[[ $(snapshot) == "$before" && $PWD == "$here" && $OLDPWD == "$previous" &&
+    $MISE_CD == "$HOME/elsewhere" && $MISE_SELF_UPDATE_AUTO == true &&
+    $MISE_SYSTEM_DEPS == auto && $MISE_SYSTEM_PACKAGES_SUDO == true ]] || exit 65
+'''])
+        calls = self.mise_log.read_text().split('-- clean\n', 1)[1].splitlines()
+        self.assertEqual(calls, ['mise <--version>', 'mise <prune> <--tools> <--dry-run>',
+                                 'mise <--version>', 'mise <prune> <--tools>'])
+        self.assertIn('Dry-run removes nothing', result.stdout)
+        self.assertEqual(result.stdout.count(f'pruning from {self.work}\n'), 2)
+        self.assertEqual(result.stderr.count('mise may process scheduled removals'), 1)
+
+    def test_clean_mise_rejects_old_replaced_or_unverified_executable(self):
+        self.mise_fixture()
+        replacement = self.mise_copy(self.work / 'replacement/mise')
+        self.env['TEST_MISE_REPLACEMENT'] = str(replacement)
+        self.mise.write_text(self.mise.read_text().replace('    --version)\n', r'''    --version)
+        if [[ ${TEST_MISE_REPLACE-} == 1 ]]; then
+            mv -- "$TEST_MISE_REPLACEMENT" "$0"
+        fi
+'''))
+        result = self.run_command([self.zsh, '-dic', r'''
+TEST_MISE_VERSION=2026.12.13 clean-mise
+[[ $? == 1 ]] || exit 60
+DOTFILES_MISE_BIN=relative clean-mise
+[[ $? == 1 ]] || exit 61
+(readonly MISE_CD=$HOME/elsewhere; clean-mise --dry-run)
+[[ $? == 1 ]] || exit 63
+TEST_MISE_VERSION=2026.12.14 TEST_MISE_REPLACE=1 clean-mise
+[[ $? == 1 ]] || exit 62
+'''])
+        self.assertEqual(self.mise_calls('--version'), ['mise <--version>'] * 2)
+        self.assertEqual(self.mise_calls('prune'), [])
+        self.assertIn('requires mise 2026.12.14 or later', result.stderr)
+        self.assertIn('not a trusted absolute executable', result.stderr)
+        self.assertIn('executable changed during verification', result.stderr)
+
+    def test_clean_mise_help_absence_late_install_and_name_ownership(self):
+        self.isolate_startup()
+        late = self.mock_command('mise', 'exit 89')
+        late_dir = self.work / 'late'
+        late_dir.mkdir()
+        late.rename(late_dir / 'mise')
+        self.env['TEST_MISE_LATE'] = str(late_dir)
+        result = self.run_command([self.zsh, '-dic', r'''
+clean-mise --help || exit 60
+clean-mise
+[[ $? == 1 ]] || exit 61
+path=("$TEST_MISE_LATE" "${path[@]}")
+clean-mise --dry-run
+[[ $? == 1 ]] && (( ! $+functions[__dotfiles_mise_prune] )) || exit 62
+'''])
+        self.assertIn('mise is unavailable', result.stderr)
+        self.assertIn('start a new Zsh session to load mise verification', result.stderr)
+        for owner in ('alias', 'function', 'PATH'):
+            with self.subTest(owner=owner):
+                if owner == 'PATH':
+                    self.mock_command('clean-mise', 'echo external')
+                else:
+                    code = "alias clean-mise='print -r -- user-alias'" if owner == 'alias' else (
+                        'clean-mise() { print -r -- user-function; }')
+                    (self.home / '.zshenv.local').write_text(code + '\n')
+                result = self.run_command([self.zsh, '-dic', 'clean-mise'])
+                self.assertEqual(result.stdout.strip(), 'external' if owner == 'PATH' else f'user-{owner}')
+                (self.home / '.zshenv.local').unlink(missing_ok=True)
+
     def test_mise_absent_or_noninteractive_adds_nothing(self):
         self.isolate_startup()
         for cmd in ('uv', 'uvx'):
@@ -5373,7 +5463,7 @@ prompt; prompt; mark quiet
             'force 1', 'forced: degraded|unavailable|  none none', 'recovered: active|valid|exe good _zig _mise',
         ], result.stderr)
         trace = self.mise_log.read_text().replace('mise <hook-env>\n', '')
-        checks = ['trust:__dotfiles_mise_select', 'trust:__dotfiles_mise_identity', 'trust:__dotfiles_mise_run']
+        checks = ['trust:__dotfiles_mise_resolve', 'trust:__dotfiles_mise_identity', 'trust:__dotfiles_mise_run']
         self.assertEqual(trace.split('-- start\n')[1].split('-- unverified\n')[0].splitlines(), checks)
         self.assertIn('-- unverified\n-- repeated\n', trace)
         self.assertEqual(trace.split('-- repeated\n')[1].split('-- forced\n')[0].splitlines(), checks)
@@ -6476,6 +6566,94 @@ cd "$1"; prompt; show back
             f'back: /user/man: {info}: 11',
         ])
         (self.home / '.zshenv.local').unlink()
+
+    def test_mise_native_clean_preview_preserves_due_removals(self):
+        real = self.require_command('mise')
+        self.isolate_startup()
+        self.mise_parser()
+        mise = self.bin / 'mise'
+        shutil.copy2(real, mise)
+        config, data, state, cache = (self.root / name for name in ('mise-config', 'mise-data',
+                                                                   'mise-state', 'mise-cache'))
+        system = self.root / 'mise-system'
+        config.mkdir()
+        system.mkdir()
+        global_config = config / 'config.toml'
+        global_config.write_text('[tools]\nzig = "0.1.0"\n')
+        system_config = system / 'config.toml'
+        system_config.write_text('')
+        paths = dict(MISE_CONFIG_DIR=config, MISE_DATA_DIR=data, MISE_STATE_DIR=state,
+                     MISE_CACHE_DIR=cache, MISE_SYSTEM_CONFIG_DIR=system,
+                     MISE_SYSTEM_DATA_DIR=system, MISE_SYSTEM_PLUGINS_DIRS=system / 'plugins',
+                     MISE_SHARED_INSTALL_DIRS=system / 'shared', MISE_TMP_DIR=self.tmp / 'mise',
+                     XDG_CONFIG_HOME=self.xdg / 'config', MISE_GLOBAL_CONFIG_FILE=global_config,
+                     MISE_SYSTEM_CONFIG_FILE=system_config)
+        self.env.update({name: str(path) for name, path in paths.items()})
+        redirect = self.work / 'redirect'
+        redirect.mkdir()
+        (redirect / 'mise.toml').write_text('[tools]\nzig = "0.2.0"\n')
+        self.env['TEST_MISE_REDIRECT'] = str(redirect)
+        self.env.update(MISE_AUTO_INSTALL='false', MISE_OFFLINE='true', MISE_YES='false',
+                        MISE_SELF_UPDATE_AUTO='false', MISE_SYSTEM_DEPS='warn',
+                        MISE_SYSTEM_PACKAGES_SUDO='false')
+        active = data / 'installs/zig/0.1.0'
+        overdue = (data / 'installs/zig/0.2.0', system / 'installs/zig/0.3.0')
+        for install in (active, *overdue):
+            tool = install / 'bin/zig'
+            tool.parent.mkdir(parents=True)
+            tool.write_text('#!/bin/sh\nexit 0\n')
+            tool.chmod(0o755)
+            self.assertTrue(tool.resolve().is_relative_to(self.root), tool)
+
+        # Verify the isolated executable and resolved paths before seeding a
+        # receipt. The probe itself is offline with no receipt to process.
+        version = self.run_command([str(mise), '--version']).stdout.split()[0]
+        match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', version)
+        self.assertIsNotNone(match, version)
+        if tuple(map(int, match.groups())) < (2026, 12, 14):
+            self.skipTest(f'The native cleanup fixture requires mise 2026.12.14 or later ({version})')
+        doctor = self.run_command([str(mise), '--dry-run', 'doctor', '--json'])
+        report = json.loads(doctor.stdout)
+        self.assertEqual(set(report['config_files']), {str(global_config), str(system_config)})
+        self.assertEqual({key: report['dirs'][key] for key in ('config', 'data', 'state', 'cache', 'shims', 'system_shims')},
+                         dict(config=str(config), data=str(data), state=str(state), cache=str(cache),
+                              shims=str(data / 'shims'), system_shims=str(system / 'shims')))
+        for path in (*paths.values(), *map(Path, report['dirs'].values()), self.home, self.tmp, mise):
+            self.assertTrue(path.resolve().is_relative_to(self.root), path)
+        self.assertEqual(report['paths'], [str(active / 'bin'), str(self.bin)])
+        self.assertFalse(mise.is_symlink())
+        state.mkdir(exist_ok=True)
+        receipt = state / 'tool-purgatory.json'
+        reservation = json.dumps({'schema_version': 1, 'entries': {
+            hashlib.sha256(os.fsencode(install)).hexdigest():
+                dict(install_path=str(install), display=f'zig@{install.name}', remove_after=0)
+            for install in overdue
+        }})
+        # Schedule removal after startup so the normal native CLI prelude of
+        # startup's existing queries cannot consume the fixture receipt.
+        pending = self.work / 'receipt'
+        pending.write_text(reservation)
+        self.env['TEST_MISE_RECEIPT'] = str(receipt)
+        observed = [snapshot_tree(root / 'installs') for root in (data, system)]
+        result = self.run_command([self.zsh, '-dic', r'''
+[[ $_dotfiles_mise[discovery] == valid ]] || exit 60
+command cp -- receipt "$TEST_MISE_RECEIPT" || exit 61
+export MISE_CD=$TEST_MISE_REDIRECT
+clean-mise --dry-run || exit 62
+[[ $MISE_CD == "$TEST_MISE_REDIRECT" ]] || exit 63
+'''])
+        self.assertIn('zig@0.2.0', result.stderr)
+        self.assertNotIn('zig@0.3.0', result.stderr)
+        self.assertEqual(receipt.read_text(), reservation)
+        self.assertEqual([snapshot_tree(root / 'installs') for root in (data, system)], observed)
+        self.assertEqual(global_config.read_text(), '[tools]\nzig = "0.1.0"\n')
+
+        # Positive control with the same paths, executable and overdue item.
+        listing = self.run_command([str(mise), 'ls', '--current', '--installed', '--json'])
+        self.assertEqual(json.loads(listing.stdout)['zig'][0]['install_path'], str(active))
+        self.assertTrue(active.is_dir())
+        self.assertFalse(any(install.exists() for install in overdue), listing.stderr)
+        self.assertFalse(receipt.exists())
 
     def test_mise_real_binary_acceptance(self):
         # The real mise, man and tmux, and GNU info where available. Hosted CI

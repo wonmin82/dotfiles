@@ -198,6 +198,39 @@ function update-themes()
 	(( failed == 0 ))
 }
 
+if (( ! $+functions[clean-mise] && ! $+aliases[clean-mise] && ! $+galiases[clean-mise] &&
+		! $+builtins[clean-mise] && ! $+commands[clean-mise] )); then
+	function clean-mise()
+	{
+		local usage=$'Usage: clean-mise [--dry-run]\n       clean-mise --help'
+		case $#:${1-} in
+			(1:--help)
+				print -r -- "$usage"
+				print -r -- 'Preview or prune unused user-installed mise tool versions from the current directory.'
+				print -r -- 'Dry-run removes nothing and previews explicit prune candidates. A real run can'
+				print -r -- 'process other scheduled removals, including writable system installations, before'
+				print -r -- 'confirmation. Cancellation leaves those completed removals in place.'
+				;;
+			(0:|1:--dry-run)
+				if (( $+functions[__dotfiles_mise_prune] )); then
+					__dotfiles_mise_prune "$@"
+				elif [[ -n ${DOTFILES_MISE_BIN-} ]] ||
+						(( $+commands[mise] || $+functions[mise] || $+aliases[mise] )); then
+					print -ru2 -- 'clean-mise: start a new Zsh session to load mise verification.'
+					return 1
+				else
+					print -ru2 -- 'clean-mise: mise is unavailable.'
+					return 1
+				fi
+				;;
+			(*)
+				print -ru2 -- "$usage"
+				return 2
+				;;
+		esac
+	}
+fi
+
 function update-user()
 {
 	if (( $# )); then

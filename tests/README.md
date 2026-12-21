@@ -39,6 +39,15 @@ temporary directory for the SDK fixture. Because CI mode fails on
 unexpected skips, a local `--ci` run needs mise, `man`, GNU `info` and tmux
 too.
 
+The macOS CI job requires an individual pass of
+`test_zsh.ZshRegression.test_mise_native_clean_preview_preserves_due_removals`.
+With mise 2026.12.14 or later the test uses a disposable copy of the native
+binary, verifies its resolved paths, and seeds overdue user and writable
+system removals. The cleanup preview preserves both installations and the
+receipt. A separate native listing processes the overdue removals. A
+skipped, missing or failing case cannot satisfy the macOS requirement. The
+Ubuntu job's pinned mise predates the cleanup support boundary.
+
 From the repository root, validate installer, manifest, and test shell scripts
 with the same commands as CI.
 
@@ -323,8 +332,13 @@ warm-ups per revision, it interleaves 24 samples for each revision and cache
 condition. Warm samples reuse the completion dump. Cold samples remove the
 disposable dump before each run.
 
-It times interactive initialization, startup through the first controlled
+It reports the median, nearest-rank p95 and observed range for interactive
+initialization, startup through the first controlled
 `precmd`, and the mean of ten subsequent `precmd` invocations per sample.
+It also measures a changed profile and a directory transition through the
+following prompt with sparse and populated mise resource fixtures.
 The measurements exclude PTY prompt rendering. Separate traced runs compare
 `compinit`, checksum and representative external command counts, hooks and
 widgets, and check that sourcing startup again does not repeat registration.
+The trace keeps full mise arguments in execution order and marks startup and
+prompt boundaries.

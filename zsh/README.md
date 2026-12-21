@@ -567,6 +567,37 @@ runs `aptitude autoclean`. Ubuntu refreshes Snap packages afterward when
 Snap is installed. Unsupported arguments return status 2 before work starts.
 A failed step stops the enclosing update.
 
+### Clean unused mise tool versions
+
+`clean-mise --dry-run` previews unused user-installed versions.
+`clean-mise` requests their removal and follows mise's confirmation policy.
+These commands run only when requested in interactive Zsh and require mise
+2026.12.14 or later. This requirement applies to cleanup. The shell
+integration continues to support older mise versions. If you install mise
+after startup, start a new Zsh session to load executable verification. An
+outdated mise should be updated through its original installation method.
+
+Both commands use native `mise prune --tools` in your current directory,
+ignoring `MISE_CD` for the invocation. Mise may read the current project and
+other tracked configurations to protect versions they still use. The command
+blocks mise's automatic self-update, system dependency installation and
+automatic elevation. User-configured uninstall hooks still follow native policy.
+
+A real run can process overdue scheduled removals before asking for
+confirmation, including writable system installations from prior operations.
+Dry-run removes nothing and may omit some of those scheduled removals from
+its preview. It can update native cache and metadata. Cancelling the explicit
+prune leaves any removals already completed in place.
+
+Review fixed install paths used by IDEs, scripts and inactive virtual
+environments before pruning. You can keep versions selected in mise
+configuration or use mise's retention settings. Existing hooks synchronize
+shell resources when they observe a change. `refresh-mise` can reconcile
+manual pages, Info paths and completions. PATH version selection depends on
+mise's activation.
+
+### Retry transient failures
+
 `retry command [arguments...]` runs a command up to 20 times, including the
 first attempt, and waits three seconds between failed attempts. It returns
 immediately on success. On exhaustion it returns the last command status and
@@ -1165,9 +1196,10 @@ already uses the name.
 
 Supplemental mise commands run with `MISE_OFFLINE=true`,
 `MISE_AUTO_INSTALL=false` and `MISE_YES=false`, stdin from `/dev/null` and
-their output captured, so mise neither installs, downloads, prompts nor
-trusts a project for them. These settings do not apply to your own mise
-commands or to the activation, and they are not a network sandbox.
+their output captured, so mise neither auto-installs, downloads, prompts nor
+trusts a project for them. Recent mise releases can still process overdue
+tool removals in the native prelude to either query. The query settings are
+local to these calls.
 
 A query run by a verified executable can fail, for example in a directory
 whose mise configuration is untrusted. Dotfiles then prints one diagnostic

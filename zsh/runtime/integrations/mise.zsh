@@ -195,6 +195,8 @@ function __dotfiles_mise_trusted()
 
 # function: __dotfiles_mise_identity
 # $1: path
+# With a second argument, also set the caller's local mise_file to the
+# trusted, resolved path.
 # Succeed when __dotfiles_mise_trusted accepts the path, and set REPLY to the
 # identity of the file with links resolved: device, inode, size, modification
 # and change time. Another link to the same unchanged file has the same
@@ -207,25 +209,23 @@ function __dotfiles_mise_identity()
 	local -A stat
 	__dotfiles_mise_trusted "$1" && zmodload -F zsh/stat b:zstat 2>/dev/null &&
 		zstat -H stat -- "$REPLY" 2>/dev/null || { REPLY=''; return 1; }
+	(( $# < 2 )) || mise_file=$REPLY
 	REPLY=$stat[device]:$stat[inode]:$stat[size]:$stat[mtime]:$stat[ctime]
 }
 
-# function: __dotfiles_mise_select
+# function: __dotfiles_mise_resolve
 # $1: activation, once mise is active
-# Select the mise executable. Once mise is active it is the one that the
-# activation runs: mise names it only in the activation code, whose mise
-# function runs "command EXECUTABLE", which Zsh's own word splitting reads.
-# DOTFILES_MISE_BIN, when set, must then name the same file. Before dotfiles
-# activates mise it is the one in DOTFILES_MISE_BIN, or else the one on PATH.
+# Calculate the executable, source and diagnostics in caller-local variables.
 # An invalid or different explicit setting is an error, and no other
-# executable is used.
-function __dotfiles_mise_select()
+# executable is used. Mise names the active executable in the shell function
+# it generated, whose command words Zsh parses here without executing them.
+function __dotfiles_mise_resolve()
 {
 	emulate -L zsh
 	local REPLY exe source=PATH
 	local -i index
 	local -a words found
-	_dotfiles_mise[exe]='' _dotfiles_mise[source]=none _dotfiles_mise[note]=''
+	mise_exe='' mise_source=none mise_note='' mise_warning=''
 	if [[ ${1-} == activation ]]; then
 		words=(${(z)functions[mise]-})
 		for (( index = 1; index < $#words; ++index )); do
@@ -233,42 +233,52 @@ function __dotfiles_mise_select()
 		done
 		found=("${(@u)found}")
 		if (( $#found != 1 )); then
-			_dotfiles_mise[note]='the mise function of the activation names no single executable'
-			__dotfiles_mise_warn executable "$_dotfiles_mise[note], so dotfiles adds no mise resources. Run refresh-mise after activating mise with mise activate zsh."
+			mise_note='the mise function of the activation names no single executable'
+			mise_warning="$mise_note, so dotfiles adds no mise resources. Run refresh-mise after activating mise with mise activate zsh."
 			return 1
 		fi
 		exe=$found[1] source=activation
 	fi
 	if [[ -n ${DOTFILES_MISE_BIN-} ]]; then
 		if ! __dotfiles_mise_trusted "$DOTFILES_MISE_BIN"; then
-			_dotfiles_mise[note]="DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN is not a trusted absolute executable"
-			__dotfiles_mise_warn executable "DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN is not an absolute path to an executable that only trusted users can change, so dotfiles does not use it. Fix or unset it, then run refresh-mise where mise is active or start a new Zsh session."
+			mise_note="DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN is not a trusted absolute executable"
+			mise_warning="DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN is not an absolute path to an executable that only trusted users can change, so dotfiles does not use it. Fix or unset it, then run refresh-mise where mise is active or start a new Zsh session."
 			return 1
 		elif [[ -z $exe ]]; then
-			_dotfiles_mise[exe]=$DOTFILES_MISE_BIN _dotfiles_mise[source]=DOTFILES_MISE_BIN
+			mise_exe=$DOTFILES_MISE_BIN mise_source=DOTFILES_MISE_BIN
 			return 0
 		elif [[ ! $exe -ef $DOTFILES_MISE_BIN ]]; then
-			_dotfiles_mise[note]="mise was activated with $exe, which is not the file in DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN"
-			__dotfiles_mise_warn executable "$_dotfiles_mise[note], so dotfiles adds no mise resources. Make them the same executable and run refresh-mise."
+			mise_note="mise was activated with $exe, which is not the file in DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN"
+			mise_warning="$mise_note, so dotfiles adds no mise resources. Make them the same executable and run refresh-mise."
 			return 1
 		fi
 	elif [[ -z $exe ]]; then
 		exe=${commands[mise]-}
 	fi
 	if __dotfiles_mise_trusted "$exe"; then
-		_dotfiles_mise[exe]=$exe _dotfiles_mise[source]=$source
+		mise_exe=$exe mise_source=$source
 		return 0
 	fi
 	if [[ $source == activation ]]; then
-		_dotfiles_mise[note]="mise was activated with $exe, which is not a trusted absolute executable"
-		__dotfiles_mise_warn executable "$_dotfiles_mise[note], so dotfiles adds no mise resources."
+		mise_note="mise was activated with $exe, which is not a trusted absolute executable"
+		mise_warning="$mise_note, so dotfiles adds no mise resources."
 	elif [[ -n $exe ]]; then
-		_dotfiles_mise[note]="the mise on PATH is not a trusted absolute executable: $exe"
-		__dotfiles_mise_warn executable "$exe is not an absolute path to an executable that only trusted users can change, so mise is not used. Set DOTFILES_MISE_BIN or fix PATH."
+		mise_note="the mise on PATH is not a trusted absolute executable: $exe"
+		mise_warning="$exe is not an absolute path to an executable that only trusted users can change, so mise is not used. Set DOTFILES_MISE_BIN or fix PATH."
 	else
-		_dotfiles_mise[note]='no trusted mise executable was found'
+		mise_note='no trusted mise executable was found'
 	fi
 	return 1
+}
+
+# Publish the selection only for shell integration callers.
+function __dotfiles_mise_select()
+{
+	local mise_exe mise_source mise_note mise_warning status_code=0
+	__dotfiles_mise_resolve "$@" || status_code=$?
+	_dotfiles_mise[exe]=$mise_exe _dotfiles_mise[source]=$mise_source _dotfiles_mise[note]=$mise_note
+	[[ -z $mise_warning ]] || __dotfiles_mise_warn executable "$mise_warning"
+	return "$status_code"
 }
 
 # function: __dotfiles_mise_run
@@ -291,6 +301,58 @@ function __dotfiles_mise_run()
 	fi
 	REPLY=$(ARGV0=$exe command "$REPLY" "$@" </dev/null 2>/dev/null)
 }
+
+# The subshell keeps MISE_CD and the safeguards local without changing CWD,
+# chpwd hooks or the state published by __dotfiles_mise_select.
+function __dotfiles_mise_prune()
+(
+	emulate -L zsh
+	local REPLY mise_exe mise_source mise_note mise_warning mise_file identity version
+	local -i probe_status=0
+	local -a activation=()
+	if (( $+functions[_mise_hook] )); then
+		activation=(activation)
+	elif (( $+functions[mise] )) && [[ -z ${DOTFILES_MISE_BIN-} ]]; then
+		print -ru2 -- 'clean-mise: cannot identify the mise function. Set DOTFILES_MISE_BIN or activate mise in a new Zsh session.'
+		return 1
+	fi
+	if ! __dotfiles_mise_resolve "${activation[@]}"; then
+		print -ru2 -- "clean-mise: $mise_note. Check the mise activation, DOTFILES_MISE_BIN and PATH."
+		return 1
+	fi
+	if [[ -n ${__MISE_BIN-} ]] &&
+			{ ! __dotfiles_mise_trusted "$__MISE_BIN" || [[ ! $REPLY -ef $mise_exe ]]; }; then
+		print -ru2 -- 'clean-mise: the inherited mise executable differs from the verified selection. Start a new Zsh session.'
+		return 1
+	fi
+	if ! unset MISE_CD; then
+		print -ru2 -- 'clean-mise: unable to clear MISE_CD. Unset it in a new Zsh session and retry.'
+		return 1
+	fi
+	local -x MISE_SELF_UPDATE_AUTO=false MISE_SYSTEM_DEPS=warn MISE_SYSTEM_PACKAGES_SUDO=false || return 1
+	if ! __dotfiles_mise_identity "$mise_exe" resolve; then
+		print -ru2 -- 'clean-mise: could not verify the mise executable. Check its path and try again.'
+		return 1
+	fi
+	identity=$REPLY
+	version=$(MISE_OFFLINE=true MISE_AUTO_INSTALL=false MISE_YES=false ARGV0=$mise_exe \
+		command "$mise_file" --version </dev/null) || probe_status=$?
+	(( probe_status < 128 )) || return "$probe_status"
+	version=${version%%[[:space:]]*}
+	autoload -Uz is-at-least
+	if (( probe_status )) || [[ $version != <->.<->.<-> ]] || ! is-at-least 2026.12.14 "$version"; then
+		print -ru2 -- 'clean-mise: requires mise 2026.12.14 or later. Update it using its original installation method and start a new Zsh session.'
+		return 1
+	fi
+	if ! __dotfiles_mise_identity "$mise_exe" resolve || [[ $REPLY != "$identity" ]]; then
+		print -ru2 -- 'clean-mise: the mise executable changed during verification. Retry with the current executable.'
+		return 1
+	fi
+	if (( ! $# )); then
+		print -ru2 -- 'clean-mise: mise may process scheduled removals, including writable system installations, before confirming the user-tool prune. Dry-run does not preview them all. Cancelling prune leaves earlier removals in place.'
+	fi
+	ARGV0=$mise_exe command "$mise_file" prune --tools "$@"
+)
 
 # function: __dotfiles_mise_parser_file
 # $1: parser path

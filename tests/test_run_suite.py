@@ -11,11 +11,48 @@ from contextlib import redirect_stderr
 from unittest.mock import Mock, patch
 
 import support
-from run_suite import main, run
+from run_suite import main, run, verdict
 from support import IsolatedTest, ROOT
 
 
 class RunnerPolicy(unittest.TestCase):
+    def test_ci_requires_a_success_for_each_named_native_case(self):
+        class Fixture(unittest.TestCase):
+            def test_pass(self):
+                pass
+
+            @unittest.skip('native binary unavailable')
+            def test_skip(self):
+                pass
+
+            @unittest.expectedFailure
+            def test_expected_failure(self):
+                self.fail()
+
+            def test_failure(self):
+                self.fail()
+
+        passing = Fixture('test_pass')
+        group = passing.id().rsplit('.', 1)[0]
+        self.assertEqual(run(unittest.TestSuite([passing]), required_groups=(group,),
+                             required_tests=(passing.id(),), stream=io.StringIO()), 0)
+        for method in ('test_missing', 'test_skip', 'test_expected_failure', 'test_failure'):
+            with self.subTest(method=method):
+                passing = Fixture('test_pass')
+                selected = [passing]
+                if hasattr(Fixture, method):
+                    selected.append(Fixture(method))
+                required = f'{group}.{method}'
+                output = io.StringIO()
+                self.assertEqual(run(unittest.TestSuite(selected), required_groups=(group,),
+                                     required_tests=(required,), allowed_skips=(required,),
+                                     stream=output), 1)
+                self.assertIn(f'Missing passing required test: {required}', output.getvalue())
+        counts = dict(started={passing.id()}, passed={passing.id()}, failures=set(),
+                      errors=set(), skips=set(), expected=set(), unexpected=set())
+        self.assertEqual(verdict(counts, 2, (group,), (), io.StringIO(),
+                                 required_tests=(passing.id(), f'{group}.test_not_run')), 1)
+
     def test_allowed_and_unexpected_skip_and_missing_group(self):
         class Fixture(unittest.TestCase):
             def test_pass(self):

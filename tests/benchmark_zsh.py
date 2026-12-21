@@ -47,12 +47,25 @@ readonly _SYSENV_OS=linux _SYSENV_DIST=''
 builtin source "$ZDOTDIR/.zshrc"
 (( $? == 0 )) || exit 70
 typeset -F 9 startup=$EPOCHREALTIME
+[[ $1 != trace ]] || print -r -- '-- first precmd' >> "$TEST_MISE_LOG"
 prompt() { local hook; for hook in $precmd_functions; do $hook; done; }
 prompt
 typeset -F 9 first=$EPOCHREALTIME
+[[ $1 != trace ]] || print -r -- '-- later precmd' >> "$TEST_MISE_LOG"
 for (( step=0; step<10; ++step )); do prompt; done
 typeset -F 9 later=$EPOCHREALTIME
+[[ $1 != trace ]] || print -r -- '-- changed precmd' >> "$TEST_MISE_LOG"
+typeset -F 9 change_start=$EPOCHREALTIME
+export MISE_ENV=benchmark
+prompt
+typeset -F 9 changed=$EPOCHREALTIME
+[[ $1 != trace ]] || print -r -- '-- directory transition' >> "$TEST_MISE_LOG"
+typeset -F 9 cd_start=$EPOCHREALTIME
+builtin cd -- "$TEST_BENCH_NEXT_PROJECT" || exit 77
+prompt
+typeset -F 9 transitioned=$EPOCHREALTIME
 if [[ $1 == trace ]]; then
+    print -r -- '-- source startup again' >> "$TEST_MISE_LOG"
     builtin source "$ZDOTDIR/.zshrc"
     (( $? == 0 )) || exit 71
     unsetopt xtrace
@@ -63,7 +76,8 @@ case ${TEST_BENCH_MODE-} in
     indexed) [[ $LS_COLORS == *";38;5;"* && $LS_COLORS != *";38;2;"* ]] || exit 74 ;;
     fallback) [[ ${LS_COLORS-} != *"di=0;38;"* ]] || exit 75 ;;
 esac
-print -r -- "$((1000*(startup-start))) $((1000*(first-start))) $((100*(later-first)))"
+print -r -- "$((1000*(startup-start))) $((1000*(first-start))) $((100*(later-first)))" \
+    "$((1000*(changed-change_start))) $((1000*(transitioned-cd_start)))"
 print -rl -- "${(j: :)precmd_functions}" "${(j: :)chpwd_functions}"
 '''
 LOADER = COMPATIBILITY + r'''
@@ -92,7 +106,8 @@ def git(*args):
 
 def summary(samples):
     for values in zip(*samples):
-        yield statistics.median(values), (min(values), max(values))
+        p95 = sorted(values)[(95 * len(values) + 99) // 100 - 1]
+        yield statistics.median(values), (min(values), max(values)), p95
 
 
 def work_counts(fixture, result):
@@ -110,7 +125,7 @@ def work_counts(fixture, result):
     counts = {key: sum(bool(re.match(pattern, command)) for command in commands)
               for key, pattern in patterns.items()}
     counts['external_commands'] = Counter((fixture.home / 'process-trace').read_text().splitlines())
-    counts['mise_and_deferred_work'] = Counter(fixture.mise_log.read_text().splitlines())
+    counts['mise_and_deferred_work'] = fixture.mise_log.read_text().splitlines()
     counts['precmd'], counts['chpwd'] = result.stdout.splitlines()[1:]
     return counts
 
@@ -125,7 +140,12 @@ def compare(fixture, baseline, args):
         (tool / 'bin' / command).write_text(
             f'#!/bin/sh\nprintf "%s\\n" "{command} completion" >> "$TEST_MISE_LOG"\n'
             f'printf "%s\\n" "compdef _files {command}"\n')
-    fixture.work = fixture.mise_project(fixture.work / 'project', tool)
+    next_tool = fixture.mise_install('uv', '2.0', 'uv', 'uvx', man=False, info=False, completion=False)
+    populated = [fixture.mise_install(name, '1.0', name) for name in ('zig', 'node', 'go')]
+    project = fixture.mise_project(fixture.work / 'project', tool)
+    populated_project = fixture.mise_project(fixture.work / 'populated', tool, *populated)
+    next_project = fixture.mise_project(fixture.work / 'next project', next_tool, *populated)
+    fixture.env['TEST_BENCH_NEXT_PROJECT'] = str(next_project)
     startup_paths = fixture.shell_dir, fixture.home / '.zshenv'
     slots = {name: fixture.fixtures / name for name in ('baseline', 'candidate')}
     for slot in slots.values():
@@ -179,7 +199,7 @@ def compare(fixture, baseline, args):
         fixture.assertEqual(result.stderr, '')
         return [float(value) for value in result.stdout.splitlines()[0].split()]
 
-    scenarios = {'no-vivid': (False, None, '', '')}
+    scenarios = {'no-vivid': (False, None, '', ''), 'populated': (False, None, '', '')}
     if args.vivid:
         vivid = Path(args.vivid).resolve(strict=True)
         results = []
@@ -207,6 +227,7 @@ def compare(fixture, baseline, args):
     fixture.env['TEST_BENCH_LEGACY'] = str(int(args.compatibility))
 
     def prepare(scenario):
+        fixture.work = populated_project if scenario == 'populated' else project
         installed, data, colors, mode = scenarios[scenario]
         tool = fixture.bin / 'vivid'
         tool.unlink(missing_ok=True)
@@ -249,13 +270,14 @@ def compare(fixture, baseline, args):
                 order = tuple(slots) if index % 2 == 0 else tuple(reversed(slots))
                 for name in order:
                     samples[name].append(sample(name, cold=condition == 'cold'))
-            for phase, base, candidate in zip(('startup', 'first_precmd', 'later_precmd'),
+            for phase, base, candidate in zip(('startup', 'first_precmd', 'later_precmd', 'changed_precmd', 'cd_precmd'),
                                               summary(samples['baseline']), summary(samples['candidate'])):
                 delta = candidate[0] - base[0]
                 print(f'{scenario} {condition} {phase}: '
                       f'{base[0]:.3f} [{base[1][0]:.3f}, {base[1][1]:.3f}] -> '
                       f'{candidate[0]:.3f} [{candidate[1][0]:.3f}, {candidate[1][1]:.3f}] ms '
-                      f'({delta:+.3f} ms, {100 * delta / base[0]:+.2f}%)', flush=True)
+                      f'({delta:+.3f} ms, {100 * delta / base[0]:+.2f}%, '
+                      f'p95 {base[2]:.3f} -> {candidate[2]:.3f} ms)', flush=True)
         if args.loader and scenario != 'no-vivid':
             loader = {name: [] for name in slots}
             expected = '1' if scenarios[scenario][3] == 'fallback' else '0'

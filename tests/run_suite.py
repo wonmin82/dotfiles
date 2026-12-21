@@ -19,6 +19,7 @@ import support
 QUICK_GROUPS = ('test_cli', 'test_install_engine', 'test_manifests', 'test_backup', 'test_safety', 'test_app_configs')
 RUNTIME_GROUPS = ('test_vim', 'test_zsh', 'test_tmux', 'test_themes')
 NATIVE = 'test_platforms.NativeInstallers.test_'
+NATIVE_MISE_CLEAN = 'test_zsh.ZshRegression.test_mise_native_clean_preview_preserves_due_removals'
 OUTCOMES = ('started', 'passed', 'failures', 'errors', 'skips', 'expected', 'unexpected')
 
 
@@ -59,7 +60,7 @@ def execute(suite, verbosity, stream=None):
     return runner.run(suite).counts(), runner.stream
 
 
-def verdict(counts, discovered, required_groups, allowed_skips, stream):
+def verdict(counts, discovered, required_groups, allowed_skips, stream, *, required_tests=()):
     errors = counts['errors']
     failures = (counts['failures'] | counts['unexpected']) - errors
     skips = counts['skips']
@@ -72,7 +73,8 @@ def verdict(counts, discovered, required_groups, allowed_skips, stream):
     for group in required_groups:
         if not any(case == group or case.startswith(group + '.') for case in passed):
             problems.append(f'Missing passing required test group: {group}')
-    if required_groups:
+    problems.extend(f'Missing passing required test: {case}' for case in sorted(set(required_tests) - passed))
+    if required_groups or required_tests:
         problems.extend(f'Required test skipped: {case}' for case in sorted(skips - set(allowed_skips)))
         for problem in problems:
             print(problem, file=stream)
@@ -82,10 +84,10 @@ def verdict(counts, discovered, required_groups, allowed_skips, stream):
     return 0 if passed and not (errors or failures or problems) else 1
 
 
-def run(suite, *, verbosity=1, required_groups=(), allowed_skips=(), stream=None):
+def run(suite, *, verbosity=1, required_groups=(), allowed_skips=(), stream=None, required_tests=()):
     discovered = suite.countTestCases()
     counts, stream = execute(suite, verbosity, stream)
-    return verdict(counts, discovered, required_groups, allowed_skips, stream)
+    return verdict(counts, discovered, required_groups, allowed_skips, stream, required_tests=required_tests)
 
 
 def ci_groups(system):
@@ -97,7 +99,9 @@ def ci_groups(system):
     if system == 'Darwin':
         return required + tuple(sorted(mac)), optional | ubuntu
     if system == 'Linux':
-        return required + tuple(sorted(ubuntu)), optional | mac
+        # Ubuntu CI pins mise 2026.12.7. The cleanup contract starts at 2026.12.14
+        # and its native preview case is mandatory in the macOS job.
+        return required + tuple(sorted(ubuntu)), optional | mac | {NATIVE_MISE_CLEAN}
     raise ValueError(f'Unsupported CI platform: {system}')
 
 
@@ -324,19 +328,23 @@ def main():
                 discovery_skips.append(test)
             else:
                 groups[type(test).__module__].append(case)
-        required, allowed = ci_groups(platform.system()) if args.ci else ((), ())
+        system = platform.system()
+        required, allowed = ci_groups(system) if args.ci else ((), ())
+        required_tests = (NATIVE_MISE_CLEAN,) if args.ci and system == 'Darwin' else ()
         verbosity = 2 if args.verbose else 1
         slots = int(bool(selected)) if args.parallel == 1 else min(args.parallel, len(groups))
         print(f'Worker slots: {slots} (configured limit: {args.parallel})', file=sys.stderr, flush=True)
         if args.parallel == 1:
-            code = run(suite, verbosity=verbosity, required_groups=required, allowed_skips=allowed)
+            code = run(suite, verbosity=verbosity, required_groups=required, allowed_skips=allowed,
+                       required_tests=required_tests)
         else:
             counts = parallel(groups, args.parallel, verbosity)
             if discovery_skips and not support.cancellation():
                 discovered, _ = execute(unittest.TestSuite(discovery_skips), verbosity)
                 for key, values in discovered.items():
                     counts[key].update(values)
-            code = verdict(counts, len(selected), required, allowed, sys.stderr)
+            code = verdict(counts, len(selected), required, allowed, sys.stderr,
+                           required_tests=required_tests)
     except (OSError, RuntimeError, ValueError) as failure:
         print(f'Runner error: {failure}', file=sys.stderr)
         error = True
