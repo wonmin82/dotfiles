@@ -7488,7 +7488,10 @@ class MiseGlobal(IsolatedTest):
 
         # Local asdf backend, with a real older installation and a pending
         # unrelated removal. Only the global request may select 2.0.0.
-        plugin = data / 'plugins/dotfixture/bin'
+        # Mise uses the backend-qualified directory name for both
+        # plugins and installs when the config names asdf:dotfixture.
+        directory = 'asdf-dotfixture'
+        plugin = data / 'plugins' / directory / 'bin'
         plugin.mkdir(parents=True)
         for name, body in {
             'list-all': 'echo 1.0.0 2.0.0',
@@ -7501,7 +7504,7 @@ chmod +x "$ASDF_INSTALL_PATH/bin/dotfixture"''',
             (plugin / name).chmod(0o755)
         config.write_text(config.read_text() + '\n[tools]\n"asdf:dotfixture" = "latest"\n')
         installs = data / 'installs'
-        pinned, old, new = (installs / 'dotfixture' / v for v in ('0.9.0', '1.0.0', '2.0.0'))
+        pinned, old, new = (installs / directory / v for v in ('0.9.0', '1.0.0', '2.0.0'))
         due = installs / 'zig/0.1.0'
         for path, name in ((old, 'dotfixture'), (pinned, 'dotfixture'), (due, 'zig')):
             (path / 'bin').mkdir(parents=True)
