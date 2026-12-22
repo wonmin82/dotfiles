@@ -37,6 +37,10 @@ MISE_MOCK = r'''
 supplemental() {
     [[ ${MISE_OFFLINE-} == true && ${MISE_AUTO_INSTALL-} == false && ${MISE_YES-} == false ]] || exit 97
 }
+if [[ $1 == --dry-run ]]; then
+    [[ ${TEST_NO_ROOT_FLAG-} != 1 ]] || exit 2
+    shift
+fi
 case "$*" in
     'activate zsh')
         [[ ${MISE_OFFLINE-unset} == unset && ${MISE_ACTIVATE_SHIMS-} == "${TEST_MISE_SHIMS:-false}" ]] || exit 96
@@ -2439,6 +2443,7 @@ print -r -- "$LS_COLORS" "${(j.:.)probes}" "${(j.:.)opens}" "$reads"
         self.isolate_maintenance()
         setup = """
 function __dotfiles_refresh_theme() {
+    theme_outcome=updated
     print -r -- "$1" >&3
     if [[ $1 == "${TEST_THEME_FAILURE:-}" ]]; then return "$TEST_THEME_STATUS"; fi
 }
@@ -2446,7 +2451,7 @@ function __dotfiles_refresh_theme() {
         self.env.update(TEST_THEME_FAILURE='atuin', TEST_THEME_STATUS='73')
         targets = ('iterm2', 'atuin', 'delta', 'mc', 'lscolors')
         self.run_maintenance('update-themes', setup=setup, code=1,
-                             calls=(*targets, 'update-themes: 1 of 5 targets failed.'))
+                             calls=(*targets, 'update-themes: 4 updated, 0 unchanged, 0 skipped, 1 failed.'))
         self.run_maintenance('update-themes', 'atuin', setup=setup, code=73, calls=('atuin',))
         self.run_maintenance('update-themes', 'mc', setup=setup, calls=('mc',))
         self.run_maintenance('update-lscolors', setup=setup, calls=('lscolors',))
@@ -2477,6 +2482,7 @@ function __dotfiles_refresh_theme() {
         self.mock_command('python3', r'''
 if [[ $* == '-IB -c '* ]]; then echo ok; exit 0; fi
 [[ $MISE_AUTO_INSTALL == false && $MISE_OFFLINE == true ]]
+if [[ ${10-} == --batch ]]; then printf updated >&3; set -- "${@:1:9}"; fi
 [[ $# == 9 && $1 == -IB && $2 == "$HOME/.local/libexec/dotfiles/theme_assets.py" &&
    $3 == mc && $4 == --tool && $5 == "$TEST_MC_DIRECT" && $6 == --curl &&
    $7 == "${TEST_MC_DIRECT%/*}/curl" && $8 == --git && -z $9 ]]
@@ -2485,27 +2491,26 @@ exit "${TEST_MC_STATUS:-0}"
 ''')
         setup = '''
 path=("$TEST_MC_SHIMS" "$TEST_MC_OTHER" $path)
-function update-lscolors() { print -r -- lscolors; }
 functions[fixture_refresh]=$functions[__dotfiles_refresh_theme]
 __dotfiles_refresh_theme() {
-    if [[ $1 == mc ]]; then fixture_refresh "$@"; else print -r -- "$1"; fi
+    if [[ $1 == mc ]]; then fixture_refresh "$@"; else theme_outcome=updated; print -r -- "$1"; fi
 }
 '''
         self.run_maintenance('update-themes', 'mc', setup=setup, calls=('mc refreshed',))
         self.run_maintenance('update-themes', setup=setup,
                              calls=('iterm2', 'atuin', 'delta', 'mc refreshed', 'lscolors',
-                                    'update-themes: 0 of 5 targets failed.'))
+                                    'update-themes: 5 updated, 0 unchanged, 0 skipped, 0 failed.'))
         self.env['TEST_MC_STATUS'] = '73'
         self.run_maintenance('update-themes', 'mc', setup=setup, code=73, calls=('mc refreshed',))
         self.run_maintenance('update-themes', setup=setup, code=1,
                              calls=('iterm2', 'atuin', 'delta', 'mc refreshed', 'lscolors',
-                                    'update-themes: 1 of 5 targets failed.'))
+                                    'update-themes: 4 updated, 0 unchanged, 0 skipped, 1 failed.'))
         direct.unlink()
         skipped = 'mc: skipped: installed executable unavailable'
         self.run_maintenance('update-themes', 'mc', setup=setup, calls=(skipped,))
         self.run_maintenance('update-themes', setup=setup,
                              calls=('iterm2', 'atuin', 'delta', skipped, 'lscolors',
-                                    'update-themes: 0 of 5 targets failed.'))
+                                    'update-themes: 4 updated, 0 unchanged, 1 skipped, 0 failed.'))
 
     def test_invalid_lscolors_targets_keep_the_published_loader(self):
         self.mock_antidote()
@@ -3766,7 +3771,7 @@ print -r -- "${VIRTUALENV_PYTHON-unset}|${VIRTUALENVWRAPPER_PYTHON-unset}"
 
     def mise_calls(self, kind=None):
         calls = self.mise_log.read_text().splitlines() if self.mise_log.exists() else []
-        return [call for call in calls if kind is None or call.startswith(f'mise <{kind}>')]
+        return [call for call in calls if kind is None or call.startswith((f'mise <{kind}>', f'mise <--dry-run> <{kind}>'))]
 
     def mise_update_fixture(self, layout='modern'):
         self.isolate_maintenance()
@@ -3786,6 +3791,8 @@ printf 'fixture:x:%s:1::%s:/bin/zsh\\n' "$EUID" {shlex.quote(str(self.home))}
             ('/usr/bin/getent', str(self.bin / 'getent')),
             ('/.miserc.', f'{self.etc}/.miserc.'),
             ('/opt/homebrew', str(self.work / 'arm')),
+            ('/usr/local/*) link=/usr/local/', f"{self.work}/intel/*) link={self.work}/intel/"),
+            ('|/usr/local)/bin/mise', f'|{self.work}/intel)/bin/mise'),
         ))
         # An isolated launch has neither the mock's controls nor its log.
         self.mise.write_text(self.mise.read_text().replace('set -euo pipefail', r'''set -euo pipefail
@@ -4027,6 +4034,7 @@ print done
         prefix = self.work / 'arm'
         link = prefix / 'bin/mise'
         link.parent.mkdir(parents=True)
+        self.mise_copy(prefix / 'bin/brew')
         old = self.mise_copy(prefix / 'Cellar/mise/1/bin/mise')
         new = self.mise_copy(prefix / 'Cellar/mise/2/bin/mise')
         new.write_text(self.mise.read_text().replace("printf 'upgrade ", "printf 'new "))
@@ -4124,6 +4132,7 @@ TEST_MISE_VERSION=2026.12.14 TEST_MISE_REPLACE=1 clean-mise
         late_dir.mkdir()
         late.rename(late_dir / 'mise')
         self.env['TEST_MISE_LATE'] = str(late_dir)
+        self.env['TEST_MISE_DEST'] = str(late)
         result = self.run_command([self.zsh, '-dic', r'''
 update-mise --help || exit 65
 update-mise
@@ -4132,7 +4141,8 @@ __dotfiles_update_mise aggregate || exit 67
 clean-mise --help || exit 60
 clean-mise
 [[ $? == 1 ]] || exit 61
-path=("$TEST_MISE_LATE" "${path[@]}")
+(( ! $+commands[mise] )) || exit 71
+command mv "$TEST_MISE_LATE/mise" "$TEST_MISE_DEST" || exit 72
 update-mise
 [[ $? == 1 ]] || exit 68
 __dotfiles_update_mise aggregate
@@ -4142,6 +4152,7 @@ clean-mise --dry-run
 '''])
         self.assertIn('mise is unavailable', result.stderr)
         self.assertIn('start a new Zsh session to load mise verification', result.stderr)
+        late.rename(late_dir / 'mise')
         for owner in ('alias', 'function', 'PATH'):
             with self.subTest(owner=owner):
                 if owner == 'PATH':
@@ -4922,7 +4933,7 @@ mise-status | sed -n '1p;/^limitations/,+1p'
         result = self.run_command([self.zsh, '-dic', PROMPT + 'prompt; mise-status | sed -n "1,2p"'])
         self.assertEqual(result.stdout.splitlines(), ['mise integration: active', f'executable: {other} (from activation)'])
         self.assertEqual([call for call in self.mise_calls() if 'hook-env' not in call], [])
-        self.assertIn('mise <ls> <--current> <--installed> <--json>', other_log.read_text().splitlines())
+        self.assertIn('mise <--dry-run> <ls> <--current> <--installed> <--json>', other_log.read_text().splitlines())
         (self.home / '.zshenv.local').unlink()
 
         # With DOTFILES_MISE_BIN, activating another mise by hand is noticed at
@@ -5000,7 +5011,7 @@ mark repeated
             f'mismatch: degraded {hooks} 0 none none',
         ])
         sections = {name: body.splitlines() for body, name in re.findall(r'(.*?)-- (\w+)\n', self.mise_log.read_text(), re.S)}
-        discovery = ['mise <ls> <--current> <--installed> <--json>', 'parser']
+        discovery = ['mise <--dry-run> <ls> <--current> <--installed> <--json>', 'parser']
         for name, lines in sections.items():
             with self.subTest(section=name):
                 expected = discovery if name == 'recovered' else []
@@ -5137,7 +5148,7 @@ refresh-mise --force; ret=$?; _zig; print -r -- "forced $ret $_comps[zig] $REPLY
             'forced 1 _zig updated',
         ])
         self.assertEqual(result.stderr.count('mise could not list the active tools'), 1, result.stderr)
-        self.assertIn('refresh-mise: mise ls --current --installed --json failed', result.stderr)
+        self.assertIn('refresh-mise: mise --dry-run ls --current --installed --json failed', result.stderr)
         (two / '.fixture-fail').unlink()
 
         # Parsers must be trusted as well: an untrusted jq gives way to python3,
@@ -5360,7 +5371,7 @@ complete() { REPLY=; _mise 2>/dev/null; print -r -- "$1: ${REPLY:-none} $(mise-s
 activate() { eval "$(MISE_ACTIVATE_SHIMS=false "$1" activate zsh)"; prompt; }
 '''
         def generated(log):
-            return len([line for line in log.read_text().splitlines() if line == 'mise <completion> <zsh>']) \
+            return len([line for line in log.read_text().splitlines() if line == 'mise <--dry-run> <completion> <zsh>']) \
                 if log.exists() else 0
 
         # A hard link, where available, names the same file. It is made before
@@ -5549,7 +5560,7 @@ replace() { command cp -- "$TEST_COPIES/$1" "$TEST_MISE_PATH.new" && command chm
 compdef _files user-cmd
 cd "$1"; prompt; show start
 '''
-        discovery = ['mise <ls> <--current> <--installed> <--json>', 'parser']
+        discovery = ['mise <--dry-run> <ls> <--current> <--installed> <--json>', 'parser']
 
         def sections():
             found = re.findall(r'(.*?)-- (\w+)\n', self.mise_log.read_text(), re.S)
@@ -5636,7 +5647,7 @@ mark start
         start = ('start: active|valid|dotfiles|exe /user/man:zig/1.0/share/man: _zig _mise 1 _files '
                  '_native_native-tool evidence')
         restricted = 'degraded|unavailable|{}| /user/man: none {} 0 _files _native_native-tool '
-        discovery = ['mise <ls> <--current> <--installed> <--json>', 'parser']
+        discovery = ['mise <--dry-run> <ls> <--current> <--installed> <--json>', 'parser']
 
         def sections():
             found = re.findall(r'(.*?)-- (\w+)\n', self.mise_log.read_text(), re.S)
@@ -5713,7 +5724,7 @@ mark failed
             'evidence',
             'again: degraded|valid|failed|exe /user/man:zig/1.0/share/man: _zig none 0 _files _native_native-tool '
             'evidence'], result.stderr)
-        self.assertEqual(sections()['failed'], ['mise <completion> <zsh>'])
+        self.assertEqual(sections()['failed'], ['mise <--dry-run> <completion> <zsh>'])
         del self.env['TEST_MISE_COMPLETION'], self.env['TEST_MISE_FAILURE_STATUS']
         (self.home / '.zshenv.local').unlink()
 
@@ -5776,7 +5787,7 @@ prompt; prompt; mark quiet
         self.assertIn('-- unverified\n-- repeated\n', trace)
         self.assertEqual(trace.split('-- repeated\n')[1].split('-- forced\n')[0].splitlines(), checks)
         self.assertEqual(trace.split('-- forced\n')[1].split('-- recovered\n')[0].splitlines(), [
-            'mise <activate> <zsh>', 'mise <ls> <--current> <--installed> <--json>', 'parser', 'mise <completion> <zsh>'])
+            'mise <activate> <zsh>', 'mise <--dry-run> <ls> <--current> <--installed> <--json>', 'parser', 'mise <--dry-run> <completion> <zsh>'])
         self.assertTrue(trace.endswith('-- recovered\n-- quiet\n'), trace)
         self.assertIn('before running mise ls --current --installed --json', result.stderr)
         self.assertEqual(result.stderr.count('dotfiles: the mise executable'), 1, result.stderr)
@@ -6319,7 +6330,7 @@ prompt; check discovered
             'completion: degraded pending ', 'identity: degraded pending ', 'boundary: degraded pending ',
             'failed: failed pending ', 'inactive: inactive pending ',
             'restored: active (initial discovery pending) pending ', 'discovered: active empty '], result.stderr)
-        self.assertEqual(self.mise_calls('ls'), ['mise <ls> <--current> <--installed> <--json>'])
+        self.assertEqual(self.mise_calls('ls'), ['mise <--dry-run> <ls> <--current> <--installed> <--json>'])
         # mise-status runs only builtins, also without PATH.
         result = self.run_command([self.zsh, '-dic', '''
 expected=$(mise-status); path=(); hash -r
@@ -6647,7 +6658,7 @@ refresh-mise; print -r -- "refresh $?"
         self.assertIn('mise is not active in this shell', result.stderr)
         # Each marker names the calls made since the previous one.
         sections = {name: body for body, name in re.findall(r'(.*?)-- (\w+)\n', self.mise_log.read_text(), re.S)}
-        hook, discovery = 'mise <hook-env>\n', 'mise <ls> <--current> <--installed> <--json>\nparser\n'
+        hook, discovery = 'mise <hook-env>\n', 'mise <--dry-run> <ls> <--current> <--installed> <--json>\nparser\n'
         self.assertEqual(sections['startup'], f'mise <activate> <zsh>\n{hook}{discovery}')
         self.assertEqual(sections['unchanged'], hook * 3)
         self.assertEqual(sections['chpwd'], hook + discovery)

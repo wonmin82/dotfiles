@@ -32,6 +32,26 @@ class RunnerPolicy(unittest.TestCase):
             with self.assertRaises(ValueError):
                 comparable_trace(raw, pid, expect_pid=True)
 
+    def test_mise_trace_accepts_only_the_two_guarded_queries(self):
+        from benchmark_zsh import comparable_trace
+
+        listing = ['/bin/mise', 'ls', '--current', '--installed', '--json']
+        generation = ['/bin/mise', 'completion', 'zsh']
+        parser = ['/bin/python3', '-I', '-S', '-c', 'parse']
+        marker = ['-- changed precmd']
+        baseline = [listing, parser, marker, generation]
+        expected = comparable_trace(baseline, '', expect_pid=False, baseline=True, mise='/bin/mise')
+        query, _, _, script = expected
+        self.assertEqual(query, ['/bin/mise', '--dry-run', *listing[1:]])
+        self.assertEqual(script, ['/bin/mise', '--dry-run', *generation[1:]])
+        for wrong in (listing, listing + ['--dry-run'], query[:2] + query[1:],
+                      query[:-1], ['/other/mise', *query[1:]]):
+            self.assertNotEqual(expected, [wrong, parser, marker, script])
+        for wrong in ([parser, query, marker, script], [query, marker, parser, script],
+                      [*expected, listing], [*expected, script], expected[:-1],
+                      [query, parser, marker, generation]):
+            self.assertNotEqual(expected, comparable_trace(wrong, '', expect_pid=False, mise='/bin/mise'))
+
     def test_ci_requires_a_success_for_each_named_native_case(self):
         class Fixture(unittest.TestCase):
             def test_pass(self):

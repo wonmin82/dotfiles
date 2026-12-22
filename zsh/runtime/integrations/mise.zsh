@@ -311,7 +311,9 @@ function __dotfiles_mise_run()
 		unverified="the mise executable $exe can no longer be verified as a trusted file before running mise $*"
 		return 1
 	fi
-	REPLY=$(ARGV0=$exe command "$REPLY" "$@" </dev/null 2>/dev/null)
+	# Only listing and completion generation use this helper. Offline
+	# mode alone still permits mise to process scheduled removals.
+	REPLY=$(ARGV0=$exe command "$REPLY" --dry-run "$@" </dev/null 2>/dev/null)
 }
 
 # Inspect generated command words without evaluating the hook's substitution.
@@ -328,8 +330,15 @@ function __dotfiles_mise_hook_path()
 
 function __dotfiles_mise_brew_link()
 {
-	[[ -L $1 ]] && __dotfiles_mise_trusted "$1" &&
-		[[ ${REPLY:h:h:h} == "${1:h:h}/Cellar/mise" && $REPLY == */bin/mise ]]
+	setopt localoptions extendedglob
+	local prefix=${1:h:h} repository cellar
+	[[ -L $1 ]] && __dotfiles_mise_trusted "$prefix/bin/brew" || return 1
+	repository=${REPLY:h:h}
+	[[ $repository == "$prefix"(|/Homebrew) ]] || return 1
+	cellar=$prefix/Cellar
+	[[ ! -d $repository/Cellar ]] || cellar=$repository/Cellar
+	[[ -z ${mise_brew[cellar]-} || $cellar == "$mise_brew[cellar]" ]] &&
+		__dotfiles_mise_trusted "$1" && [[ $REPLY == "$cellar"/mise/[^/]##/bin/mise ]]
 }
 
 # Evidence lives only in update-system. No account, config or process work
@@ -345,11 +354,14 @@ function __dotfiles_mise_before_brew()
 	hook=$REPLY
 	old=$mise_exe
 	[[ $hook != */Cellar/mise/* ]] || old=$hook
-	[[ ${old:h:h:h} == (/opt/homebrew|/usr/local)/Cellar/mise && $old == */bin/mise ]] || return 0
-	link=${old:h:h:h:h:h}/bin/mise
+	case $old in
+		(/opt/homebrew/*) link=/opt/homebrew/bin/mise ;;
+		(/usr/local/*) link=/usr/local/bin/mise ;;
+		(*) return 0 ;;
+	esac
 	__dotfiles_mise_brew_link "$link" && [[ $old == "$REPLY" &&
 		$hook == ("$old"|"$link") && $mise_exe == ("$old"|"$link") ]] || return 0
-	mise_brew=(old "$old" link "$link" wrapper "$functions[mise]" hook "$functions[_mise_hook]")
+	mise_brew=(old "$old" link "$link" cellar "${old%%/mise/*}" wrapper "$functions[mise]" hook "$functions[_mise_hook]")
 }
 
 function __dotfiles_mise_brew_notice()
@@ -1322,7 +1334,7 @@ function __dotfiles_mise_reasons()
 	fi
 	case $_dotfiles_mise[discovery] in
 		(partial) reply+=('some active installations could not be verified and were skipped') ;;
-		(failed) reply+=('mise ls --current --installed --json failed') ;;
+		(failed) reply+=('mise --dry-run ls --current --installed --json failed. Manual pages, Info files and completions may be missing. Check mise support and retry in a new shell.') ;;
 	esac
 	for record in "${_dotfiles_mise_installs[@]}"; do
 		fields=("${(@ps:\t:)record}")
@@ -1337,7 +1349,7 @@ function __dotfiles_mise_reasons()
 			__dotfiles_mise_self_state
 			case $REPLY in
 				(invalid*) reply+=("mise is mapped to ${${REPLY#invalid \(}%\)}, which is not defined, so mise has no completion") ;;
-				(failed) reply+=('mise completion zsh failed or printed unusable output, so mise has no completion') ;;
+				(failed) reply+=('mise --dry-run completion zsh failed or printed unusable output, so mise has no completion. Check mise support and retry with refresh-mise --force.') ;;
 				(blocked) reply+=('another _mise function exists, but nothing completes mise with it, so mise has no completion') ;;
 				(unmapped) reply+=('the _mise of dotfiles is not mapped to mise; the next reconciliation or refresh-mise maps it again') ;;
 			esac

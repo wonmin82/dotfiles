@@ -630,7 +630,8 @@ and proxy settings are not copied. Review native warnings even on status 0.
   installing mise, start a fresh session. Verification failures return 1.
   Native failures and interruptions stop the aggregate before themes
   and cleanup. Completed steps are not rolled back.
-- After Homebrew replacement, a shell pinned to the old Cellar file needs
+- During explicit updates the verified Homebrew repository Cellar takes
+  precedence over the prefix Cellar, including on Intel Macs. After replacement, a shell pinned to the old Cellar file needs
   a new session even if that file still exists. A verified replacement can
   be followed during the same `update-system`. If verification fails, check
   the installation and use `update-user` in a fresh shell to retry the user
@@ -941,7 +942,7 @@ directories of the tools that are currently active and installed:
 | GNU Info | `share/info`, `info` |
 | Zsh completion | `share/zsh/site-functions`, `share/zsh/vendor-completions`, `completions` |
 
-It asks `mise ls --current --installed --json` once for the active
+It asks `mise --dry-run ls --current --installed --json` once for the active
 installations and uses the result for all three resources. It parses the JSON
 with a trusted `jq` or, failing that, a trusted `python3` from the standard
 user, Homebrew or system directories on `PATH` (`~/.local/bin`,
@@ -1001,7 +1002,7 @@ Dotfiles never replaces an existing completion mapping or function, whether
 it comes from Zsh, a package manager, mise or you.
 
 - **mise:** without an existing completion, dotfiles registers `_mise`, which
-  runs `mise completion zsh` on first use. Only when the command succeeds and
+  runs `mise --dry-run completion zsh` on first use. Only when the command succeeds and
   its output starts with exactly `#compdef mise` and parses does it run like
   an autoloaded completion file, and it must then replace the bootstrap with
   the real `_mise` function. Aliases are off while the output is parsed, for
@@ -1268,9 +1269,25 @@ already uses the name.
 Supplemental mise commands run with `MISE_OFFLINE=true`,
 `MISE_AUTO_INSTALL=false` and `MISE_YES=false`, stdin from `/dev/null` and
 their output captured, so mise neither auto-installs, downloads, prompts nor
-trusts a project for them. Recent mise releases can still process overdue
-tool removals in the native prelude to either query. The query settings are
-local to these calls.
+trusts a project for them. A leading root `--dry-run` protects only the two
+supplemental calls from scheduled removals. Offline mode alone cannot do
+this. The calls can still read receipts, update metadata or caches, and
+perform internal migrations. In 2026.12.7 native cache pruning can precede
+the dry-run check. Version 2026.12.14 skips that pruning.
+
+Activation support is independent of these queries. The root option was
+absent in 2024.11.31 and declared in 2024.11.32. Its presence alone does
+not establish usable output. If either query fails, manual pages, Info
+files or completions may be missing. Dotfiles never retries without the
+flag. Check `mise-status`, update mise through its original manager if
+necessary and start a fresh shell.
+
+Native activation and hooks can process removals on 2026.8.15 through
+2026.9.0. Use 2026.9.1 or later for the native exclusion. Pressing Tab can
+still run native commands such as `mise ls -i` or `mise tasks --usage`
+that process overdue removals. Generating the script safely does not
+change the commands it runs. These protections do not cover direct use
+or real maintenance.
 
 A query run by a verified executable can fail, for example in a directory
 whose mise configuration is untrusted. Dotfiles then prints one diagnostic

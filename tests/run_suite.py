@@ -37,6 +37,9 @@ MISE_REGRESSIONS = (
     'test_zsh.ZshRegression.test_mise_global_keeps_dispatch_state',
     'test_zsh.ZshRegression.test_mise_homebrew_replacement',
     'test_themes.ThemeAssets.test_theme_python_path_order_and_failures',
+    'test_themes.ThemeAssets.test_theme_batch_results_and_private_channel',
+    'test_zsh.ZshRegression.test_theme_maintenance_preserves_required_failures_and_interruption',
+    'test_zsh.ZshRegression.test_mc_refresh_uses_identical_helper_arguments_for_both_commands',
 )
 OUTCOMES = ('started', 'passed', 'failures', 'errors', 'skips', 'expected', 'unexpected')
 

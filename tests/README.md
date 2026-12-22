@@ -78,8 +78,8 @@ The normal Ubuntu 2026.12.7 integration check remains separate.
 | T35, T41, T42 | Theme Python candidate, interruption, cache and SDK fixtures |
 | T36 | Required test IDs and negative runner cases in `test_run_suite.py` |
 
-T23 and T24 are separate follow-up work. Existing supplementary listing
-and completion invocations can process due removals.
+T23 and T24 cover startup and supplemental queries separately from native
+activation, Tab and explicit cleanup.
 
 From the repository root, validate installer, manifest, and test shell scripts
 with the same commands as CI.
@@ -352,8 +352,12 @@ Use `--mise absent` or `--mise shims` for absence and simulated shims.
 Use `--mise native --binary /absolute/path/to/mise` with a checksum-verified
 2026.12.14 standalone release for offline native activation with dummy tools.
 This copies the binary and uses isolated data and configuration directories.
-The trace prints the Zsh PID separately. Only the native hook's verified
-`--shell-pid` value can differ. Paths and other arguments must agree.
+The trace prints the Zsh PID separately. A comparison accepts verified
+`--shell-pid` differences and the single leading `--dry-run` added to
+installed-tool listing and completion generation. Paths, ordering, phases
+and other arguments must agree. On a Mac, use `--os macos` to run the
+macOS branch with a disposable Homebrew prefix and the system architecture
+probe. Keep the default Linux branch as a control.
 
 Add `--vivid /absolute/path/to/vivid` for missing, valid 8-bit and 24-bit,
 and corrupt data cases. The 24-bit case uses controlled terminfo data. The
@@ -366,8 +370,7 @@ sysopen rejecting `nonblock` within the installed Zsh.
 The command prints both commit SHAs, the host and Zsh versions, median and
 observed range in milliseconds, and absolute and relative differences. It installs the
 archived baseline and checked-out candidate into the same disposable HOME
-using the test harness. Both use a matching loader, a simulated generic Linux
-startup, and the same legacy mise and deferred uv/uvx fixtures. After four
+using the test harness. Both use a matching loader, the same OS branch and the same tool fixtures. After four
 warm-ups per revision, it interleaves 24 samples for each revision and cache
 condition. Warm samples reuse the completion dump. Cold samples remove the
 disposable dump before each run.

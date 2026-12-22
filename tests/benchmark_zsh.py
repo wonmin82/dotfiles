@@ -10,6 +10,7 @@ import shlex
 import shutil
 import statistics
 import subprocess
+import sys
 
 from support import ROOT
 from test_zsh import ZshRegression
@@ -43,11 +44,12 @@ fi
 ''' + COMPATIBILITY + r'''
 if [[ $1 == trace ]]; then
     print -r -- "$$" > "$HOME/zsh-pid"
+    exec 9>&2
     setopt xtrace
 fi
 typeset -F 9 start=$EPOCHREALTIME
 builtin source "$HOME/.zshenv"
-readonly _SYSENV_OS=linux _SYSENV_DIST=''
+readonly _SYSENV_OS=$TEST_BENCH_OS _SYSENV_DIST=''
 builtin source "$ZDOTDIR/.zshrc"
 (( $? == 0 )) || exit 70
 typeset -F 9 startup=$EPOCHREALTIME
@@ -72,6 +74,10 @@ if [[ $1 == trace ]]; then
     print -r -- '-- source startup again' >>| "$TEST_MISE_LOG"
     builtin source "$ZDOTDIR/.zshrc"
     (( $? == 0 )) || exit 71
+    if [[ $TEST_BENCH_MISE != absent ]]; then
+        print -r -- '-- first completion' >>| "$TEST_MISE_LOG"
+        _mise >/dev/null
+    fi
     unsetopt xtrace
 fi
 case $TEST_BENCH_MISE in
@@ -118,12 +124,17 @@ def summary(samples):
         yield statistics.median(values), (min(values), max(values)), p95
 
 
-def comparable_trace(trace, pid, *, expect_pid):
+QUERIES = (['ls', '--current', '--installed', '--json'], ['completion', 'zsh'])
+
+
+def comparable_trace(trace, pid, *, expect_pid, baseline=False, mise=None):
     """Normalize only the PID argument of a verified native hook invocation."""
     result = []
     for argv in trace:
         args = list(argv)
-        if args[1:2] == ['hook-env']:
+        if baseline and args[0] == mise and args[1:] in QUERIES:
+            args.insert(1, '--dry-run')
+        if args[1:2] == ['hook-env'] and (mise is None or args[0] == mise):
             indices = [i for i, word in enumerate(args) if word == '--shell-pid']
             if len(indices) != int(expect_pid):
                 raise ValueError(f'Unexpected shell PID options: {argv}')
@@ -150,19 +161,28 @@ def work_counts(fixture, result):
     }
     counts = {key: sum(bool(re.match(pattern, command)) for command in commands)
               for key, pattern in patterns.items()}
-    counts['external_commands'] = Counter((fixture.home / 'process-trace').read_text().splitlines())
+    counts['external_commands'] = Counter()
     counts['mise_and_deferred_work'] = fixture.mise_log.read_text().splitlines()
     # Keep argv boundaries and phase order from Zsh's execution trace.
     # The independently recorded PID never comes from a hook argument.
     counts['pid'] = (fixture.home / 'zsh-pid').read_text().strip()
     trace = counts['argv'] = []
     for line in result.stderr.splitlines():
+        if line.startswith('exec-json '):
+            argv = json.loads(line[10:])
+            counts['external_commands'][Path(argv[0]).name] += 1
+            trace.append(argv)
+            continue
         match = re.match(r'^\++ [^>]+> (.*)', line)
         if not match:
             continue
-        command = match[1].rsplit("> ", 1)[-1]
-        if command.startswith("print -r -- '-- "):
+        command = re.split(r'\++ [^> ]+:\d+> ', match[1])[-1]
+        if command.startswith('/usr/bin/'):
+            trace.append(shlex.split(command))
+        elif command.startswith("print -r -- '-- "):
             trace.append([command])
+        elif command.startswith("print -r -- 'mise <hook-env>'"):
+            trace.append(['mock hook-env'])
         elif command.startswith((f'{fixture.mise} ', 'ARGV0=', 'MISE_ACTIVATE_SHIMS=')):
             words = shlex.split(command)
             for i, word in enumerate(words):
@@ -176,6 +196,17 @@ def work_counts(fixture, result):
 def compare(fixture, baseline, args):
     fixture.setUp()
     fixture.isolate_startup()
+    fixture.env['TEST_BENCH_OS'] = args.os
+    if args.os == 'macos':
+        if platform.system() != 'Darwin':
+            raise ValueError('macOS branch measurements require macOS')
+        prefix = fixture.work / 'arm'
+        brew = prefix / 'bin/brew'
+        brew.parent.mkdir(parents=True)
+        brew.write_text(f'#!/bin/sh\necho "export HOMEBREW_PREFIX={prefix} HOMEBREW_REPOSITORY={prefix} '
+                        f'HOMEBREW_CELLAR={prefix}/Cellar"\n')
+        brew.chmod(0o755)
+        fixture.env['PATH'] += ':' + str(brew.parent)
     fixture.mise_fixture('legacy', startup=False)
     fixture.mise_parser(log=True)
     tool = fixture.mise_install('uv', '1.0', 'uv', 'uvx', man=False, info=False, completion=False)
@@ -217,6 +248,7 @@ def compare(fixture, baseline, args):
                 f'{name} = "{entries[0]["version"]}"\n' for name, entries in tools.items()))
             fixture.work = directory
             fixture.run_command([str(fixture.mise), 'trust', str(directory / 'mise.toml')])
+    fixture.work = project.parent
     startup_paths = fixture.shell_dir, fixture.home / '.zshenv'
     slots = {name: fixture.fixtures / name for name in ('baseline', 'candidate')}
     for slot in slots.values():
@@ -238,6 +270,13 @@ def compare(fixture, baseline, args):
     if not (fixture.shell_dir / styles).is_file():
         styles = '.zshrc'
     fixture.redirect_fixture_paths(styles, (('/etc/X11/rgb.txt', f'{fixture.etc}/X11/rgb.txt'),))
+    # Isolate the same Homebrew layout in the archived revision as in
+    # isolate_startup. Restore the actual macOS architecture probe in both.
+    brew_module = 'runtime/integrations/homebrew.zsh'
+    fixture.redirect_fixture_paths(brew_module, (('/opt/homebrew', str(fixture.work / 'arm')),
+                                                 ('/usr/local', str(fixture.work / 'intel'))))
+    candidate_brew = slots['candidate'] / fixture.shell_dir.name / brew_module
+    candidate_brew.write_text(candidate_brew.read_text().replace('$(uname -m)', '$(/usr/bin/uname -m)'))
     park('baseline')
 
     def sample(name, cold=False, trace=False, loader_path=None, expected='0'):
@@ -317,7 +356,7 @@ def compare(fixture, baseline, args):
         return paths
 
     version = fixture.run_command([fixture.zsh, '--version']).stdout.strip()
-    print(f'{platform.platform()} / {version} / {WARMUPS} warm-ups / {SAMPLES} samples per case', flush=True)
+    print(f'{platform.platform()} / {args.os} branch / {version} / {WARMUPS} warm-ups / {SAMPLES} samples per case', flush=True)
     if args.vivid:
         print(f"{fixture.run_command([str(vivid), '--version']).stdout.strip()} / "
               f"{len(scenarios['vivid-rgb'][1])} valid bytes / {len(scenarios['vivid-corrupt'][1])} corrupt bytes / "
@@ -368,18 +407,26 @@ def compare(fixture, baseline, args):
 
     # Count external commands in separate traced samples so the wrappers and
     # tracing stay out of the timing samples.
-    for command in ('cksum', 'cat', 'mkdir', 'uname', 'stty', 'ps', 'grep', 'wc'):
-        path = fixture.bin / command
-        if path.is_symlink():
-            executable = shlex.quote(str(path.readlink()))
-            fixture.mock_command(command, f'printf "%s\\n" {command} >> "$HOME/process-trace"\n'
-                                          f'exec {executable} "$@"')
+    # Emit complete argv to the same pipe as xtrace, including arguments
+    # containing newlines. Do not wrap mise itself or change its argv[0].
+    paths = [fixture.bin / name for name in ('cksum', 'cat', 'mkdir', 'uname', 'stty', 'ps', 'grep', 'wc')]
+    paths.extend([fixture.home / '.local/bin/python3', tool / 'bin/uv', tool / 'bin/uvx'])
+    if args.os == 'macos':
+        paths.append(brew)
+    for path in paths:
+        if not path.is_file():
+            continue
+        original = path.with_name(path.name + '.original')
+        path.rename(original)
+        path.write_text(f'#!{sys.executable} -IB\nimport json, os, sys\n'
+                        'os.write(9, ("\\nexec-json " + json.dumps(sys.argv) + "\\n").encode())\n'
+                        f'os.execv({str(original)!r}, sys.argv)\n')
+        path.chmod(0o755)
     for scenario in scenarios:
         prepare(scenario)
         for condition in conditions:
             counts = {}
             for name in slots:
-                (fixture.home / 'process-trace').unlink(missing_ok=True)
                 counts[name] = sample(name, cold=condition == 'cold', trace=True)
                 print(f'{scenario} {condition} {name} work: {json.dumps(counts[name], sort_keys=True)}',
                       flush=True)
@@ -388,7 +435,13 @@ def compare(fixture, baseline, args):
                 if args.mise != 'absent':
                     fixture.assertTrue(any(row[1:2] == ['hook-env'] for row in raw) or
                                        'mise <hook-env>' in counts[name]['mise_and_deferred_work'])
-                counts[name]['argv'] = comparable_trace(raw, pid, expect_pid=args.mise == 'native')
+                counts[name]['argv'] = comparable_trace(raw, pid, expect_pid=args.mise == 'native',
+                                                        baseline=name == 'baseline', mise=str(fixture.mise))
+                if name == 'baseline':
+                    changes = {'mise' + ''.join(f' <{arg}>' for arg in query) for query in QUERIES}
+                    counts[name]['mise_and_deferred_work'] = [
+                        row.replace('mise ', 'mise <--dry-run> ', 1) if row in changes else row
+                        for row in counts[name]['mise_and_deferred_work']]
             fixture.assertEqual(counts['baseline'], counts['candidate'])
             fixture.assertEqual(counts['candidate']['compinit'], 1)
             fixture.assertEqual(counts['candidate']['external_commands']['cksum'], 1)
@@ -399,6 +452,7 @@ def compare(fixture, baseline, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('baseline', help='the revision to compare with HEAD')
+    parser.add_argument('--os', choices=('linux', 'macos'), default='linux')
     parser.add_argument('--mise', choices=('legacy', 'absent', 'shims', 'native'), default='legacy')
     parser.add_argument('--binary', help='verified standalone mise 2026.12.14 for --mise native')
     parser.add_argument('--vivid', help='installed vivid binary for real-cache comparisons')

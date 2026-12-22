@@ -583,20 +583,20 @@ def backup_theme_config(home, path, data, original):
 
 def activate_atuin(home, modern, theme, payload):
     if 'ATUIN_THEME__NAME' in os.environ:
-        return 'ATUIN_THEME__NAME preserved'
+        return 'ATUIN_THEME__NAME preserved', False
     try:
         path = atuin_config_path(home, modern)
         with directory(path.parent) as parent:
             config, identity = read_file(parent, path.name, config=True)
     except (OSError, ThemeError) as error:
-        return f'configuration was not eligible for automatic selection ({error})'
+        return f'configuration was not eligible for automatic selection ({error})', False
     if config is None:
-        return 'configuration missing'
+        return 'configuration missing', False
     base = config[:-len(ATUIN_SELECTION)] if config.endswith(ATUIN_SELECTION) else config
     if hashlib.sha256(base).hexdigest() != ATUIN_CONFIG_DIGEST:
-        return 'existing user configuration preserved'
+        return 'existing user configuration preserved', False
     if base != config:
-        return 'managed theme already selected'
+        return 'managed theme already selected', False
 
     def prepare_replacement(original):
         location = backup_theme_config(home, path, config, original)
@@ -606,7 +606,7 @@ def activate_atuin(home, modern, theme, payload):
             raise ThemeError('active configuration path or verified theme changed')
 
     publish(path, base + ATUIN_SELECTION, replace_config=identity, before_replace=prepare_replacement)
-    return f'managed theme activated in {path}'
+    return f'managed theme activated in {path}', True
 
 
 def atuin_theme_family(version):
@@ -646,9 +646,10 @@ def refresh_atuin(args, home):
     result = publish(path, payload, atuin_owned)
     prepared = f'theme asset {result} {path}'
     try:
-        selection = activate_atuin(home, modern, path, payload)
+        selection, changed = activate_atuin(home, modern, path, payload)
     except (OSError, ThemeError) as error:
         raise ThemeError(f'{prepared}; configuration activation failed: {error}') from error
+    args.outcome = 'updated' if changed else result
     return f'{prepared}; {selection}'
 
 
@@ -810,7 +811,8 @@ def refresh_delta(args, themes):
         filter_ready = delta_accepts(args.tool, delta_arguments(data, True), True, env, temporary)
     path = themes / DELTA_FEATURE_PATH
     filter_status = 'filter sample verified' if filter_ready else 'filter retains its original behavior'
-    return f'{publish(path, data)} {path} ({filter_status})'
+    args.outcome = publish(path, data)
+    return f'{args.outcome} {path} ({filter_status})'
 
 
 MC_SKIN_KEYS = {
@@ -1046,7 +1048,7 @@ def mc_skin_unshadowed(path):
 
 def activate_mc(home, path, theme, payload, tool, system, verify_tool):
     if 'MC_SKIN' in os.environ:
-        return 'MC_SKIN selection preserved'
+        return 'MC_SKIN selection preserved', False
     try:
         with directory(path.parent) as parent:
             config, identity = read_file(parent, path.name, config=True)
@@ -1060,7 +1062,7 @@ def activate_mc(home, path, theme, payload, tool, system, verify_tool):
             raise Unsupported(f'effective MC system defaults could not be verified ({error})') from error
     updated = mc_skin_selection(defaults[0] if defaults else config, initialize=defaults is not None)
     if updated is None:
-        return 'existing skin selection preserved'
+        return 'existing skin selection preserved', False
     mc_closed(tool)
 
     def prepare_replacement(original):
@@ -1076,7 +1078,7 @@ def activate_mc(home, path, theme, payload, tool, system, verify_tool):
         mc_closed(tool)
 
     publish(path, updated, replace_config=identity, before_replace=prepare_replacement)
-    return f'managed skin activated in {path}'
+    return f'managed skin activated in {path}', True
 
 
 def refresh_mc(args, home):
@@ -1101,8 +1103,12 @@ def refresh_mc(args, home):
     verify_tool()
     status = publish(theme, payload, mc_owned, before_replace=verify_skin_destination)
     print(f'mc: skin {status} {theme}', flush=True)
+    args.outcome = status
     try:
-        return activate_mc(home, path, theme, payload, tool, system, verify_tool)
+        selection, changed = activate_mc(home, path, theme, payload, tool, system, verify_tool)
+        if changed:
+            args.outcome = 'updated'
+        return selection
     except Unsupported as error:
         return f'activation deferred: {error}'
     except (OSError, ValueError) as error:
@@ -1124,7 +1130,10 @@ def main():
     parser.add_argument('--rgb')
     parser.add_argument('--indexed')
     parser.add_argument('--install-atuin-config', help=argparse.SUPPRESS)
+    parser.add_argument('--batch', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.batch:
+        os.set_inheritable(3, False)
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, terminate)
     try:
@@ -1134,23 +1143,28 @@ def main():
         elif args.target == 'atuin':
             result = refresh_atuin(args, home)
         elif args.target == 'lscolors':
-            result = refresh_ls_colors(args, theme_data(home))
+            result = args.outcome = refresh_ls_colors(args, theme_data(home))
         elif args.target == 'mc':
             result = refresh_mc(args, home)
         elif args.target == 'iterm2':
             if not iterm_available(home):
                 raise Unsupported('an installed or running local iTerm2 could not be found')
             _, result = prepare_iterm(theme_data(home), args.curl, refresh=True)
+            args.outcome = result
         else:
             result = refresh_delta(args, theme_data(home))
     except Unsupported as error:
         if not args.install_atuin_config:
             print(f'{args.target}: skipped: {error}')
+        if args.batch:
+            os.write(3, b'skipped')
         return int(bool(args.install_atuin_config))
     except (ImportError, KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(f'{args.target}: refresh failed: {error}', file=sys.stderr)
         return 1
     print(f'{args.target}: {result}')
+    if args.batch:
+        os.write(3, args.outcome.encode('ascii'))
     return 0
 
 

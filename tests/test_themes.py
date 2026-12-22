@@ -74,6 +74,60 @@ cat "$TEST_ASSET"
 printf '\n%s' "${TEST_HTTP_STATUS:-200}"
 '''))
 
+    def test_theme_batch_results_and_private_channel(self):
+        zsh = shutil.which('zsh', path=os.defpath)
+        if not zsh:
+            self.skipTest('zsh unavailable')
+        for name in ('atuin', 'delta', 'mc', 'vivid'):
+            self.mock_command(name, 'exit 93')
+        helper = self.home / '.local/libexec/dotfiles/theme_assets.py'
+        helper.parent.mkdir(parents=True)
+        helper.touch()
+        self.mock_command('python3', r"""
+if [[ $2 == -c ]]; then echo ok; exit 0; fi
+echo "$3" >> "$HOME/calls"
+echo "$3: human output"
+[[ ${!#} == --batch ]] || exit 0
+case ${!3} in
+    missing) ;;
+    duplicate) printf updatedupdated >&3 ;;
+    partial) printf updated >&3; exit 49 ;;
+    [0-9]*) exit "${!3}" ;;
+    *) printf %s "${!3}" >&3 ;;
+esac
+""")
+        targets = ['iterm2', 'atuin', 'delta', 'mc', 'lscolors']
+        for outcomes, counts, rc in (
+            (['updated'] * 5, (5, 0, 0, 0), 0),
+            (['unchanged'] * 5, (0, 5, 0, 0), 0),
+            (['skipped'] * 5, (0, 0, 5, 0), 0),
+            (['updated', 'skipped', 'unchanged', 'partial', '11'], (1, 1, 1, 2), 1),
+            (['bogus', 'duplicate', 'missing', '48', '49'], (0, 0, 0, 5), 1),
+            (['unchanged', '130'], None, 130), (['updated', '143'], None, 143),
+        ):
+            with self.subTest(outcomes=outcomes):
+                self.env.update(zip(targets, outcomes))
+                (self.home / 'calls').write_text('')
+                result = self.run_command([zsh, '-dfc', r"""
+_SYSENV_OS=macos
+source "$1/terminal/colors.zsh"
+source "$1/commands/maintenance.zsh"
+exec 3>&1 4>&1
+setopt multios
+update-themes
+rc=$?
+[[ -o multios ]] || exit 80
+print three >&3
+print four >&4
+exit $rc
+""", 'themes', str(ROOT / 'zsh/runtime')], code=rc)
+                self.assertEqual((self.home / 'calls').read_text().splitlines(), targets[:len(outcomes)])
+                expected = [f'{target}: human output' for target in targets[:len(outcomes)]]
+                if counts:
+                    expected.append('update-themes: %d updated, %d unchanged, %d skipped, %d failed.' % counts)
+                self.assertEqual(result.stdout.splitlines(), [*expected, 'three', 'four'])
+                self.assertEqual(result.stderr.count('invalid theme refresh result'), 3 if 'bogus' in outcomes else 0)
+
     def test_theme_python_path_order_and_failures(self):
         zsh = shutil.which('zsh', path=os.defpath)
         if not zsh:
@@ -95,6 +149,7 @@ if [[ $2 == -c ]]; then
     if (( minor < $4 )); then echo old; else echo ok; fi
 else
     echo "$3 $minor"
+    [[ ${!#} != --batch ]] || printf unchanged >&3
     exit "${HELPER_STATUS:-0}"
 fi
 ''')
@@ -103,7 +158,7 @@ fi
         runtime = self.work / 'latest'
         runtime.symlink_to(candidates[10])
         excluded = []
-        for name in ('shims', 'linked', 'broken', 'missing', 'disabled'):
+        for name in ('shims', 'linked', 'broken', 'missing', 'disabled', 'dispatch'):
             directory = self.work / name
             directory.mkdir()
             excluded.append(directory)
@@ -117,6 +172,10 @@ fi
                 python.symlink_to('absent')
             elif name == 'disabled':
                 python.touch()
+            elif name == 'dispatch':
+                other = self.mock_command('mise.2026.12.14', 'exit 97')
+                python.symlink_to(other)
+                (directory / 'mc').symlink_to(other)
 
         def refresh(*dirs, target='', code=0):
             self.env['PATH'] = os.pathsep.join(map(str, [*excluded, *dirs, self.bin]))
@@ -129,10 +188,10 @@ update-themes "$@"
 ''', 'themes', str(ROOT / 'zsh/runtime'), *([target] if target else [])], code=code).stdout.splitlines()
 
         self.assertEqual(refresh(runtime, candidates[14]), [
-            'iterm2 10', 'atuin 14', 'delta 10', 'mc 10', 'lscolors 10', 'update-themes: 0 of 5 targets failed.'])
+            'iterm2 10', 'atuin 14', 'delta 10', 'mc 10', 'lscolors 10', 'update-themes: 0 updated, 5 unchanged, 0 skipped, 0 failed.'])
         self.assertEqual(refresh(candidates[8], candidates[9]), [
             'iterm2 9', 'atuin: skipped: installed Python 3.11+ unavailable',
-            'delta 9', 'mc 9', 'lscolors 9', 'update-themes: 0 of 5 targets failed.'])
+            'delta 9', 'mc 9', 'lscolors 9', 'update-themes: 0 updated, 4 unchanged, 1 skipped, 0 failed.'])
         self.assertEqual(refresh(candidates[14], runtime, target='mc'), ['mc 14'])
         runtime.unlink()
         self.assertEqual(refresh(runtime, candidates[9], target='mc'), ['mc 9'])

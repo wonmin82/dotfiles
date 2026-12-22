@@ -25,7 +25,7 @@ function __dotfiles_theme_tool()
 		[[ -f $tool && -x $tool ]] || continue
 		real=${tool:A}
 		[[ ${directory:A} != ${user_shims:A} && ${directory:A} != ${system_shims:A} &&
-		   $real != */shims/* && ${real:t} != mise(|-*) ]] || continue
+		   $real != */shims/* && ${real:t} != mise(|-*|.*) ]] || continue
 		[[ $real != "${2-}" && ( -z $mise || ! $real -ef $mise ) ]] || continue
 		# Only explicit theme maintenance supplies a Python minor version.
 		if [[ -n ${3-} ]]; then

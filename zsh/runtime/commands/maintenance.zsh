@@ -112,6 +112,8 @@ function __dotfiles_refresh_theme()
 	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true
 	local REPLY python curl='' git='' tool='' rgb indexed
 	local -a options
+	[[ ${2-} == batch ]] || local theme_outcome
+	theme_outcome=skipped
 	case $1 in
 		(lscolors)
 			if ! __dotfiles_theme_tool vivid; then
@@ -154,8 +156,22 @@ function __dotfiles_refresh_theme()
 		print -ru2 -- "$1: restore theme_assets.py with the Dotfiles installer."
 		return 1
 	}
-	command "$python" -IB "$HOME/.local/libexec/dotfiles/theme_assets.py" "$1" \
-		--tool "$tool" --curl "$curl" --git "$git" "${options[@]}"
+	local -a helper=("$python" -IB "$HOME/.local/libexec/dotfiles/theme_assets.py" "$1"
+		--tool "$tool" --curl "$curl" --git "$git" "${options[@]}")
+	if [[ ${2-} != batch ]]; then
+		command "${helper[@]}"
+		return $?
+	fi
+	# Preserve ordinary stdout on 4 while capturing only the helper's
+	# private token on 3. Limit both redirects to this invocation.
+	setopt localoptions nomultios
+	{
+		theme_outcome=$(exec "${helper[@]}" --batch 3>&1 >&4 4>&-) || return $?
+	} 4>&1
+	if [[ $theme_outcome != (updated|unchanged|skipped) ]]; then
+		print -ru2 -- "$1: invalid theme refresh result."
+		return 1
+	fi
 }
 
 function update-lscolors()
@@ -178,19 +194,24 @@ function update-themes()
 		return $?
 	fi
 
-	local target
-	local -i refresh_status failed=0
+	local target theme_outcome
+	local -i refresh_status updated=0 unchanged=0 skipped=0 failed=0
 	for target in iterm2 atuin delta mc lscolors; do
-		if [[ $target == lscolors ]]; then
-			update-lscolors && continue
+		theme_outcome=''
+		if __dotfiles_refresh_theme "$target" batch; then
+			case $theme_outcome in
+				(updated) (( ++updated )) ;;
+				(unchanged) (( ++unchanged )) ;;
+				(skipped) (( ++skipped )) ;;
+				(*) (( ++failed )) ;;
+			esac
 		else
-			__dotfiles_refresh_theme "$target" && continue
+			refresh_status=$?
+			(( refresh_status < 128 )) || return "$refresh_status"
+			(( ++failed ))
 		fi
-		refresh_status=$?
-		(( refresh_status < 128 )) || return "$refresh_status"
-		(( ++failed ))
 	done
-	print -r -- "update-themes: $failed of 5 targets failed."
+	print -r -- "update-themes: $updated updated, $unchanged unchanged, $skipped skipped, $failed failed."
 	(( failed == 0 ))
 }
 
@@ -211,7 +232,8 @@ if (( ! $+functions[clean-mise] && ! $+aliases[clean-mise] && ! $+galiases[clean
 				if (( $+functions[__dotfiles_mise_prune] )); then
 					__dotfiles_mise_prune "$@"
 				elif [[ -n ${DOTFILES_MISE_BIN-} ]] ||
-						(( $+commands[mise] || $+functions[mise] || $+aliases[mise] )); then
+						(( $+commands[mise] || $+functions[mise] || $+aliases[mise] || $+galiases[mise] )) ||
+						builtin whence -p mise >/dev/null; then
 					print -ru2 -- 'clean-mise: start a new Zsh session to load mise verification.'
 					return 1
 				else
@@ -235,7 +257,7 @@ function __dotfiles_update_mise()
 	shift
 	if [[ -z ${DOTFILES_MISE_BIN-} ]] &&
 			(( ! $+commands[mise] && ! $+functions[mise] && ! $+functions[_mise_hook] &&
-			   ! $+aliases[mise] && ! $+galiases[mise] )); then
+			   ! $+aliases[mise] && ! $+galiases[mise] )) && ! builtin whence -p mise >/dev/null; then
 		if [[ $mode == aggregate ]]; then
 			print -ru2 -- 'update-user: mise is unavailable. Skipping global tool updates.'
 			return 0
