@@ -7852,9 +7852,11 @@ source "$1/startup/zshenv.zsh"
 _SYSENV_OS=macos _SYSENV_DIST=''
 source "$1/runtime/commands/maintenance.zsh"
 source "$1/runtime/integrations/mise.zsh"
-[[ -n ${__MISE_DIFF-} && ! -e $2 && ! -e $3 ]] || exit 80
-/bin/mv "$HOME/seed" "$2" && /bin/cp "$HOME/pending" "$3" || exit 81
-[[ -x $2/bin/zig && $(<"$3") == $(<"$HOME/pending") ]] || exit 82
+# An absolute install path in a live process's argv protects it from pruning.
+due=$HOME/$2
+[[ -n ${__MISE_DIFF-} && ! -e $due && ! -e $3 ]] || exit 80
+/bin/mv "$HOME/seed" "$due" && /bin/cp "$HOME/pending" "$3" || exit 81
+[[ -x $due/bin/zig && $(<"$3") == $(<"$HOME/pending") ]] || exit 82
 shift 3
 XDG_CACHE_HOME=$HOME/Library/Caches update-mise "$@"
 '''
@@ -7864,7 +7866,7 @@ XDG_CACHE_HOME=$HOME/Library/Caches update-mise "$@"
             # Preview may use cached versions without running the backend.
             # Observe the whole invocation, restricted to this disposable UID.
             proc = self.start_command([*sandbox, '/bin/zsh', '-dfic', shell, 'fixture', str(ROOT / 'zsh'),
-                                       str(due), str(receipt), *args])
+                                       str(due.relative_to(home)), str(receipt), *args])
             processes = {}
             observed = set()
             deadline = time.monotonic() + 60
@@ -7931,7 +7933,7 @@ XDG_CACHE_HOME=$HOME/Library/Caches update-mise "$@"
                 due.rename(seed)
             else:
                 self.assertTrue((data / 'shims/dotfixture').samefile(mise))
-                self.assertFalse(due.exists())
+                self.assertFalse(due.exists(), (out, err, receipt.read_text()))
                 scheduled = {entry['install_path']: entry['remove_after']
                              for entry in json.loads(receipt.read_text())['entries'].values()}
                 self.assertNotIn(str(due), scheduled)
@@ -8220,9 +8222,10 @@ cp /bin/true "$ASDF_INSTALL_PATH/bin/{name}"''',
 __dotfiles_require_plugin_config() { return 0; }
 __dotfiles_check_plugin_maintenance() { return 0; }
 __dotfiles_manager_missing() { return 1; }
-update-plugins() { print plugins; }
-update-themes() { print themes; }
-clean-system() { print cleanup; }
+update-plugins() { print plugins >> "$HOME/steps"; }
+update-themes() { print themes >> "$HOME/steps"; }
+clean-system() { print cleanup >> "$HOME/steps"; }
+: >| "$HOME/steps"
 [[ ! -d $HOME/.vim_data/bundle ]] || exit 80
 [[ -z $2 ]] || export "$2"
 shift 2
@@ -8242,10 +8245,10 @@ exit "$rc"
                     _, boundary, after = log.partition(f'["rm", "-f", "{home}/sourced"]')
                     self.assertTrue(boundary, 'missing post-activation marker reset')
                     self.assertEqual((home / 'sourced').exists(), not setting, result.stdout)
-                    lines = result.stdout.splitlines()
-                    self.assertEqual(lines.count('plugins'), int(command == 'update-user'))
-                    for step in ('themes', 'cleanup'):
-                        self.assertEqual(lines.count(step), int(command == 'update-user' and not setting))
+                    steps = []
+                    if command == 'update-user':
+                        steps = ['plugins'] if setting else ['plugins', 'themes', 'cleanup']
+                    self.assertEqual((home / 'steps').read_text().splitlines(), steps, result.stdout)
                     if setting:
                         self.assertNotIn(f'execve("{mise}"', after)
                         key, value = setting.split('=')
