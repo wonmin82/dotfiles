@@ -450,15 +450,14 @@ def compare(fixture, baseline, args):
                     for path in set(paths.values()) if path.exists()}
 
         before = snapshot()
-        for _ in range(WARMUPS):
-            for name in slots:
-                sample(name)
         for condition in conditions:
             samples = {name: [] for name in slots}
-            for index in range(SAMPLES):
+            for index in range(WARMUPS + SAMPLES):
                 order = tuple(slots) if index % 2 == 0 else tuple(reversed(slots))
                 for name in order:
-                    samples[name].append(sample(name, cold=condition == 'cold'))
+                    measurement = sample(name, cold=condition == 'cold')
+                    if index >= WARMUPS:
+                        samples[name].append(measurement)
             for phase, base, candidate in zip(('startup', 'first_precmd', 'later_precmd', 'changed_precmd', 'cd_precmd'),
                                               summary(samples['baseline']), summary(samples['candidate'])):
                 delta = candidate[0] - base[0]

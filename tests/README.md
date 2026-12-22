@@ -398,9 +398,9 @@ sysopen rejecting `nonblock` within the installed Zsh.
 The command prints both commit SHAs, the host and Zsh versions, median and
 observed range in milliseconds, and absolute and relative differences. It installs the
 archived baseline and checked-out candidate into the same disposable HOME
-using the test harness. Both use a matching loader, the same OS branch and the same tool fixtures. After four
-warm-ups per revision, it interleaves 24 samples for each revision and cache
-condition. Warm samples reuse the completion dump. Cold samples remove the
+using the test harness. Both use a matching loader, the same OS branch and the same tool fixtures. For each cache
+condition it interleaves four warm-ups and then 24 measured samples per
+revision. Warm samples reuse the completion dump. Cold samples remove the
 disposable dump before each run.
 
 It reports the median, nearest-rank p95 and observed range for interactive
