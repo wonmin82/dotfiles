@@ -7,6 +7,7 @@ from pathlib import Path
 import platform
 import re
 import shlex
+import shutil
 import statistics
 import subprocess
 
@@ -40,37 +41,44 @@ if [[ -n ${TEST_BENCH_COLORS-} ]]; then
     }
 fi
 ''' + COMPATIBILITY + r'''
-[[ $1 != trace ]] || setopt xtrace
+if [[ $1 == trace ]]; then
+    print -r -- "$$" > "$HOME/zsh-pid"
+    setopt xtrace
+fi
 typeset -F 9 start=$EPOCHREALTIME
 builtin source "$HOME/.zshenv"
 readonly _SYSENV_OS=linux _SYSENV_DIST=''
 builtin source "$ZDOTDIR/.zshrc"
 (( $? == 0 )) || exit 70
 typeset -F 9 startup=$EPOCHREALTIME
-[[ $1 != trace ]] || print -r -- '-- first precmd' >> "$TEST_MISE_LOG"
+[[ $1 != trace ]] || print -r -- '-- first precmd' >>| "$TEST_MISE_LOG"
 prompt() { local hook; for hook in $precmd_functions; do $hook; done; }
 prompt
 typeset -F 9 first=$EPOCHREALTIME
-[[ $1 != trace ]] || print -r -- '-- later precmd' >> "$TEST_MISE_LOG"
+[[ $1 != trace ]] || print -r -- '-- later precmd' >>| "$TEST_MISE_LOG"
 for (( step=0; step<10; ++step )); do prompt; done
 typeset -F 9 later=$EPOCHREALTIME
-[[ $1 != trace ]] || print -r -- '-- changed precmd' >> "$TEST_MISE_LOG"
+[[ $1 != trace ]] || print -r -- '-- changed precmd' >>| "$TEST_MISE_LOG"
 typeset -F 9 change_start=$EPOCHREALTIME
 export MISE_ENV=benchmark
 prompt
 typeset -F 9 changed=$EPOCHREALTIME
-[[ $1 != trace ]] || print -r -- '-- directory transition' >> "$TEST_MISE_LOG"
+[[ $1 != trace ]] || print -r -- '-- directory transition' >>| "$TEST_MISE_LOG"
 typeset -F 9 cd_start=$EPOCHREALTIME
 builtin cd -- "$TEST_BENCH_NEXT_PROJECT" || exit 77
 prompt
 typeset -F 9 transitioned=$EPOCHREALTIME
 if [[ $1 == trace ]]; then
-    print -r -- '-- source startup again' >> "$TEST_MISE_LOG"
+    print -r -- '-- source startup again' >>| "$TEST_MISE_LOG"
     builtin source "$ZDOTDIR/.zshrc"
     (( $? == 0 )) || exit 71
     unsetopt xtrace
 fi
-[[ ${_comps[uv]} == _files && ${_comps[uvx]} == _files ]] || exit 72
+case $TEST_BENCH_MISE in
+    absent) (( ! ${+_dotfiles_mise} )) || exit 72 ;;
+    native|shims) [[ $_dotfiles_mise[discovery] == valid ]] || { mise-status >&2; exit 72; } ;;
+    legacy) [[ ${_comps[uv]} == _files && ${_comps[uvx]} == _files ]] || exit 72 ;;
+esac
 case ${TEST_BENCH_MODE-} in
     rgb) [[ $LS_COLORS == *";38;2;"* ]] || exit 73 ;;
     indexed) [[ $LS_COLORS == *";38;5;"* && $LS_COLORS != *";38;2;"* ]] || exit 74 ;;
@@ -110,6 +118,24 @@ def summary(samples):
         yield statistics.median(values), (min(values), max(values)), p95
 
 
+def comparable_trace(trace, pid, *, expect_pid):
+    """Normalize only the PID argument of a verified native hook invocation."""
+    result = []
+    for argv in trace:
+        args = list(argv)
+        if args[1:2] == ['hook-env']:
+            indices = [i for i, word in enumerate(args) if word == '--shell-pid']
+            if len(indices) != int(expect_pid):
+                raise ValueError(f'Unexpected shell PID options: {argv}')
+            if indices:
+                index = indices[0] + 1
+                if not pid.isdecimal() or int(pid) <= 0 or args[index:index + 1] != [pid]:
+                    raise ValueError(f'Unverified shell PID: {argv}')
+                args[index] = '<verified Zsh PID>'
+        result.append(args)
+    return result
+
+
 def work_counts(fixture, result):
     commands = [match[1] for line in result.stderr.splitlines()
                 if (match := re.match(r'^\+ [^>]+> (.*)', line))]
@@ -126,6 +152,23 @@ def work_counts(fixture, result):
               for key, pattern in patterns.items()}
     counts['external_commands'] = Counter((fixture.home / 'process-trace').read_text().splitlines())
     counts['mise_and_deferred_work'] = fixture.mise_log.read_text().splitlines()
+    # Keep argv boundaries and phase order from Zsh's execution trace.
+    # The independently recorded PID never comes from a hook argument.
+    counts['pid'] = (fixture.home / 'zsh-pid').read_text().strip()
+    trace = counts['argv'] = []
+    for line in result.stderr.splitlines():
+        match = re.match(r'^\++ [^>]+> (.*)', line)
+        if not match:
+            continue
+        command = match[1].rsplit("> ", 1)[-1]
+        if command.startswith("print -r -- '-- "):
+            trace.append([command])
+        elif command.startswith((f'{fixture.mise} ', 'ARGV0=', 'MISE_ACTIVATE_SHIMS=')):
+            words = shlex.split(command)
+            for i, word in enumerate(words):
+                if word == str(fixture.mise):
+                    trace.append(words[i:])
+                    break
     counts['precmd'], counts['chpwd'] = result.stdout.splitlines()[1:]
     return counts
 
@@ -146,6 +189,34 @@ def compare(fixture, baseline, args):
     populated_project = fixture.mise_project(fixture.work / 'populated', tool, *populated)
     next_project = fixture.mise_project(fixture.work / 'next project', next_tool, *populated)
     fixture.env['TEST_BENCH_NEXT_PROJECT'] = str(next_project)
+    fixture.env['TEST_BENCH_MISE'] = args.mise
+    if args.mise == 'absent':
+        fixture.mise.unlink()
+    elif args.mise == 'shims':
+        shims = fixture.mise_root / 'shims'
+        shims.mkdir()
+        for command in ('uv', 'uvx'):
+            (shims / command).symlink_to(fixture.mise)
+        for directory in (project, populated_project, next_project):
+            (directory / '.fixture-tools').write_text(f'{shims}\n')
+        fixture.env.update(MISE_DATA_DIR=str(fixture.mise_root), MISE_ACTIVATE_SHIMS='true', TEST_MISE_SHIMS='true')
+    elif args.mise == 'native':
+        if not args.binary:
+            raise ValueError('Supply a verified --binary for native measurements')
+        shutil.copy2(Path(args.binary).resolve(strict=True), fixture.mise)
+        system = fixture.root / 'system'
+        system.mkdir()
+        fixture.env.update(MISE_DATA_DIR=str(fixture.mise_root), MISE_STATE_DIR=str(fixture.root / 'state'),
+                           MISE_CONFIG_DIR=str(fixture.root / 'config'), MISE_CACHE_DIR=str(fixture.root / 'cache'),
+                           MISE_SYSTEM_CONFIG_DIR=str(system), MISE_SYSTEM_DATA_DIR=str(system),
+                           MISE_TMP_DIR=str(fixture.tmp), MISE_OFFLINE='true', MISE_AUTO_INSTALL='false',
+                           MISE_SELF_UPDATE_AUTO='false', MISE_YES='false')
+        for directory in (project, populated_project, next_project):
+            tools = json.loads((directory / '.fixture-json').read_text())
+            (directory / 'mise.toml').write_text('[tools]\n' + ''.join(
+                f'{name} = "{entries[0]["version"]}"\n' for name, entries in tools.items()))
+            fixture.work = directory
+            fixture.run_command([str(fixture.mise), 'trust', str(directory / 'mise.toml')])
     startup_paths = fixture.shell_dir, fixture.home / '.zshenv'
     slots = {name: fixture.fixtures / name for name in ('baseline', 'candidate')}
     for slot in slots.values():
@@ -312,6 +383,12 @@ def compare(fixture, baseline, args):
                 counts[name] = sample(name, cold=condition == 'cold', trace=True)
                 print(f'{scenario} {condition} {name} work: {json.dumps(counts[name], sort_keys=True)}',
                       flush=True)
+                pid = counts[name].pop('pid')
+                raw = counts[name]['argv']
+                if args.mise != 'absent':
+                    fixture.assertTrue(any(row[1:2] == ['hook-env'] for row in raw) or
+                                       'mise <hook-env>' in counts[name]['mise_and_deferred_work'])
+                counts[name]['argv'] = comparable_trace(raw, pid, expect_pid=args.mise == 'native')
             fixture.assertEqual(counts['baseline'], counts['candidate'])
             fixture.assertEqual(counts['candidate']['compinit'], 1)
             fixture.assertEqual(counts['candidate']['external_commands']['cksum'], 1)
@@ -322,6 +399,8 @@ def compare(fixture, baseline, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('baseline', help='the revision to compare with HEAD')
+    parser.add_argument('--mise', choices=('legacy', 'absent', 'shims', 'native'), default='legacy')
+    parser.add_argument('--binary', help='verified standalone mise 2026.12.14 for --mise native')
     parser.add_argument('--vivid', help='installed vivid binary for real-cache comparisons')
     parser.add_argument('--default-paths', action='store_true', help='use each revision’s default XDG paths')
     parser.add_argument('--compatibility', action='store_true', help='simulate sysopen rejecting nonblock')

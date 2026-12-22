@@ -74,6 +74,81 @@ cat "$TEST_ASSET"
 printf '\n%s' "${TEST_HTTP_STATUS:-200}"
 '''))
 
+    def test_theme_python_path_order_and_failures(self):
+        zsh = shutil.which('zsh', path=os.defpath)
+        if not zsh:
+            self.skipTest('zsh unavailable')
+        for name in ('atuin', 'mc', 'delta', 'vivid', 'mise'):
+            self.mock_command(name, 'exit 98')
+        helper = self.home / '.local/libexec/dotfiles/theme_assets.py'
+        helper.parent.mkdir(parents=True)
+        helper.touch()
+        candidates = {}
+        for minor in (8, 9, 10, 14):
+            directory = self.work / str(minor)
+            directory.mkdir()
+            python = directory / 'python3'
+            python.write_text(f'#!/bin/bash\nminor={minor}\n' + r'''
+[[ $1 == -IB ]] || exit 80
+if [[ $2 == -c ]]; then
+    if [[ $minor == 10 && -n ${ERROR-} ]]; then exit "$ERROR"; fi
+    if (( minor < $4 )); then echo old; else echo ok; fi
+else
+    echo "$3 $minor"
+    exit "${HELPER_STATUS:-0}"
+fi
+''')
+            python.chmod(0o755)
+            candidates[minor] = directory
+        runtime = self.work / 'latest'
+        runtime.symlink_to(candidates[10])
+        excluded = []
+        for name in ('shims', 'linked', 'broken', 'missing', 'disabled'):
+            directory = self.work / name
+            directory.mkdir()
+            excluded.append(directory)
+            python = directory / 'python3'
+            if name == 'shims':
+                python.write_text('#!/bin/sh\nexit 99\n')
+                python.chmod(0o755)
+            elif name == 'linked':
+                os.link(self.bin / 'mise', python)
+            elif name == 'broken':
+                python.symlink_to('absent')
+            elif name == 'disabled':
+                python.touch()
+
+        def refresh(*dirs, target='', code=0):
+            self.env['PATH'] = os.pathsep.join(map(str, [*excluded, *dirs, self.bin]))
+            return self.run_command([zsh, '-dfc', '''
+_SYSENV_OS=macos
+source "$1/terminal/colors.zsh"
+source "$1/commands/maintenance.zsh"
+shift
+update-themes "$@"
+''', 'themes', str(ROOT / 'zsh/runtime'), *([target] if target else [])], code=code).stdout.splitlines()
+
+        self.assertEqual(refresh(runtime, candidates[14]), [
+            'iterm2 10', 'atuin 14', 'delta 10', 'mc 10', 'lscolors 10', 'update-themes: 0 of 5 targets failed.'])
+        self.assertEqual(refresh(candidates[8], candidates[9]), [
+            'iterm2 9', 'atuin: skipped: installed Python 3.11+ unavailable',
+            'delta 9', 'mc 9', 'lscolors 9', 'update-themes: 0 of 5 targets failed.'])
+        self.assertEqual(refresh(candidates[14], runtime, target='mc'), ['mc 14'])
+        runtime.unlink()
+        self.assertEqual(refresh(runtime, candidates[9], target='mc'), ['mc 9'])
+        runtime.symlink_to(candidates[14])
+        self.assertEqual(refresh(runtime, candidates[9], target='mc'), ['mc 14'])
+        candidates[10].joinpath('python3').chmod(0o644)
+        self.assertEqual(refresh(candidates[10], runtime, target='mc'), ['mc 14'])
+        candidates[10].joinpath('python3').chmod(0o755)
+        for rc in (0, 11, 48, 130, 143):
+            self.env['ERROR'] = str(rc)
+            self.assertEqual(refresh(candidates[10], runtime, target='atuin', code=rc or 1), [])
+        del self.env['ERROR']
+        self.env['HELPER_STATUS'] = '49'
+        self.assertEqual(refresh(candidates[10], runtime, target='mc', code=49), ['mc 10'])
+
+
     def test_iterm_availability_checks_installation_before_ancestor_process(self):
         for bundle in (Path('/Applications/iTerm.app'), self.home / 'Applications/iTerm2.app'):
             with self.subTest(bundle=bundle), patch.object(sys, 'platform', 'darwin'), \

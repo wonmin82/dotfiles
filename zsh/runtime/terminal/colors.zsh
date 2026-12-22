@@ -14,7 +14,7 @@ function __dotfiles_truecolor()
 function __dotfiles_theme_tool()
 {
 	emulate -L zsh
-	local name=$1 directory tool real
+	local name=$1 directory tool real answer
 	local user_shims=${MISE_SHIMS_DIR:-${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/shims}
 	local system_shims=${MISE_SYSTEM_DATA_DIR:-/usr/local/share/mise}/shims
 	local mise=${_dotfiles_mise[exe]:-${commands[mise]-}}
@@ -27,10 +27,20 @@ function __dotfiles_theme_tool()
 		[[ ${directory:A} != ${user_shims:A} && ${directory:A} != ${system_shims:A} &&
 		   $real != */shims/* && ${real:t} != mise(|-*) ]] || continue
 		[[ $real != "${2-}" && ( -z $mise || ! $real -ef $mise ) ]] || continue
+		# Only explicit theme maintenance supplies a Python minor version.
+		if [[ -n ${3-} ]]; then
+			answer=$(command "$real" -IB -c 'import sys; print("ok" if sys.version_info >= (3, int(sys.argv[1])) else "old")' "$3") || return $?
+			case $answer in
+				(old) continue ;;
+				(ok) ;;
+				(*) print -ru2 -- 'update-themes: invalid Python version response.'; return 1 ;;
+			esac
+		fi
 		REPLY=$real
 		return 0
 	done
-	return 1
+	# A versioned search reports exhaustion with an empty REPLY.
+	[[ -n ${3-} ]]
 }
 
 function __dotfiles_ls_colors_pattern()

@@ -313,8 +313,15 @@ available. Record the native mise acceptance as a skip.
 Run this on an idle host from a clean checkout of the candidate:
 
 ```sh
-python3 -B tests/benchmark_zsh.py afbe02bc9cc22f1854c245929b2fdc1271e5cb38
+python3 -B tests/benchmark_zsh.py origin/main
 ```
+
+Use `--mise absent` or `--mise shims` for absence and simulated shims.
+Use `--mise native --binary /absolute/path/to/mise` with a checksum-verified
+2026.12.14 standalone release for offline native activation with dummy tools.
+This copies the binary and uses isolated data and configuration directories.
+The trace prints the Zsh PID separately. Only the native hook's verified
+`--shell-pid` value can differ. Paths and other arguments must agree.
 
 Add `--vivid /absolute/path/to/vivid` for missing, valid 8-bit and 24-bit,
 and corrupt data cases. The 24-bit case uses controlled terminfo data. The

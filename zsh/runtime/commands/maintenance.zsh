@@ -142,18 +142,14 @@ function __dotfiles_refresh_theme()
 			fi
 			;;
 	esac
-	if ! __dotfiles_theme_tool python3; then
-		print -r -- "$1: skipped: installed Python 3.9+ unavailable"
+	local minimum=9
+	[[ $1 != atuin ]] || minimum=11
+	__dotfiles_theme_tool python3 '' "$minimum" || return $?
+	if [[ -z $REPLY ]]; then
+		print -r -- "$1: skipped: installed Python 3.$minimum+ unavailable"
 		return 0
 	fi
 	python=$REPLY
-	local -i version_status=0
-	command "$python" -IB -c 'import sys; sys.exit(11 if sys.version_info < (3, 9) else 0)' || version_status=$?
-	if (( version_status == 11 )); then
-		print -r -- "$1: skipped: Python 3.9+ is required"
-		return 0
-	fi
-	(( ! version_status )) || return "$version_status"
 	[[ -r $HOME/.local/libexec/dotfiles/theme_assets.py ]] || {
 		print -ru2 -- "$1: restore theme_assets.py with the Dotfiles installer."
 		return 1
@@ -206,7 +202,7 @@ if (( ! $+functions[clean-mise] && ! $+aliases[clean-mise] && ! $+galiases[clean
 		case $#:${1-} in
 			(1:--help)
 				print -r -- "$usage"
-				print -r -- 'Preview or prune unused user-installed mise tool versions from the current directory.'
+				print -r -- 'Preview or prune unused user-installed tools here with mise 2026.12.14 or later.'
 				print -r -- 'Dry-run removes nothing and previews explicit prune candidates. A real run can'
 				print -r -- 'process other scheduled removals, including writable system installations, before'
 				print -r -- 'confirmation. Cancellation leaves those completed removals in place.'
@@ -231,6 +227,60 @@ if (( ! $+functions[clean-mise] && ! $+aliases[clean-mise] && ! $+galiases[clean
 	}
 fi
 
+# Keep the public command optional, even when the integration was not loaded.
+function __dotfiles_update_mise()
+{
+	emulate -L zsh
+	local mode=$1
+	shift
+	if [[ -z ${DOTFILES_MISE_BIN-} ]] &&
+			(( ! $+commands[mise] && ! $+functions[mise] && ! $+functions[_mise_hook] &&
+			   ! $+aliases[mise] && ! $+galiases[mise] )); then
+		if [[ $mode == aggregate ]]; then
+			print -ru2 -- 'update-user: mise is unavailable. Skipping global tool updates.'
+			return 0
+		fi
+		print -ru2 -- 'update-mise: mise is unavailable.'
+		return 1
+	fi
+	if (( ! $+functions[__dotfiles_mise_upgrade] )); then
+		print -ru2 -- 'update-mise: start a new Zsh session to load mise verification.'
+		return 1
+	fi
+	__dotfiles_mise_upgrade "$@"
+}
+
+if (( ! $+functions[update-mise] && ! $+aliases[update-mise] && ! $+galiases[update-mise] &&
+		! $+builtins[update-mise] && ! $+commands[update-mise] )); then
+	function update-mise()
+	{
+		emulate -L zsh
+		local usage=$'Usage: update-mise [--dry-run] [TOOL ...]\n       update-mise --help'
+		if [[ $# == 1 && $1 == --help ]]; then
+			print -r -- "$usage"
+			print -r -- 'Update standard global requests with mise 2026.12.14 or later. Use simple tool names.'
+			print -r -- 'Dry-run installs, replaces and removes nothing. It may omit scheduled removals'
+			print -r -- 'that can precede a real upgrade. Use mise directly for custom environments.'
+			return 0
+		fi
+		local LC_ALL=C tool MATCH MBEGIN MEND
+		local -A mise_brew=()
+		local -a options=()
+		if [[ ${1-} == --dry-run ]]; then
+			options=(--dry-run)
+			shift
+		fi
+		for tool in "$@"; do
+			if [[ ! $tool =~ '^[A-Za-z0-9][A-Za-z0-9._+-]*$' ]]; then
+				print -ru2 -- "$usage"
+				print -ru2 -- 'Use mise directly for version requests and backend selection.'
+				return 2
+			fi
+		done
+		__dotfiles_update_mise direct "${options[@]}" "$@"
+	}
+fi
+
 function update-user()
 {
 	if (( $# )); then
@@ -247,6 +297,10 @@ function update-user()
 	if [[ -d $HOME/.vim_data/bundle ]] && (( $+commands[vim] )); then
 		command vim "+try | call DeinUpdate() | catch | echomsg v:exception | cquit | endtry" "+qall" || return $?
 	fi
+	if [[ ${funcstack[2]-} != update-system ]]; then
+		local -A mise_brew=()
+	fi
+	__dotfiles_update_mise aggregate || return $?
 	local -i theme_status=0
 	update-themes >&2 || theme_status=$?
 	(( theme_status < 128 )) || return "$theme_status"
@@ -269,10 +323,21 @@ if [[ $_SYSENV_OS == macos || $_SYSENV_DIST == (ubuntu|synologydsm) ]]; then
 		fi
 		__dotfiles_require_plugin_config &&
 			__dotfiles_check_plugin_maintenance "${ZDOTDIR:-$HOME}/runtime/plugins/maintenance.zsh" || return $?
-		if (( $+functions[update-packages] )); then
-			update-packages "$@" || return $?
+		# Only this invocation can establish continuity across a brew upgrade.
+		local -A mise_brew=()
+		if [[ $_SYSENV_OS == macos ]] && (( $+functions[__dotfiles_mise_before_brew] )); then
+			__dotfiles_mise_before_brew
 		fi
-		update-user
+		{
+			if (( $+functions[update-packages] )); then
+				update-packages "$@" || return $?
+			fi
+			update-user
+		} always {
+			if [[ -n ${mise_brew[old]-} ]]; then
+				__dotfiles_mise_brew_notice
+			fi
+		}
 	}
 fi
 

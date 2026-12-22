@@ -125,7 +125,8 @@ function __dotfiles_mise_warn()
 
 # function: __dotfiles_mise_trusted
 # $1: path
-# Succeed when $1 is an absolute path to an executable regular file that only
+# $2: directory for a searchable PATH entry, otherwise an executable file
+# Succeed when $1 is an absolute path to the requested object that only
 # trusted users can change or redirect, and set REPLY to the file with links
 # resolved. The system must resolve $1 to that file, so a file used as a
 # directory, as in FILE/ or FILE/../NAME, fails. The path is then followed one
@@ -144,7 +145,12 @@ function __dotfiles_mise_trusted()
 	local -i links=0
 	local -a match target
 	REPLY=''
-	[[ $rest == /* && -f $rest && -x $rest ]] || return 1
+	[[ $rest == /* ]] || return 1
+	if [[ ${2-} == directory ]]; then
+		[[ -d $rest && -x $rest ]] || return 1
+	else
+		[[ -f $rest && -x $rest ]] || return 1
+	fi
 	while :; do
 		# entry exists and is no link.
 		match=($entry(N^u0U))
@@ -189,7 +195,11 @@ function __dotfiles_mise_trusted()
 			fi
 		done
 	done
-	[[ -f $entry && -x $entry ]] || return 1
+	if [[ ${2-} == directory ]]; then
+		[[ -d $entry && -x $entry ]] || return 1
+	else
+		[[ -f $entry && -x $entry ]] || return 1
+	fi
 	REPLY=$entry
 }
 
@@ -238,6 +248,8 @@ function __dotfiles_mise_resolve()
 			return 1
 		fi
 		exe=$found[1] source=activation
+	elif [[ ${1-} == replacement ]]; then
+		exe=$2 source=activation
 	fi
 	if [[ -n ${DOTFILES_MISE_BIN-} ]]; then
 		if ! __dotfiles_mise_trusted "$DOTFILES_MISE_BIN"; then
@@ -301,6 +313,254 @@ function __dotfiles_mise_run()
 	fi
 	REPLY=$(ARGV0=$exe command "$REPLY" "$@" </dev/null 2>/dev/null)
 }
+
+# Inspect generated command words without evaluating the hook's substitution.
+function __dotfiles_mise_hook_path()
+{
+	local body=${functions[_mise_hook]-}
+	local -a words
+	body=${body#*\$\(}
+	words=(${(z)${body%%\)*}})
+	[[ $words[1] != command ]] || shift words
+	[[ $words[2] == hook-env && ${(Q)words[1]} == /* ]] || return 1
+	REPLY=${(Q)words[1]}
+}
+
+function __dotfiles_mise_brew_link()
+{
+	[[ -L $1 ]] && __dotfiles_mise_trusted "$1" &&
+		[[ ${REPLY:h:h:h} == "${1:h:h}/Cellar/mise" && $REPLY == */bin/mise ]]
+}
+
+# Evidence lives only in update-system. No account, config or process work
+# before brew. A failed check must not become a PATH fallback after brew.
+function __dotfiles_mise_before_brew()
+{
+	emulate -L zsh
+	local REPLY mise_exe mise_source mise_note mise_warning old link hook
+	[[ ${functions[mise]-}${functions[_mise_hook]-} == */Cellar/mise/* ]] || return 0
+	mise_brew[invalid]=1
+	__dotfiles_mise_resolve activation || return 0
+	__dotfiles_mise_hook_path || return 0
+	hook=$REPLY
+	old=$mise_exe
+	[[ $hook != */Cellar/mise/* ]] || old=$hook
+	[[ ${old:h:h:h} == (/opt/homebrew|/usr/local)/Cellar/mise && $old == */bin/mise ]] || return 0
+	link=${old:h:h:h:h:h}/bin/mise
+	__dotfiles_mise_brew_link "$link" && [[ $old == "$REPLY" &&
+		$hook == ("$old"|"$link") && $mise_exe == ("$old"|"$link") ]] || return 0
+	mise_brew=(old "$old" link "$link" wrapper "$functions[mise]" hook "$functions[_mise_hook]")
+}
+
+function __dotfiles_mise_brew_notice()
+{
+	emulate -L zsh
+	local REPLY old=$mise_brew[old]
+	if __dotfiles_mise_brew_link "$mise_brew[link]" && [[ $REPLY != "$old" &&
+			( ${functions[mise]-} == *"$old"* || ${functions[_mise_hook]-} == *"$old"* ) ]]; then
+		print -ru2 -- 'update-system: Homebrew replaced mise. Start a new Zsh session to activate the updated executable.'
+	fi
+}
+
+function __dotfiles_mise_update_selection()
+{
+	(( ! $+aliases[mise] && ! $+galiases[mise] )) || return 1
+	if [[ -n ${mise_brew[invalid]-} ]]; then
+		return 1
+	elif [[ -n ${mise_brew[old]-} ]]; then
+		[[ ${functions[mise]-} == "$mise_brew[wrapper]" &&
+		   ${functions[_mise_hook]-} == "$mise_brew[hook]" ]] || return 1
+		__dotfiles_mise_brew_link "$mise_brew[link]" || return 1
+		__dotfiles_mise_resolve replacement "$mise_brew[link]"
+	elif (( $+functions[_mise_hook] )); then
+		__dotfiles_mise_resolve activation
+	else
+		(( ! $+functions[mise] )) && __dotfiles_mise_resolve
+	fi
+}
+
+# Ask the platform account database by effective UID. Neither USER nor a
+# named directory (which the shell can redefine) establishes that binding.
+function __dotfiles_mise_account()
+{
+	local REPLY record
+	local -a fields homes ids
+	if [[ $_SYSENV_OS == macos ]]; then
+		__dotfiles_mise_trusted /usr/bin/dscacheutil || return 1
+		record=$(exec -c /usr/bin/dscacheutil -q user -a uid "$EUID") || return $?
+		fields=("${(@f)record}")
+		homes=("${(@M)fields:#dir: *}")
+		ids=("${(@M)fields:#uid: *}")
+		[[ $#homes == 1 && $#ids == 1 && $ids[1] == "uid: $EUID" ]] || return 1
+		account_home=${homes[1]#dir: }
+	else
+		__dotfiles_mise_trusted /usr/bin/getent || return 1
+		record=$(exec -c /usr/bin/getent passwd "$EUID") || return $?
+		[[ $record != *$'\n'* ]] || return 1
+		fields=("${(@s.:.)record}")
+		[[ $#fields == 7 && $fields[3] == "$EUID" ]] || return 1
+		account_home=$fields[6]
+	fi
+	[[ $account_home == /* && $account_home != *[:[:cntrl:]]* &&
+	   $account_home == "$HOME" && -d $account_home && -x $account_home ]]
+}
+
+# Inspect only these exports, before adding any probe settings. Never
+# forward even an accepted value. Mise derives defaults from account_home.
+function __dotfiles_mise_admit()
+{
+	local key value cache=$account_home/.cache data=$account_home/.local/share/mise
+	[[ $_SYSENV_OS != macos ]] || cache=$account_home/Library/Caches
+	local -A standard=(
+		XDG_CONFIG_HOME "$account_home/.config" XDG_DATA_HOME "$account_home/.local/share"
+		XDG_STATE_HOME "$account_home/.local/state" XDG_CACHE_HOME "$cache"
+		MISE_CONFIG_DIR "$account_home/.config/mise" MISE_DATA_DIR "$data"
+		MISE_STATE_DIR "$account_home/.local/state/mise" MISE_CACHE_DIR "$cache/mise"
+		MISE_INSTALLS_DIR "$data/installs" MISE_INSTALL_STORE_DIR "$data/installs"
+		MISE_DOWNLOADS_DIR "$data/downloads" MISE_PLUGINS_DIR "$data/plugins"
+		MISE_GLOBAL_CONFIG_ROOT "$account_home" MISE_TILDE_HOME "$account_home"
+		MISE_SYSTEM_CONFIG_DIR /etc/mise MISE_SYSTEM_DIR /etc/mise
+		MISE_SYSTEM_DATA_DIR /usr/local/share/mise
+		CARGO_HOME "$account_home/.cargo" RUSTUP_HOME "$account_home/.rustup"
+	)
+	for key in ${(k)standard} \
+			MISE_GLOBAL_CONFIG_FILE MISE_CONFIG_FILE MISE_SYSTEM_CONFIG_FILE \
+			MISE_ENV MISE_PROFILE MISE_ENVIRONMENT MISE_AUTO_ENV MISE_ENV_CONF_D \
+			MISE_IGNORED_CONFIG_PATHS MISE_USE_TOML MISE_NO_CONFIG MISE_OFFLINE MISE_NO_HOOKS \
+			MISE_ENABLE_TOOLS MISE_DISABLE_TOOLS MISE_ENABLE_BACKENDS MISE_DISABLE_BACKENDS \
+			MISE_SAFE MISE_NO_ENV MISE_PARANOID \
+			MISE_SHIMS_DIR MISE_SYSTEM_SHIMS_DIR MISE_SYSTEM_INSTALLS_DIR MISE_SHARED_INSTALL_DIRS \
+			MISE_SYSTEM_PLUGINS_DIRS MISE_INSTALL_LAYOUT MISE_TMP_DIR MISE_UPGRADE_AUTO_PRUNE \
+			MISE_UPGRADE_PRUNE_AFTER MISE_PRUNE_EXCLUDE MISE_PRUNE_FORGET_UNUSED_AFTER \
+			MISE_CARGO_HOME MISE_RUSTUP_HOME MISE_MINIMUM_RELEASE_AGE MISE_MINIMUM_RELEASE_AGE_EXCLUDES \
+			MISE_INSTALL_BEFORE; do
+		[[ ${(tP)key} == *-export* ]] || continue
+		value=${(P)key}
+		if (( ${+standard[$key]} )); then
+			[[ -z $value || $value == "$standard[$key]"(|/) ]] && continue
+		else
+			case $key in
+				(MISE_GLOBAL_CONFIG_FILE|MISE_CONFIG_FILE|MISE_SYSTEM_CONFIG_FILE|MISE_TMP_DIR)
+					[[ -z $value ]] && continue ;;
+				(MISE_AUTO_ENV|MISE_ENV_CONF_D)
+					[[ ${(L)value} != (1|true|yes|y|on|0|false|no|n|off) ]] && continue ;;
+				(MISE_USE_TOML)
+					[[ ${(L)value} != (0|false|no|n|off) ]] && continue ;;
+				(MISE_NO_CONFIG|MISE_OFFLINE|MISE_NO_HOOKS|MISE_SAFE|MISE_NO_ENV)
+					[[ ${(L)value} != (1|true|yes|y|on) ]] && continue ;;
+				(MISE_PARANOID)
+					[[ ${(L)value} == (0|false|no|n|off) ]] && continue ;;
+			esac
+		fi
+		print -ru2 -- "update-mise: $key conflicts with the standard global environment."
+		print -ru2 -- 'Retry in a standard session or manage the custom environment directly with mise.'
+		return 1
+	done
+}
+
+function __dotfiles_mise_root()
+{
+	local file
+	local -i ERRNO
+	zmodload zsh/system || return 1
+	for file in /.miserc.toml /.miserc.local.toml; do
+		# -L uses lstat, including for dangling links. Require ENOENT.
+		ERRNO=0
+		if [[ -L $file ]] || [[ $errnos[$ERRNO] != ENOENT ]]; then
+			print -ru2 -- "update-mise: cannot confirm absence of $file. Check the root profile or use mise directly."
+			return 1
+		fi
+	done
+}
+
+# Build the standard PATH in the existing order. Do not let a colon in
+# a pathname introduce another entry or include a linked shim directory.
+function __dotfiles_mise_update_path()
+{
+	local directory REPLY
+	local -a reply
+	__dotfiles_path_order || return 1
+	for directory in "${reply[@]}"; do
+		[[ $directory == /* && $directory != *:* ]] || continue
+		__dotfiles_mise_trusted "$directory" directory || continue
+		[[ $REPLY != */shims && ! $REPLY -ef $account_home/.local/share/mise/shims &&
+		   ! $REPLY -ef /usr/local/share/mise/shims ]] || continue
+		standard_path+=("$directory")
+	done
+	(( $#standard_path ))
+}
+
+# Recheck the launch name and Linux current_exe(), and the first mise
+# that would be used for shims. With no hit mise uses its own executable.
+function __dotfiles_mise_target()
+{
+	local directory candidate mise_file
+	[[ ${mise_exe:t} == mise(|-*|.*) ]] || return 1
+	if [[ -n ${DOTFILES_MISE_BIN-} ]]; then
+		__dotfiles_mise_trusted "$DOTFILES_MISE_BIN" && [[ $REPLY -ef $mise_exe ]] || return 1
+	fi
+	if [[ $_SYSENV_OS == macos && $mise_exe == (/opt/homebrew|/usr/local)/bin/mise ]]; then
+		__dotfiles_mise_brew_link "$mise_exe" || return 1
+	fi
+	for directory in "${standard_path[@]}"; do
+		__dotfiles_mise_trusted "$directory" directory || return 1
+		candidate=$directory/mise
+		[[ -f $candidate && -x $candidate ]] || continue
+		__dotfiles_mise_trusted "$candidate" && [[ $candidate -ef $mise_exe ]] || return 1
+		break
+	done
+	__dotfiles_mise_trusted /usr/bin/env && __dotfiles_mise_identity "$mise_exe" resolve &&
+		[[ ${mise_file:t} == mise(|-*|.*) ]]
+}
+
+function __dotfiles_mise_upgrade()
+(
+	emulate -L zsh
+	local REPLY mise_exe mise_source mise_note mise_warning account_home identity version
+	local -a base
+	local -aU standard_path=()
+	local -i rc=0
+	if (( ${+__MISE_TOOL_UPDATE} )); then
+		print -ru2 -- 'update-mise: nested update refused. Retry outside the running mise update.'
+		return 1
+	fi
+	if ! __dotfiles_mise_update_selection; then
+		print -ru2 -- 'update-mise: cannot verify the launcher. Check activation, Homebrew links, DOTFILES_MISE_BIN and PATH.'
+		return 1
+	fi
+	__dotfiles_mise_account || rc=$?
+	(( rc < 128 )) || return "$rc"
+	if (( rc )); then
+		print -ru2 -- 'update-mise: cannot verify HOME for the effective account. Check the account database and start a standard session.'
+		return 1
+	fi
+	__dotfiles_mise_admit || return 1
+	builtin cd -q / || return 1
+	__dotfiles_mise_root || return 1
+	if ! __dotfiles_mise_update_path ||
+			[[ $mise_source == PATH && ${standard_path[(Ie)${mise_exe:h}]} == 0 ]] ||
+			! __dotfiles_mise_target; then
+		print -ru2 -- 'update-mise: cannot verify env, mise or the shim target. Check executable names, permissions and standard PATH order.'
+		return 1
+	fi
+	identity=$REPLY
+	base=("HOME=$account_home" "PATH=${(j.:.)standard_path}"
+		MISE_SELF_UPDATE_AUTO=false MISE_SYSTEM_DEPS=warn MISE_SYSTEM_PACKAGES_SUDO=false)
+	version=$(exec -c /usr/bin/env "${base[@]}" MISE_OFFLINE=true MISE_AUTO_INSTALL=false MISE_YES=false \
+		"$mise_exe" --version </dev/null) || rc=$?
+	(( rc < 128 )) || return "$rc"
+	version=${version%%[[:space:]]*}
+	autoload -Uz is-at-least
+	if (( rc )) || [[ $version != <->.<->.<-> ]] || ! is-at-least 2026.12.14 "$version"; then
+		print -ru2 -- 'update-mise: global upgrade requires mise 2026.12.14 or later. Update it with its original installation method.'
+		return 1
+	fi
+	if ! __dotfiles_mise_root || ! __dotfiles_mise_target || [[ $REPLY != "$identity" ]]; then
+		print -ru2 -- 'update-mise: the global target changed during verification. Check the installation and retry.'
+		return 1
+	fi
+	exec -c /usr/bin/env "${base[@]}" "$mise_exe" upgrade --global "$@"
+)
 
 # The subshell keeps MISE_CD and the safeguards local without changing CWD,
 # chpwd hooks or the state published by __dotfiles_mise_select.
@@ -1491,6 +1751,11 @@ function __dotfiles_mise_activate()
 		__dotfiles_mise_unverified startup \
 			"the mise executable $_dotfiles_mise[exe] can no longer be verified as a trusted file before running mise activate zsh"
 		return 1
+	fi
+	# macOS mise uses current_exe(), not argv[0], to generate both
+	# functions. Launch through the stable link just verified above.
+	if [[ $_SYSENV_OS == macos && $_dotfiles_mise[exe] == (/opt/homebrew|/usr/local)/bin/mise ]]; then
+		REPLY=$_dotfiles_mise[exe]
 	fi
 	if ! code=$(MISE_ACTIVATE_SHIMS=$shims ARGV0=$_dotfiles_mise[exe] command "$REPLY" activate zsh 2>/dev/null); then
 		_dotfiles_mise[activation]=failed _dotfiles_mise[result]='mise activate zsh failed'
