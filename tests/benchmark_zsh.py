@@ -36,12 +36,14 @@ TRACE = r'''
     # operand before expansion, without evaluating the command again.
     TRAPDEBUG() {
         setopt localoptions noxtrace extendedglob
-        [[ $ZSH_DEBUG_CMD == (*ARGV0=*|*mise*) ]] || return 0
+        [[ $ZSH_DEBUG_CMD == (*ARGV0=*|*mise*|*'command '*) ]] || return 0
         local -a words=("${(@z)ZSH_DEBUG_CMD}")
         local operand
-        local -i overridden=0 external=0
+        local -i overridden=0 external=0 scoped=0
+        [[ $words[1] != '!' ]] || shift words
         while [[ $words[1] == [a-zA-Z_][a-zA-Z0-9_]#=* ]]; do
             [[ $words[1] != ARGV0=* ]] || overridden=1
+            [[ $words[1] != PATH=* ]] || scoped=1
             shift words
         done
         if [[ $words[1] == command ]]; then
@@ -50,16 +52,21 @@ TRACE = r'''
             [[ $words[1] != -- ]] || shift words
         fi
         operand=${(Q)words[1]}
-        if (( ! overridden )); then
-            [[ $operand == mise && $words[2] != '()' ]] || return 0
-            (( external || ! $+functions[mise] )) || return 0
-        elif [[ $operand == '$'[a-zA-Z_][a-zA-Z0-9_]# ]]; then
+        if (( external || overridden )) && [[ $operand == '$'[a-zA-Z_][a-zA-Z0-9_]# ]]; then
             operand=${operand#\$}
             operand=${(P)operand}
         fi
-        # Use the shell's executable lookup even when a function shadows mise.
+        if (( ! overridden )); then
+            [[ $operand == mise && $words[2] != '()' ]] || return 0
+            (( external || ! $+functions[mise] )) || return 0
+        fi
+        # DEBUG runs before command-local assignments affect lookup.
         if [[ $operand == [a-zA-Z0-9_.-]## ]]; then
-            operand=${commands[$operand]-}
+            if (( scoped )); then
+                operand="command-local PATH for $operand"
+            else
+                operand=${commands[$operand]-}
+            fi
         fi
         print -ru9 -- "exec-target $operand"
     }

@@ -423,8 +423,11 @@ scratch suffix so the full cold-cache mv arguments can be compared verbatim.
 Fixture executables log their own argv on fd 9. Zsh xtrace supplies absolute
 calls and shell spellings. A DEBUG trap records the original command operand
 when ARGV0 masks the executable anywhere in the leading assignments.
-For PATH calls it distinguishes a mise function from the external command
-and records Zsh's executable lookup. Neither timing nor mise uses a wrapper.
+For PATH calls it distinguishes a mise function from the external command,
+including negated calls and simple command variables such as `command "$cmd"`.
+DEBUG sees the shell's PATH before command-local assignments take effect.
+For a traced lookup with a command-local PATH, comparison fails explicitly.
+Absolute targets remain usable. Neither timing nor mise uses a wrapper.
 
 The required ExecutionTrace test injects absolute commands, a PATH date
 and a changed executable with an identical display name into real Zsh.

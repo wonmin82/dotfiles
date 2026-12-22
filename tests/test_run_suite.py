@@ -201,7 +201,10 @@ exec "$@"
         true = '/bin/true' if Path('/bin/true').exists() else '/usr/bin/true'
         other = Path(true).with_name('false')
         self.assertTrue(other.is_file())
-        self.mise = self.mock_command('mise', 'echo invoked >&2')
+        # Independent markers survive the runtime queries' stderr redirection.
+        self.mise = self.mock_command('mise', 'echo invoked >&8')
+        alternate = self.mock_command(self.work / 'mise', 'echo alternate >&8')
+        self.env.update(OTHER=str(alternate.parent), ABSOLUTE_MISE=str(self.mise))
         self.mise_log = self.home / 'calls'
         self.mise_log.touch()
         recorded = record_commands(self, list(self.bin.iterdir()))
@@ -210,8 +213,8 @@ exec "$@"
         if options:
             print('Checking shell calls against host strace execve records', file=sys.stderr)
 
-        def collect(command, *, baseline=False, mise=str(self.mise), invoked=0):
-            script = "PS4='+ %N:%i> '\n" + TRACE + """
+        def collect(command, *, baseline=False, mise=str(self.mise), invoked=0, scoped=None):
+            script = "exec 8>&2\nPS4='+ %N:%i> '\n" + TRACE + """
 print -r -- '-- changed precmd' >/dev/null
 """ + command + """
 print -r -- '-- directory transition' >/dev/null
@@ -220,10 +223,7 @@ print -rl -- completed precmd chpwd
             self.log.unlink(missing_ok=True)
             result = self.run_command([*options, self.zsh, '-dfc', script])
             self.assertEqual(result.stderr.splitlines().count('invoked'), invoked)
-            raw = work_counts(self, result, recorded)
-            rows = raw['argv']
-            self.assertEqual(rows[0], ["print -r -- '-- changed precmd'"])
-            self.assertEqual(rows[-1], ["print -r -- '-- directory transition'"])
+            self.assertEqual(result.stderr.splitlines().count('alternate'), int(scoped is not None))
             if options:
                 calls = self.log.read_text()
                 self.assertIn(f'execve("{self.zsh}",', calls)
@@ -231,6 +231,13 @@ print -rl -- completed precmd chpwd
                 observed = [(exe, json.loads(args)) for exe, args in
                             re.findall(r'execve\("([^"]+)", (\[.*?\]),', calls)
                             if exe != self.zsh and not exe.startswith(f'{self.fixtures}/exec-')]
+                if scoped is not None:
+                    self.assertEqual(observed, [(str(alternate), ['mise', *scoped.split()])], calls)
+            raw = work_counts(self, result, recorded)
+            rows = raw['argv']
+            self.assertEqual(rows[0], ["print -r -- '-- changed precmd'"])
+            self.assertEqual(rows[-1], ["print -r -- '-- directory transition'"])
+            if options:
                 self.assertEqual(observed, [(row[0], row[1:]) for row in rows[1:-1]], calls)
             return comparable_trace(rows, raw['pid'], baseline=baseline, expect_pid=False, mise=mise)
 
@@ -253,10 +260,24 @@ print -rl -- completed precmd chpwd
                 bare = collect(command, invoked=1)
                 self.assertEqual(bare[1:-1], [[path, 'mise', *query.split()]])
                 self.assertNotEqual(control, bare)
+                self.assertEqual(bare, collect(f'if ! {command}; then exit 71; fi', invoked=1))
+                guarded = query if query == '--version' else f'--dry-run {query}'
+                with self.assertRaisesRegex(ValueError, 'command-local PATH'):
+                    collect(f'PATH=$OTHER command mise {guarded}', scoped=guarded)
                 if query != '--version':
                     reference = collect(command, baseline=True, invoked=1)
                     self.assertNotEqual(reference, bare)
                     self.assertEqual(reference, collect(f'command mise --dry-run {query}', invoked=1))
+        for command in ('a=1 PATH=$OTHER b=2 command mise --version',
+                        'PATH=$OTHER ARGV0=mise command mise --version',
+                        'if ! PATH=$OTHER command mise --version; then exit 71; fi'):
+            with self.subTest(command=command), self.assertRaisesRegex(ValueError, 'command-local PATH'):
+                collect(command, scoped='--version')
+        absolute = collect('PATH=$OTHER command "$ABSOLUTE_MISE" --version', invoked=1)
+        self.assertEqual(absolute[1:-1], [[path, path, '--version']])
+        argument = collect('command mise example PATH=ignored', invoked=1)
+        self.assertEqual(argument[1:-1], [[path, 'mise', 'example', 'PATH=ignored']])
+        self.assertEqual(control, collect("print -r -- 'mise' 'ARGV0=/bin/true' '!' >/dev/null"))
         self.assertEqual(collect(f'{path} --version', invoked=1)[1:-1], [[path, path, '--version']])
         self.assertEqual(control, collect('mise() { :; }; mise --version; print mise ARGV0=ignored >/dev/null'))
         nested = collect('mise() { command mise "$@"; }; mise "two words" ARGV0=arg', invoked=1)
@@ -264,6 +285,24 @@ print -rl -- completed precmd chpwd
         repeated = collect('command mise --version; command mise completion zsh; command mise --version', invoked=3)
         probe = [path, 'mise', '--version']
         self.assertEqual(repeated[1:-1], [probe, [path, 'mise', 'completion', 'zsh'], probe])
+        for command in ('cmd=mise; command "$cmd" --version', 'if ! command -- mise --version; then exit 71; fi',
+                        'mise() { command mise "$@"; }; mise --version'):
+            with self.subTest(command=command):
+                self.assertEqual(collect(command, invoked=1)[1:-1], [probe])
+
+        # Exercise the actual nested query and activation shapes with a distinct argv[0].
+        setup = f'exe=mise; REPLY=$ABSOLUTE_MISE; set -- {args}; '
+        query = 'REPLY=$(ARGV0=$exe command "$REPLY" "$@" </dev/null 2>/dev/null)'
+        reference = collect(setup + query, baseline=True, invoked=1)
+        self.assertEqual(reference[1:-1], [[path, 'mise', '--dry-run', *args.split()]])
+        self.assertEqual(reference, collect(setup + query.replace('"$@"', '--dry-run "$@"'), invoked=1))
+        activation = collect(setup + '''
+typeset -A _dotfiles_mise=(exe mise)
+shims=1
+if ! code=$(MISE_ACTIVATE_SHIMS=$shims ARGV0=$_dotfiles_mise[exe] command "$REPLY" activate zsh 2>/dev/null); then
+    exit 72
+fi''', invoked=1)
+        self.assertEqual(activation[1:-1], [[path, 'mise', 'activate', 'zsh']])
         with self.assertRaisesRegex(ValueError, 'Unresolved external target'):
             collect('path=(); command mise --version')
         for assignments in ('', 'a=1 b=2 '):
@@ -274,6 +313,8 @@ print -rl -- completed precmd chpwd
             self.assertEqual(changed[1][1:], reference[1][1:])
             self.assertEqual(changed[1][0], str(other))
             self.assertNotEqual(reference, changed)
+            conditional = f'if ! {prefix} {other} --dry-run {args}; then :; else exit 73; fi'
+            self.assertEqual(collect(conditional, mise=true), changed)
 
 
 class ParallelRunner(IsolatedTest):
