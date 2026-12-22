@@ -56,7 +56,10 @@ Both host jobs require separate protected listing, completion generation,
 startup and actual Tab tests. These seed overdue removals before activation
 and compare each query with an independent unprotected control under the
 same setup. Check files, receipts and discovery before the first prompt,
-after it and after three ordinary prompts. A generated completer can
+after it and after three ordinary prompts. Each bare control must also expose
+an ignored tracked config in the debug log and run both uninstall hooks.
+The guarded queries and startup must leave all three signals absent.
+A generated completer can
 run native commands which still process removals. See the version limits in
 [the Zsh guide](../zsh/README.md).
 
@@ -196,7 +199,9 @@ without GNU `info`. The fixture's own completion registration stands in for
 mise's, so native completions are verified only with the fixture.
 The hook recovery fixture uses a private tmux PTY to exercise real `precmd`
 and `chpwd` dispatch. It records the current dispatch and the next one after
-same-executable reactivation and equal-length reordering. The real mise
+same-executable reactivation and equal-length reordering. Two shells on one
+private server compare the next prompts and directory changes with and
+without maintenance for all four event layouts. The real mise
 acceptance check also reactivates in the private terminal and checks paths,
 completions and hook placement before any manual refresh.
 The fixture also covers repair of the other event in both directions and an
@@ -417,10 +422,15 @@ comparison. In trace runs only, the stock Zsh compdump uses a fixed private
 scratch suffix so the full cold-cache mv arguments can be compared verbatim.
 Fixture executables log their own argv on fd 9. Zsh xtrace supplies absolute
 calls and shell spellings. A DEBUG trap records the original command operand
-when ARGV0 masks the executable. Neither timing nor mise uses a wrapper.
+when ARGV0 masks the executable anywhere in the leading assignments.
+For PATH calls it distinguishes a mise function from the external command
+and records Zsh's executable lookup. Neither timing nor mise uses a wrapper.
 
 The required ExecutionTrace test injects absolute commands, a PATH date
 and a changed executable with an identical display name into real Zsh.
-It cross-checks execve on Linux when strace is available. On macOS the
+It also checks PATH probes and both unguarded mise queries. Linux hosts
+probe strace once before checking execve. Only absence or an explicit
+ptrace denial disables this cross-check. The shell controls still run.
+The disposable Linux global test always requires strace. On macOS the
 trace covers observed shell calls and the instrumented fixture paths.
 It is not a system-wide trace of all descendants or arbitrary shell syntax.

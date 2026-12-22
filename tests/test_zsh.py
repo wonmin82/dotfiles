@@ -3828,6 +3828,10 @@ export TEST_MISE_VERSION=2026.12.14
 snapshot() {
     typeset -p precmd_functions chpwd_functions _dotfiles_mise _dotfiles_mise_layout \
         _dotfiles_mise_warned _dotfiles_mise_comps _dotfiles_mise_installs _comps
+    local name
+    for name in __dotfiles_mise_before __dotfiles_mise_after; do
+        print -r -- "$name ${+functions[$name]} ${functions[$name]-}"
+    done
     print -rl -- "$PATH" "$MANPATH" "$INFOPATH" "$functions[mise]" "${(@kv)functions[(I)_mise_hook*]}"
 }
 check_command() {
@@ -3859,6 +3863,18 @@ exercise() {
     def test_mise_global_keeps_dispatch_state(self):
         setup = self.maintenance_during_dispatch()
         result = self.run_command([self.zsh, '-dic', setup + r'''
+# Changing only a function must be observable with unchanged arrays.
+mutate() { functions[$1]=$2; }
+for name in __dotfiles_mise_before __dotfiles_mise_after _mise_hook_precmd; do
+    saved_body=$functions[$name]
+    check_command 0 mutate "$name" 'print changed' 2>/dev/null
+    [[ $? == 71 ]] || exit 72
+    check_command 0 unfunction "$name" 2>/dev/null
+    [[ $? == 71 ]] || exit 73
+    check_command 0 mutate "$name" '' 2>/dev/null
+    [[ $? == 71 ]] || exit 74
+    functions[$name]=$saved_body
+done
 for event in healthy precmd chpwd neither; do
     case $event in
         precmd) saved=("$chpwd_functions[@]"); chpwd_functions=() ;;
@@ -3873,6 +3889,90 @@ done
             self.assertTrue(line.startswith('clean-mise: mise may process scheduled removals'), line)
         self.assertEqual(len(self.mise_calls('hook-env')), 1)
         self.assertEqual(len(self.mise_calls('ls')), 1)
+
+        # Run the same dispatches with and without maintenance. Each line
+        # ends at a real prompt. Only cd drives the directory callbacks.
+        self.mise_parser(log=True)
+        one, two = (self.mise_install('zig', v) for v in ('1.0', '2.0'))
+        self.work = self.mise_project(self.work / 'one', one)
+        second = self.mise_project(self.work.parent / 'two', two)
+        self.env.update(TEST_ONE=str(self.work), TEST_TWO=str(second))
+        script = self.home / 'follow.zsh'
+        script.write_text(setup + r'''
+record() { print -r -- "$*" >> "$TEST_MISE_LOG"; }
+left() { record left; }
+right() { record right; }
+observe() {
+    record "$1 $PWD $PATH $MANPATH $INFOPATH ${_comps[zig]-none} ${functions_source[_zig]-none}"
+    typeset -p precmd_functions chpwd_functions _dotfiles_mise_layout _dotfiles_mise >> "$TEST_MISE_LOG"
+}
+step() {
+    local event=$1 rc=$2
+    shift 2
+    precmd_functions=(left right)
+    chpwd_functions=(left right)
+    [[ $event != (healthy|precmd) ]] ||
+        precmd_functions=(left __dotfiles_mise_before _mise_hook_precmd __dotfiles_mise_after right)
+    [[ $event != (healthy|chpwd) ]] ||
+        chpwd_functions=(left __dotfiles_mise_before _mise_hook_chpwd __dotfiles_mise_after right)
+    record "start $event $rc $*"
+    if [[ $arm == maintenance ]]; then
+        print $rc >| "$HOME/result"
+        TEST_MISE_PRUNE_STATUS=$rc check_command "$rc" "$@" >/dev/null || record failed
+    fi
+    record returned
+}
+move() {
+    observe prompt
+    if [[ $PWD == "$TEST_ONE" ]]; then
+        builtin cd "$TEST_TWO" || record failed
+    else
+        builtin cd "$TEST_ONE" || record failed
+    fi
+    observe moved
+}
+record "pid $$"
+''')
+        batches = []
+        for event in ('healthy', 'precmd', 'chpwd', 'neither'):
+            for tool in ('update-mise', 'clean-mise'):
+                commands = []
+                for rc, option in ((0, ' --help'), (0, ' --dry-run'), (0, ''), (37, ''), (130, ''), (143, '')):
+                    commands.extend([f'step {event} {rc} {tool}{option}', 'move', 'observe settled'])
+                batches.append(commands)
+        tmux = self.tmux_server('follow')
+
+        def play(arm):
+            self.mise_log.write_text('')
+            self.run_command(tmux + ['new-session', '-d', '-s', arm, '-x', '160', '-y', '35', self.zsh, '-d'])
+            start = f'arm={arm}; source "$HOME/follow.zsh"'
+            for index, lines in enumerate([[start], *batches]):
+                marker = f'{arm}-{index}>'
+                keys = '\r'.join([*lines, f"PS1='{marker} '"])
+                self.run_command(tmux + ['send-keys', '-t', arm, '-l', keys])
+                self.run_command(tmux + ['send-keys', '-t', arm, 'Enter'])
+                self.tmux_wait(tmux, arm, '\n' + marker)
+            calls = self.mise_calls()
+            self.assertEqual(calls.count('failed'), 0, arm)
+            self.assertEqual(calls.count('returned'), 48)
+            for stage in ('prompt ', 'moved ', 'settled '):
+                self.assertEqual(sum(line.startswith(stage) for line in calls), 48, stage)
+            # Three prompts and one cd per case, plus a prompt per batch marker.
+            callbacks = [line for line in calls if line in ('left', 'right')]
+            self.assertEqual(callbacks, ['left', 'right'] * (4 * 48 + len(batches)))
+            pid, = [line.split()[1] for line in calls if line.startswith('pid ')]
+            return [line.replace(f'<--shell-pid> <{pid}>', '<--shell-pid> <shell>') for line in calls
+                    if not line.startswith(('pid ', 'native ', 'mise <--version>', 'mise <prune>'))]
+
+        control = play('control')
+        actual = play('maintenance')
+        self.assertEqual(len(control), len(actual))
+        for index, (expected, observed) in enumerate(zip(control, actual)):
+            self.assertEqual(expected, observed, index)
+        self.assertEqual(self.mise_calls().count('native <upgrade> <--global> <--dry-run>'), 4)
+        self.assertEqual(self.mise_calls('prune').count('mise <prune> <--tools> <--dry-run>'), 4)
+        self.assertEqual(self.mise_calls().count('native <upgrade> <--global>'), 16)
+        self.assertEqual(self.mise_calls('prune').count('mise <prune> <--tools>'), 16)
 
     def test_mise_global_cli_and_verification(self):
         setup = self.mise_update_fixture()
@@ -7080,9 +7180,36 @@ cd "$1"; prompt; show back
             (active / name).mkdir(parents=True)
         (active / 'share/zsh/site-functions/_zig').write_text('#compdef zig\n_arguments --fixture\n')
         (config.parent / 'mise.lock').write_text('# fixture\n')
+        # Only a tracked-config scan sees this file outside the project.
+        ignored = self.root / 'prune-sentinel/mise.toml'
+        ignored.parent.mkdir()
+        ignored.touch()
+        tracked = receipt.parent / 'tracked-configs'
+        self.assertEqual(tracked.resolve(strict=True), tracked)
+        link = tracked / 'prune-sentinel'
+        link.symlink_to(ignored)
+        self.assertEqual(link.resolve(strict=True), ignored)
+        # Global hooks are trusted and run from this fixture's home.
+        config.write_text(config.read_text() + '''[hooks]
+preuninstall = 'pwd >> "$HOME/preuninstall"'
+postuninstall = 'pwd >> "$HOME/postuninstall"'
+''')
         log = self.root / 'native.log'
-        self.env.update(MISE_LOG_FILE=str(log), MISE_LOG_LEVEL='debug')
+        self.env.update(MISE_LOG_FILE=str(log), MISE_LOG_LEVEL='debug',
+                        MISE_IGNORED_CONFIG_PATHS=str(ignored))
+        for hook in ('preuninstall', 'postuninstall'):
+            self.assertFalse(os.path.lexists(self.home / hook))
         return mise, data, system, active, overdue, receipt, reservation, config, log
+
+    def check_pruning(self, trace, *, expected):
+        signal = 'skipping ignored tracked config: ' + self.env['MISE_IGNORED_CONFIG_PATHS']
+        self.assertEqual(signal in trace, expected, signal)
+        for hook in ('preuninstall', 'postuninstall'):
+            marker = self.home / hook
+            self.assertEqual(marker.resolve(), marker)
+            self.assertEqual(marker.exists(), expected, hook)
+            if expected:
+                self.assertEqual(set(marker.read_text().splitlines()), {str(self.home)})
 
     def test_mise_native_startup_and_protected_queries(self):
         mise, data, system, active, overdue, receipt, reservation, config, log = self.query_fixture()
@@ -7103,8 +7230,9 @@ cd "$1"; prompt; show back
         for args, output in zip(queries, (listing, script)):
             self.assertEqual(protected(args), output)
             self.assertEqual(snapshot(), before)
+        self.check_pruning(log.read_text(), expected=False)
         log.write_text('')
-        self.env.update(TEST_RECEIPT=str(receipt), TEST_RESERVED=reservation,
+        self.env.update(TEST_QUERY_CONFIG=config.read_text().rstrip(), TEST_RECEIPT=str(receipt), TEST_RESERVED=reservation,
                         TEST_DUE_USER=str(overdue[0]), TEST_DUE_SYSTEM=str(overdue[1]))
         # T23. The receipt already exists at activation. Capture each
         # boundary without calling mise to inspect its own state.
@@ -7113,7 +7241,8 @@ check() {
     [[ -x $TEST_DUE_USER/bin/zig && -x $TEST_DUE_SYSTEM/bin/zig &&
        $(<"$TEST_RECEIPT") == "$TEST_RESERVED" && -x $MISE_DATA_DIR/installs/zig/0.1.0/bin/zig &&
        $(<"$MISE_CONFIG_DIR/mise.lock") == '# fixture' &&
-       $(<"$MISE_GLOBAL_CONFIG_FILE") == $'[tools]\nzig = "0.1.0"' ]] || exit 70
+       $(<"$MISE_GLOBAL_CONFIG_FILE") == "$TEST_QUERY_CONFIG" &&
+       ! -e $HOME/preuninstall && ! -e $HOME/postuninstall ]] || exit 70
     [[ $_dotfiles_mise[discovery] == valid && $MANPATH == *zig/0.1.0/share/man* &&
        $INFOPATH == *zig/0.1.0/share/info* && $_comps[zig] == _zig ]] || exit 71
     print -r -- "$1" >> "$MISE_LOG_FILE"
@@ -7138,6 +7267,7 @@ check completed
         self.assertEqual(result.returncode, 0, result.stderr[-1500:])
         self.assertEqual(snapshot(), before)
         trace = log.read_text()
+        self.check_pruning(trace, expected=False)
         self.assertNotRegex(trace, r'(?i)pruning tool|uninstalling|self-update|auto.installing|scanning tracked config')
         boundaries = 'initialized|first|unchanged|refreshed|changed|moved|completed'
         phases = re.split(rf'(?m)^(?:{boundaries})$', trace)
@@ -7157,19 +7287,24 @@ check completed
     def check_bare_query(self, *args):
         # Both arms start with a fresh home, identical doctor history,
         # resources, logging, cwd and I/O. Neither arm warms the other.
-        for protected in (True, False):
-            case = self if protected else type(self)()
+        for protected in (False, True):
+            case = type(self)() if protected else self
             try:
                 if case is not self:
                     case.setUp()
                 mise, data, system, active, overdue, receipt, reservation, config, log = case.query_fixture()
+                control = case.run_command([str(mise), '--dry-run', *args])
+                case.check_pruning(log.read_text(), expected=False)
+                log.write_text('')
                 receipt.write_text(reservation)
                 configs = snapshot_tree(config.parent), (system / 'config.toml').read_bytes()
                 installs = [snapshot_tree(root / 'installs') for root in (data, system)]
                 self.assertTrue(all((path / 'bin/zig').is_file() for path in overdue))
                 flags = ['--dry-run'] if protected else []
                 result = case.run_command([str(mise), *flags, *args])
-                self.assertIn(' '.join([*flags, *args]), log.read_text())
+                trace = log.read_text()
+                self.assertIn(' '.join([*flags, *args]), trace)
+                case.check_pruning(trace, expected=not protected)
                 self.assertTrue(active.is_dir())
                 self.assertEqual((snapshot_tree(config.parent), (system / 'config.toml').read_bytes()), configs)
                 if args[0] == 'ls':
@@ -7177,6 +7312,7 @@ check completed
                 else:
                     self.assertEqual(result.stdout.splitlines()[0], '#compdef mise')
                 if protected:
+                    self.assertEqual(result.stdout, control.stdout)
                     self.assertEqual(receipt.read_bytes(), reservation.encode())
                     self.assertEqual([snapshot_tree(root / 'installs') for root in (data, system)], installs)
                 else:

@@ -35,20 +35,33 @@ TRACE = r'''
     # Xtrace substitutes ARGV0 for the program name. Read the actual
     # operand before expansion, without evaluating the command again.
     TRAPDEBUG() {
-        setopt localoptions noxtrace
-        if [[ $ZSH_DEBUG_CMD == (ARGV0=*|[A-Za-z_]*' ARGV0='*) ]]; then
-            local -a words
-            local operand
-            words=("${(@z)ZSH_DEBUG_CMD}")
-            if [[ $words[1] == ARGV0=* || $words[2] == ARGV0=* ]]; then
-                operand=${(Q)words[$(( ${words[(i)command]} + 1 ))]}
-                if [[ $operand == '$'* ]]; then
-                    operand=${operand#\$}
-                    operand=${(P)operand}
-                fi
-                print -ru9 -- "exec-target $operand"
-            fi
+        setopt localoptions noxtrace extendedglob
+        [[ $ZSH_DEBUG_CMD == (*ARGV0=*|*mise*) ]] || return 0
+        local -a words=("${(@z)ZSH_DEBUG_CMD}")
+        local operand
+        local -i overridden=0 external=0
+        while [[ $words[1] == [a-zA-Z_][a-zA-Z0-9_]#=* ]]; do
+            [[ $words[1] != ARGV0=* ]] || overridden=1
+            shift words
+        done
+        if [[ $words[1] == command ]]; then
+            external=1
+            shift words
+            [[ $words[1] != -- ]] || shift words
         fi
+        operand=${(Q)words[1]}
+        if (( ! overridden )); then
+            [[ $operand == mise && $words[2] != '()' ]] || return 0
+            (( external || ! $+functions[mise] )) || return 0
+        elif [[ $operand == '$'[a-zA-Z_][a-zA-Z0-9_]# ]]; then
+            operand=${operand#\$}
+            operand=${(P)operand}
+        fi
+        # Use the shell's executable lookup even when a function shadows mise.
+        if [[ $operand == [a-zA-Z0-9_.-]## ]]; then
+            operand=${commands[$operand]-}
+        fi
+        print -ru9 -- "exec-target $operand"
     }
     setopt xtrace
 '''
@@ -200,7 +213,7 @@ def executions(stderr, recorded):
         if line.startswith('exec-target '):
             target = line[len('exec-target '):]
             if not target.startswith('/'):
-                raise ValueError(f'Unresolved ARGV0 target: {target}')
+                raise ValueError(f'Unresolved external target: {target}')
             continue
         if line.startswith('exec-json '):
             argv = json.loads(line[10:])
@@ -235,7 +248,7 @@ def executions(stderr, recorded):
                 continue
             actual = target or word
             if target is not None:
-                if 'ARGV0=' not in command:
+                if 'ARGV0=' not in command and word != 'mise':
                     continue
                 target = None
             if actual in recorded:
@@ -245,7 +258,7 @@ def executions(stderr, recorded):
             elif actual in names:
                 spellings[actual] = word
     if target is not None:
-        raise ValueError('Missing ARGV0 invocation')
+        raise ValueError('Missing traced external invocation')
 
 
 def work_counts(fixture, result, recorded):
