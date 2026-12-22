@@ -37,38 +37,41 @@ TRACE = r'''
     TRAPDEBUG() {
         setopt localoptions noxtrace extendedglob
         [[ $ZSH_DEBUG_CMD == (*ARGV0=*|*mise*|*'command '*) ]] || return 0
-        local -a words=("${(@z)ZSH_DEBUG_CMD}")
-        local operand
-        local -i overridden=0 external=0 scoped=0
-        [[ $words[1] != '!' ]] || shift words
-        while [[ $words[1] == [a-zA-Z_][a-zA-Z0-9_]#=* ]]; do
-            [[ $words[1] != ARGV0=* ]] || overridden=1
-            [[ $words[1] != PATH=* ]] || scoped=1
-            shift words
+        # Keep trap locals out of the caller's common command variable names.
+        set -- "${(@z)ZSH_DEBUG_CMD}"
+        local -i _trace_argv0=0 _trace_external=0 _trace_path=0
+        [[ $1 != '!' ]] || shift
+        while [[ $1 == [a-zA-Z_][a-zA-Z0-9_]#=* ]]; do
+            [[ $1 != ARGV0=* ]] || _trace_argv0=1
+            [[ $1 != PATH=* ]] || _trace_path=1
+            shift
         done
-        if [[ $words[1] == command ]]; then
-            external=1
-            shift words
-            [[ $words[1] != -- ]] || shift words
+        if [[ $1 == command ]]; then
+            _trace_external=1
+            shift
+            [[ $1 != -- ]] || shift
         fi
-        operand=${(Q)words[1]}
-        if (( external || overridden )) && [[ $operand == '$'[a-zA-Z_][a-zA-Z0-9_]# ]]; then
-            operand=${operand#\$}
-            operand=${(P)operand}
-        fi
-        if (( ! overridden )); then
-            [[ $operand == mise && $words[2] != '()' ]] || return 0
-            (( external || ! $+functions[mise] )) || return 0
-        fi
-        # DEBUG runs before command-local assignments affect lookup.
-        if [[ $operand == [a-zA-Z0-9_.-]## ]]; then
-            if (( scoped )); then
-                operand="command-local PATH for $operand"
-            else
-                operand=${commands[$operand]-}
+        local _trace_operand=${(Q)1}
+        if (( _trace_external || _trace_argv0 )) && [[ $1 == ('$'*|'"$'*'"') ]]; then
+            local _trace_name=${_trace_operand#\$}
+            [[ $_trace_name != '{'*'}' ]] || _trace_name=${_trace_name[2,-2]}
+            if [[ $_trace_name == [a-zA-Z_][a-zA-Z0-9_]# ]]; then
+                _trace_operand=${(P)_trace_name}
             fi
         fi
-        print -ru9 -- "exec-target $operand"
+        if (( ! _trace_argv0 )); then
+            [[ $_trace_operand == mise && $2 != '()' ]] || return 0
+            (( _trace_external || ! $+functions[mise] )) || return 0
+        fi
+        # DEBUG runs before command-local assignments affect lookup.
+        if [[ $_trace_operand == [a-zA-Z0-9_.-]## ]]; then
+            if (( _trace_path )); then
+                _trace_operand="command-local PATH for $_trace_operand"
+            else
+                _trace_operand=${commands[$_trace_operand]-}
+            fi
+        fi
+        print -ru9 -- "exec-target $_trace_operand"
     }
     setopt xtrace
 '''

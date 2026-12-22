@@ -254,30 +254,53 @@ print -rl -- completed precmd chpwd
                 self.assertNotEqual(control, candidate)
         path = str(self.mise)
         args = 'ls --current --installed --json'
+        braced = 'cmd=mise; command "${cmd}"'
         for query in ('--version', args, 'completion zsh'):
+            guarded = query if query == '--version' else f'--dry-run {query}'
             with self.subTest(query=query):
                 command = f'command mise {query}'
                 bare = collect(command, invoked=1)
                 self.assertEqual(bare[1:-1], [[path, 'mise', *query.split()]])
                 self.assertNotEqual(control, bare)
                 self.assertEqual(bare, collect(f'if ! {command}; then exit 71; fi', invoked=1))
-                guarded = query if query == '--version' else f'--dry-run {query}'
+                self.assertEqual(bare, collect(f'{braced} {query}', invoked=1))
                 with self.assertRaisesRegex(ValueError, 'command-local PATH'):
                     collect(f'PATH=$OTHER command mise {guarded}', scoped=guarded)
                 if query != '--version':
                     reference = collect(command, baseline=True, invoked=1)
                     self.assertNotEqual(reference, bare)
                     self.assertEqual(reference, collect(f'command mise --dry-run {query}', invoked=1))
+                    for source in ('cmd=mise; command "$cmd"', braced):
+                        self.assertEqual(reference, collect(f'{source} {query}', baseline=True, invoked=1))
+                    self.assertEqual(reference, collect(f'{braced} {guarded}', invoked=1))
+            with self.subTest(query=query, path='alternate'), self.assertRaisesRegex(ValueError, 'command-local PATH'):
+                collect('cmd=mise; PATH=$OTHER command "${cmd}" ' + guarded, scoped=guarded)
         for command in ('a=1 PATH=$OTHER b=2 command mise --version',
                         'PATH=$OTHER ARGV0=mise command mise --version',
+                        'cmd=mise; if ! PATH=$OTHER command "${cmd}" --version; then exit 71; fi',
+                        'cmd=mise; if ! a=1 PATH=$OTHER b=2 command "${cmd}" --version; then exit 71; fi',
                         'if ! PATH=$OTHER command mise --version; then exit 71; fi'):
             with self.subTest(command=command), self.assertRaisesRegex(ValueError, 'command-local PATH'):
                 collect(command, scoped='--version')
         absolute = collect('PATH=$OTHER command "$ABSOLUTE_MISE" --version', invoked=1)
         self.assertEqual(absolute[1:-1], [[path, path, '--version']])
+        for prefix in ('', 'PATH=$OTHER '):
+            command = 'cmd=$ABSOLUTE_MISE; ' + prefix + 'command "${cmd}" --version'
+            self.assertEqual(absolute, collect(command, invoked=1))
+        spaced = self.work / 'mise with spaces'
+        spaced.symlink_to(self.mise)
+        self.env['SPACED'] = str(spaced)
+        with self.subTest(path=spaced):
+            masked = collect('ARGV0=mise command "${SPACED}" "two words"', invoked=1)
+            self.assertEqual(masked[1:-1], [[str(spaced), 'mise', 'two words']])
         argument = collect('command mise example PATH=ignored', invoked=1)
         self.assertEqual(argument[1:-1], [[path, 'mise', 'example', 'PATH=ignored']])
         self.assertEqual(control, collect("print -r -- 'mise' 'ARGV0=/bin/true' '!' >/dev/null"))
+        strings = "cmd=mise; print -r -- '${cmd}' 'mise' 'ARGV0=/bin/true' 'PATH=ignored' >/dev/null"
+        self.assertEqual(control, collect(strings))
+        with self.subTest(arguments='literal assignments'):
+            literal = collect(braced + " example 'PATH=ignored' 'ARGV0=ignored'", invoked=1)
+            self.assertEqual(literal[1:-1], [[path, 'mise', 'example', 'PATH=ignored', 'ARGV0=ignored']])
         self.assertEqual(collect(f'{path} --version', invoked=1)[1:-1], [[path, path, '--version']])
         self.assertEqual(control, collect('mise() { :; }; mise --version; print mise ARGV0=ignored >/dev/null'))
         nested = collect('mise() { command mise "$@"; }; mise "two words" ARGV0=arg', invoked=1)
@@ -285,7 +308,15 @@ print -rl -- completed precmd chpwd
         repeated = collect('command mise --version; command mise completion zsh; command mise --version', invoked=3)
         probe = [path, 'mise', '--version']
         self.assertEqual(repeated[1:-1], [probe, [path, 'mise', 'completion', 'zsh'], probe])
-        for command in ('cmd=mise; command "$cmd" --version', 'if ! command -- mise --version; then exit 71; fi',
+        for operand in ('$cmd', '"$cmd"', '${cmd}', '"${cmd}"'):
+            with self.subTest(operand=operand):
+                candidate = collect(f'cmd=mise; command {operand} --version', invoked=1)
+                self.assertEqual(candidate[1:-1], [probe])
+                self.assertNotEqual(control, candidate)
+        for command in ('cmd=mise; if ! command "${cmd}" --version; then exit 71; fi',
+                        'cmd=mise; if ! command -- "${cmd}" --version; then exit 71; fi',
+                        'operand=mise; command "${operand}" --version',
+                        'if ! command -- mise --version; then exit 71; fi',
                         'mise() { command mise "$@"; }; mise --version'):
             with self.subTest(command=command):
                 self.assertEqual(collect(command, invoked=1)[1:-1], [probe])
@@ -305,6 +336,8 @@ fi''', invoked=1)
         self.assertEqual(activation[1:-1], [[path, 'mise', 'activate', 'zsh']])
         with self.assertRaisesRegex(ValueError, 'Unresolved external target'):
             collect('path=(); command mise --version')
+        with self.assertRaisesRegex(ValueError, 'Unresolved external target'):
+            collect('cmd=mise; ARGV0=mise command "${cmd:-other}" --version', invoked=1)
         for assignments in ('', 'a=1 b=2 '):
             prefix = f'{assignments}ARGV0={true} command'
             reference = collect(f'{prefix} {true} {args}', baseline=True, mise=true)
@@ -315,6 +348,9 @@ fi''', invoked=1)
             self.assertNotEqual(reference, changed)
             conditional = f'if ! {prefix} {other} --dry-run {args}; then :; else exit 73; fi'
             self.assertEqual(collect(conditional, mise=true), changed)
+            variable = prefix + ' "${cmd}"'
+            self.assertEqual(collect(f'cmd={true}; {variable} {args}', baseline=True, mise=true), reference)
+            self.assertEqual(collect(f'cmd={other}; {variable} --dry-run {args}', mise=true), changed)
 
 
 class ParallelRunner(IsolatedTest):
