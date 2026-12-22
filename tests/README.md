@@ -52,6 +52,22 @@ macOS fixture also declines a real prune in a private terminal. It checks
 the generated activation paths and moves a simulated Homebrew link while
 the session is active.
 
+Both host jobs require separate protected listing, completion generation,
+startup and actual Tab tests. These seed overdue removals before activation
+and compare with independent unprotected controls. A generated completer can
+run native commands which still process removals. See the version limits in
+[the Zsh guide](../zsh/README.md).
+
+The macOS job also runs `test_zsh.MiseGlobal.test_native_macos_upgrade`
+serially with `--mise-global` in a fresh non-admin account on the disposable
+hosted VM. Its read-only test snapshot uses the pinned binary. The sandbox
+denies outbound network access and limits file writes to the account home
+and the null device. Verify the actual UID, account directory, default paths
+and system locations before testing. A local plugin observes the preview and
+upgrade processes and their global children. This gate is separate from
+the ordinary host cleanup test. Never provision this account or set
+`DOTFILES_MISE_MAC` on a personal Mac.
+
 The Ubuntu job separately runs `./tests/run.sh --mise-global --parallel 1
 --verbose` in a fresh, network-disabled container. Only the workflow
 provisions this account. Do not set `DOTFILES_MISE_CONTAINER` on a host.
@@ -63,7 +79,10 @@ the account home and temporary files. It checks the UID, mounts, paths,
 executable and native defaults before seeding a due receipt. A PTY permits
 a positive self-update control using the native due-check marker. The
 test traces the initial and re-executed upgrade, checks the effective
-environment, native lock and shim, and exercises local asdf backends.
+environment, correlates the successful lock with its PID and open descriptor,
+and verifies contention and release. Local backends exercise named selection,
+a missing system dependency and shim creation. A global shell source tests
+the effect of refusing unsafe environment settings.
 The system config supplies a distinct retention period. A second tool
 starts uninstalled and requests an exact pin, a minor series, an LTS
 alias and the latest release. The local skill must remain unchanged.
@@ -78,8 +97,6 @@ The normal Ubuntu 2026.12.7 integration check remains separate.
 | T35, T41, T42 | Theme Python candidate, interruption, cache and SDK fixtures |
 | T36 | Required test IDs and negative runner cases in `test_run_suite.py` |
 
-T23 and T24 cover startup and supplemental queries separately from native
-activation, Tab and explicit cleanup.
 
 From the repository root, validate installer, manifest, and test shell scripts
 with the same commands as CI.

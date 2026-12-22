@@ -172,6 +172,7 @@ class ParallelRunner(IsolatedTest):
             class MiseGlobal(unittest.TestCase):
                 def test_native_upgrade(self):
                     pass
+                test_native_macos_upgrade = test_native_upgrade
         """)
         self.assertIn('Mandatory CI coverage: passed', self.suite('--mise-global'))
         self.fixture('zsh', """
@@ -180,7 +181,8 @@ class ParallelRunner(IsolatedTest):
                 def test_other(self):
                     pass
         """)
-        self.assertIn('test_native_upgrade', self.suite('--mise-global', code=1))
+        name = 'test_native_macos_upgrade' if sys.platform == 'darwin' else 'test_native_upgrade'
+        self.assertIn(name, self.suite('--mise-global', code=1))
 
     def test_fixture_skip_and_subtest_results_match(self):
         self.fixture('import_skip', '''

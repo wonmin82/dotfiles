@@ -109,6 +109,41 @@ jobs:
           /bin/bash --version
           brew --version
 
+      - name: Verify global mise maintenance in a disposable macOS account
+        if: runner.os == 'macOS'
+        env:
+          HOSTED: ${{ runner.environment }}
+        run: |
+          # Use a fresh, non-admin UID on this hosted VM only. No password,
+          # login service, user startup files or writable checkout.
+          test "$HOSTED" = github-hosted
+          user=dotfilesfixture
+          uid=59100
+          home=/Users/$user
+          if id "$user" 2>/dev/null || id "$uid" 2>/dev/null || [[ -e $home || -L $home ]]; then
+            exit 1
+          fi
+          repo=$(mktemp -d /private/tmp/mise-global.XXXXXXXX)
+          git archive HEAD tests zsh | tar -x -C "$repo"
+          cp "$RUNNER_TEMP/dotfiles-mise/mise" "$repo/mise"
+          chmod 755 "$repo"
+          sudo dscl . -create "/Users/$user"
+          sudo dscl . -create "/Users/$user" UniqueID "$uid"
+          sudo dscl . -create "/Users/$user" PrimaryGroupID 20
+          sudo dscl . -create "/Users/$user" NFSHomeDirectory "$home"
+          sudo dscl . -create "/Users/$user" UserShell /usr/bin/false
+          sudo install -d -m 0700 -o "$user" -g staff "$home" "$home/tmp"
+          cd "$repo" || exit 1
+          sudo -u "$user" /usr/bin/env -i HOME="$home" TMPDIR="$home/tmp" PATH=/usr/bin:/bin \
+            DOTFILES_MISE_MAC=1 /usr/bin/sandbox-exec -D "HOME=$home" -p '
+              (version 1)
+              (allow default)
+              (deny network-outbound)
+              (deny file-write*)
+              (allow file-write* (subpath (param "HOME")) (literal "/dev/null"))
+              (deny process-exec (regex #"/(sudo|su|doas|run0|brew|installer|port)$"))
+            ' ./tests/run.sh --mise-global --parallel 1 --verbose
+
       - name: Check Bash syntax and lint installers and their libraries
         run: |
           for script in install-*-config.sh lib/*.sh manifests/*.sh tests/*.sh; do

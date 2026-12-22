@@ -21,8 +21,14 @@ RUNTIME_GROUPS = ('test_vim', 'test_zsh', 'test_tmux', 'test_themes')
 NATIVE = 'test_platforms.NativeInstallers.test_'
 NATIVE_MISE_CLEAN = 'test_zsh.ZshRegression.test_mise_native_clean_preview_preserves_due_removals'
 NATIVE_MISE_GLOBAL = 'test_zsh.MiseGlobal.test_native_upgrade'
+NATIVE_MISE_MAC = 'test_zsh.MiseGlobal.test_native_macos_upgrade'
 MISE_REGRESSIONS = (
     'test_zsh.ZshRegression.test_mise_real_binary_acceptance',
+    'test_zsh.ZshRegression.test_mise_native_startup_and_protected_queries',
+    'test_zsh.ZshRegression.test_mise_native_bare_listing_consumes_receipt',
+    'test_zsh.ZshRegression.test_mise_native_bare_completion_consumes_receipt',
+    'test_zsh.ZshRegression.test_mise_native_tab_boundary',
+    'test_zsh.ZshRegression.test_mise_unsupported_dry_run_keeps_activation',
     'test_zsh.ZshRegression.test_clean_mise_preserves_hook_state_and_native_status',
     'test_zsh.ZshRegression.test_clean_mise_rejects_old_replaced_or_unverified_executable',
     'test_zsh.ZshRegression.test_clean_mise_help_absence_late_install_and_name_ownership',
@@ -31,6 +37,9 @@ MISE_REGRESSIONS = (
     'test_zsh.ZshRegression.test_mise_automatic_repair_waits_for_new_native_evidence_in_a_pty',
     'test_zsh.ZshRegression.test_mise_reactivation_repairs_the_next_interactive_dispatch',
     'test_zsh.ZshRegression.test_mise_global_admission',
+    'test_zsh.ZshRegression.test_mise_global_account_records_and_platform_cache',
+    'test_zsh.ZshRegression.test_mise_json_parser_must_be_independent',
+    'test_zsh.ZshRegression.test_mise_own_completion_is_generated_on_first_use',
     'test_zsh.ZshRegression.test_mise_global_cli_and_verification',
     'test_zsh.ZshRegression.test_mise_global_order_and_failures',
     'test_zsh.ZshRegression.test_mise_global_refuses_unsafe_launch_and_root',
@@ -119,7 +128,7 @@ def ci_groups(system):
     mac = {NATIVE + 'macos_system_bash',
            'test_themes.ItermScriptEnvironment.test_uv_sdk_setup_and_guarded_offline_reuse'}
     ubuntu = {NATIVE + 'ubuntu_user', NATIVE + 'ubuntu_system_in_disposable_container'}
-    optional = {NATIVE + 'synology_tools', NATIVE_MISE_GLOBAL}
+    optional = {NATIVE + 'synology_tools', NATIVE_MISE_GLOBAL, NATIVE_MISE_MAC}
     if system == 'Darwin':
         return required + tuple(sorted(mac)), optional | ubuntu
     if system == 'Linux':
@@ -316,7 +325,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--quick', action='store_true', help='run portable tests')
     modes.add_argument('--native', action='store_true', help='run native installer and runtime tests')
-    modes.add_argument('--mise-global', action='store_true', help='require isolated Linux mise acceptance')
+    modes.add_argument('--mise-global', action='store_true', help='require isolated native mise acceptance')
     modes.add_argument('--ci', action='store_true', help='enforce mandatory coverage')
     parser.add_argument('--verbose', action='store_true')
     default_workers = 1
@@ -332,9 +341,10 @@ def main():
     loader = unittest.TestLoader()
     code = 1
     error = False
+    global_case = NATIVE_MISE_MAC if platform.system() == 'Darwin' else NATIVE_MISE_GLOBAL
     try:
         if args.mise_global:
-            suite = loader.loadTestsFromNames([NATIVE_MISE_GLOBAL])
+            suite = loader.loadTestsFromNames([global_case])
         elif args.quick:
             suite = loader.loadTestsFromNames(QUICK_GROUPS + ('test_run_suite',))
         elif args.native:
@@ -357,7 +367,7 @@ def main():
                 groups[type(test).__module__].append(case)
         system = platform.system()
         required, allowed = ci_groups(system) if args.ci else ((), ())
-        required_tests = (NATIVE_MISE_GLOBAL,) if args.mise_global else ()
+        required_tests = (global_case,) if args.mise_global else ()
         if args.ci:
             required_tests = MISE_REGRESSIONS + ((NATIVE_MISE_CLEAN,) if system == 'Darwin' else ())
         missing = set(required_tests) - selected
