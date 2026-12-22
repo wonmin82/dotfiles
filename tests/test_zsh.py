@@ -7738,7 +7738,12 @@ chmod +x "$ASDF_INSTALL_PATH/bin/dotfixture"''',
                             Path(path).resolve().is_relative_to('/usr/local/share/mise'), path)
         for path in home.rglob('*'):
             if path.is_symlink():
-                self.assertTrue(path.resolve(strict=True).is_relative_to(home), path)
+                target = path.resolve(strict=True)
+                if path.parent == self.bin:
+                    # IsolatedTest links system utilities into its own PATH.
+                    self.assertEqual(target, Path(shutil.which(path.name, path=os.defpath)).resolve(strict=True))
+                else:
+                    self.assertTrue(target.is_relative_to(home), path)
 
         # Observe the two live processes from the local backend. Select
         # only the disposable UID, never inspect the runner's environment.
