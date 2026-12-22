@@ -16,6 +16,22 @@ from support import IsolatedTest, ROOT
 
 
 class RunnerPolicy(unittest.TestCase):
+    def test_only_verified_native_shell_pid_can_differ(self):
+        from benchmark_zsh import comparable_trace
+
+        def hook(*args):
+            return [['/bin/mise', 'hook-env', *args, '-s', 'zsh']]
+
+        trace = hook('--shell-pid', '123')
+        self.assertEqual(comparable_trace(trace, '123', expect_pid=True),
+                         comparable_trace(hook('--shell-pid', '234'), '234', expect_pid=True))
+        self.assertEqual(trace, hook('--shell-pid', '123'))
+        self.assertEqual(comparable_trace(hook(), '', expect_pid=False), hook())
+        for raw, pid in ((trace, '456'), (trace, ''), (hook(), '123'),
+                         (hook('--shell-pid'), '123'), (hook('--shell-pid', '123', '--shell-pid', '123'), '123')):
+            with self.assertRaises(ValueError):
+                comparable_trace(raw, pid, expect_pid=True)
+
     def test_ci_requires_a_success_for_each_named_native_case(self):
         class Fixture(unittest.TestCase):
             def test_pass(self):
@@ -50,8 +66,10 @@ class RunnerPolicy(unittest.TestCase):
                 self.assertIn(f'Missing passing required test: {required}', output.getvalue())
         counts = dict(started={passing.id()}, passed={passing.id()}, failures=set(),
                       errors=set(), skips=set(), expected=set(), unexpected=set())
-        self.assertEqual(verdict(counts, 2, (group,), (), io.StringIO(),
+        output = io.StringIO()
+        self.assertEqual(verdict(counts, 2, (group,), (), output,
                                  required_tests=(passing.id(), f'{group}.test_not_run')), 1)
+        self.assertIn('test_not_run (not run)', output.getvalue())
 
     def test_allowed_and_unexpected_skip_and_missing_group(self):
         class Fixture(unittest.TestCase):
@@ -127,6 +145,22 @@ class ParallelRunner(IsolatedTest):
 
     def fixture(self, module, source):
         (self.work / f'test_{module}.py').write_text(textwrap.dedent(source))
+
+    def test_global_mise_gate_requires_the_exact_discovered_method(self):
+        self.fixture('zsh', """
+            import unittest
+            class MiseGlobal(unittest.TestCase):
+                def test_native_upgrade(self):
+                    pass
+        """)
+        self.assertIn('Mandatory CI coverage: passed', self.suite('--mise-global'))
+        self.fixture('zsh', """
+            import unittest
+            class MiseGlobal(unittest.TestCase):
+                def test_other(self):
+                    pass
+        """)
+        self.assertIn('test_native_upgrade', self.suite('--mise-global', code=1))
 
     def test_fixture_skip_and_subtest_results_match(self):
         self.fixture('import_skip', '''

@@ -20,6 +20,17 @@ QUICK_GROUPS = ('test_cli', 'test_install_engine', 'test_manifests', 'test_backu
 RUNTIME_GROUPS = ('test_vim', 'test_zsh', 'test_tmux', 'test_themes')
 NATIVE = 'test_platforms.NativeInstallers.test_'
 NATIVE_MISE_CLEAN = 'test_zsh.ZshRegression.test_mise_native_clean_preview_preserves_due_removals'
+NATIVE_MISE_GLOBAL = 'test_zsh.MiseGlobal.test_native_upgrade'
+MISE_REGRESSIONS = (
+    'test_zsh.ZshRegression.test_mise_real_binary_acceptance',
+    'test_zsh.ZshRegression.test_mise_global_admission',
+    'test_zsh.ZshRegression.test_mise_global_cli_and_verification',
+    'test_zsh.ZshRegression.test_mise_global_order_and_failures',
+    'test_zsh.ZshRegression.test_mise_global_refuses_unsafe_launch_and_root',
+    'test_zsh.ZshRegression.test_mise_global_keeps_dispatch_state',
+    'test_zsh.ZshRegression.test_mise_homebrew_replacement',
+    'test_themes.ThemeAssets.test_theme_python_path_order_and_failures',
+)
 OUTCOMES = ('started', 'passed', 'failures', 'errors', 'skips', 'expected', 'unexpected')
 
 
@@ -73,7 +84,10 @@ def verdict(counts, discovered, required_groups, allowed_skips, stream, *, requi
     for group in required_groups:
         if not any(case == group or case.startswith(group + '.') for case in passed):
             problems.append(f'Missing passing required test group: {group}')
-    problems.extend(f'Missing passing required test: {case}' for case in sorted(set(required_tests) - passed))
+    for case in sorted(set(required_tests) - passed):
+        reason = next((key for key in ('errors', 'failures', 'skips', 'expected', 'unexpected')
+                       if case in counts[key]), 'not run' if case not in counts['started'] else 'no success')
+        problems.append(f'Missing passing required test: {case} ({reason})')
     if required_groups or required_tests:
         problems.extend(f'Required test skipped: {case}' for case in sorted(skips - set(allowed_skips)))
         for problem in problems:
@@ -95,7 +109,7 @@ def ci_groups(system):
     mac = {NATIVE + 'macos_system_bash',
            'test_themes.ItermScriptEnvironment.test_uv_sdk_setup_and_guarded_offline_reuse'}
     ubuntu = {NATIVE + 'ubuntu_user', NATIVE + 'ubuntu_system_in_disposable_container'}
-    optional = {NATIVE + 'synology_tools'}
+    optional = {NATIVE + 'synology_tools', NATIVE_MISE_GLOBAL}
     if system == 'Darwin':
         return required + tuple(sorted(mac)), optional | ubuntu
     if system == 'Linux':
@@ -292,6 +306,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--quick', action='store_true', help='run portable tests')
     modes.add_argument('--native', action='store_true', help='run native installer and runtime tests')
+    modes.add_argument('--mise-global', action='store_true', help='require isolated Linux mise acceptance')
     modes.add_argument('--ci', action='store_true', help='enforce mandatory coverage')
     parser.add_argument('--verbose', action='store_true')
     default_workers = 1
@@ -308,7 +323,9 @@ def main():
     code = 1
     error = False
     try:
-        if args.quick:
+        if args.mise_global:
+            suite = loader.loadTestsFromNames([NATIVE_MISE_GLOBAL])
+        elif args.quick:
             suite = loader.loadTestsFromNames(QUICK_GROUPS + ('test_run_suite',))
         elif args.native:
             suite = loader.loadTestsFromNames(('test_platforms.NativeInstallers',) + RUNTIME_GROUPS)
@@ -330,7 +347,12 @@ def main():
                 groups[type(test).__module__].append(case)
         system = platform.system()
         required, allowed = ci_groups(system) if args.ci else ((), ())
-        required_tests = (NATIVE_MISE_CLEAN,) if args.ci and system == 'Darwin' else ()
+        required_tests = (NATIVE_MISE_GLOBAL,) if args.mise_global else ()
+        if args.ci:
+            required_tests = MISE_REGRESSIONS + ((NATIVE_MISE_CLEAN,) if system == 'Darwin' else ())
+        missing = set(required_tests) - selected
+        if missing:
+            raise ValueError('Required tests not discovered: ' + ', '.join(sorted(missing)))
         verbosity = 2 if args.verbose else 1
         slots = int(bool(selected)) if args.parallel == 1 else min(args.parallel, len(groups))
         print(f'Worker slots: {slots} (configured limit: {args.parallel})', file=sys.stderr, flush=True)

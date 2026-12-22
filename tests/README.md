@@ -47,7 +47,36 @@ binary, verifies its resolved paths, and seeds overdue user and writable
 system removals. The cleanup preview preserves both installations and the
 receipt. A separate native listing processes the overdue removals. A
 skipped, missing or failing case cannot satisfy the macOS requirement. The
-Ubuntu job's pinned mise predates the cleanup support boundary.
+Ubuntu host's pinned mise predates the cleanup support boundary. The
+macOS fixture also declines a real prune in a private terminal. It checks
+the generated activation paths and moves a simulated Homebrew link while
+the session is active.
+
+The Ubuntu job separately runs `./tests/run.sh --mise-global --parallel 1
+--verbose` in a fresh, network-disabled container. Only the workflow
+provisions this account. Do not set `DOTFILES_MISE_CONTAINER` on a host.
+The required ID is `test_zsh.MiseGlobal.test_native_upgrade`. A skip in
+the general suite is expected and cannot satisfy this separate gate.
+The container uses a checksum-verified Linux x64 mise 2026.12.14, a
+read-only root and checkout, no capabilities and empty tmpfs mounts for
+the account home and temporary files. It checks the UID, mounts, paths,
+executable and native defaults before seeding a due receipt. A PTY permits
+a positive self-update control using the native due-check marker. The
+test traces the initial and re-executed upgrade, checks the effective
+environment, native lock and shim, and exercises a local asdf backend.
+The normal Ubuntu 2026.12.7 integration check remains separate.
+
+| Issue #59 requirements | Regression coverage |
+| --- | --- |
+| T01–T08, T15–T17, T22, T29, T31 | Platform, maintenance, `test_clean_mise_*`, `test_mise_global_*` and simulated Homebrew replacement |
+| T09–T14, T18, T21, T25–T28, T30–T32, T34 | Isolated native upgrade and cleanup fixtures. Check release-specific scope and remaining platform gaps in the PR |
+| T19, T20, T37–T40 | Dispatch snapshots, partial hooks, pending evidence and private tmux reactivation |
+| T33, T43 | Interleaved benchmark and raw traces below |
+| T35, T41, T42 | Theme Python candidate, interruption, cache and SDK fixtures |
+| T36 | Required test IDs and negative runner cases in `test_run_suite.py` |
+
+T23 and T24 are separate follow-up work. Existing supplementary listing
+and completion invocations can process due removals.
 
 From the repository root, validate installer, manifest, and test shell scripts
 with the same commands as CI.

@@ -49,6 +49,30 @@ jobs:
           docker image inspect ubuntu:26.04 >/dev/null
           docker version
 
+      - name: Verify global mise maintenance in a disposable Linux account
+        if: runner.os == 'Linux'
+        env:
+          MISE_RELEASE: v2026.12.14
+          MISE_SHA256: 84f22ab67d913ff12e98d6275c0a5aa4d11bcfa6cd2e55deda364982575c336a
+        run: |
+          context=$(mktemp -d "$RUNNER_TEMP/mise-global.XXXXXXXX")
+          curl -fsSLo "$context/mise" \
+            "https://github.com/jdx/mise/releases/download/$MISE_RELEASE/mise-$MISE_RELEASE-linux-x64"
+          echo "$MISE_SHA256  $context/mise" | sha256sum -c -
+          docker build -t dotfiles-mise-test -f - "$context" <<'DOCKERFILE'
+          FROM ubuntu:26.04
+          RUN apt-get update && apt-get install -y --no-install-recommends python3 zsh strace util-linux git ca-certificates \
+           && useradd -u 10001 -d /home/fixture -M fixture \
+           && mkdir -p /etc/mise /usr/local/share/mise \
+           && touch /etc/mise/config.toml
+          COPY mise /opt/mise
+          USER fixture
+          DOCKERFILE
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /home/fixture:exec,uid=10001,gid=10001,mode=0700 --tmpfs /tmp:exec,mode=1777 \
+            -v "$PWD:/repo:ro" -w /repo -e DOTFILES_MISE_CONTAINER=1 dotfiles-mise-test \
+            ./tests/run.sh --mise-global --parallel 1 --verbose
+
       - name: Prepare macOS validation tools
         if: runner.os == 'macOS'
         env:
