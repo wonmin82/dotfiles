@@ -7616,7 +7616,7 @@ cp /bin/true "$ASDF_INSTALL_PATH/bin/series"''',
         skill.write_text('---\nname: example\ndescription: Local fixture\n---\n')
         requests = ('[settings]\nexperimental = true\n[tools]\n'
                     '"asdf:series" = ["latest", "3.14", "lts", "1.0.0"]\n'
-                    f'[skills]\nexample = "path:{skill.parent}"\n')
+                    f'[skills.example]\nsource = "path:{skill.parent}"\n')
         config.write_text(requests)
         before = snapshot_tree(skill.parent)
         versions = installs / 'asdf-series'
