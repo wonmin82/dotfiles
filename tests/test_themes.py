@@ -137,6 +137,7 @@ exit $rc
         helper = self.home / '.local/libexec/dotfiles/theme_assets.py'
         helper.parent.mkdir(parents=True)
         helper.touch()
+        self.env['EXPECTED_MC'] = str(self.bin / 'mc')
         candidates = {}
         for minor in (8, 9, 10, 14):
             directory = self.work / str(minor)
@@ -148,6 +149,16 @@ if [[ $2 == -c ]]; then
     if [[ $minor == 10 && -n ${ERROR-} ]]; then exit "$ERROR"; fi
     if (( minor < $4 )); then echo old; else echo ok; fi
 else
+    if [[ $3 == mc ]]; then
+        count=0
+        for ((i=4; i<=$#; i++)); do
+            [[ ${!i} == --tool ]] || continue
+            ((i++))
+            [[ ${!i} == "$EXPECTED_MC" ]] || exit 81
+            ((count++))
+        done
+        [[ $count == 1 ]] || exit 82
+    fi
     echo "$3 $minor"
     [[ ${!#} != --batch ]] || printf unchanged >&3
     exit "${HELPER_STATUS:-0}"

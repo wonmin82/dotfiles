@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import platform
 import re
@@ -28,6 +29,29 @@ if [[ ${TEST_BENCH_LEGACY-} == 1 ]]; then
     }
 fi
 '''
+TRACE = r'''
+    print -r -- "$$" > "$HOME/zsh-pid"
+    exec 9>&2
+    # Xtrace substitutes ARGV0 for the program name. Read the actual
+    # operand before expansion, without evaluating the command again.
+    TRAPDEBUG() {
+        setopt localoptions noxtrace
+        if [[ $ZSH_DEBUG_CMD == (ARGV0=*|[A-Za-z_]*' ARGV0='*) ]]; then
+            local -a words
+            local operand
+            words=("${(@z)ZSH_DEBUG_CMD}")
+            if [[ $words[1] == ARGV0=* || $words[2] == ARGV0=* ]]; then
+                operand=${(Q)words[$(( ${words[(i)command]} + 1 ))]}
+                if [[ $operand == '$'* ]]; then
+                    operand=${operand#\$}
+                    operand=${(P)operand}
+                fi
+                print -ru9 -- "exec-target $operand"
+            fi
+        fi
+    }
+    setopt xtrace
+'''
 STARTUP = r'''
 zmodload zsh/datetime
 PS4='+ %N:%i> '
@@ -43,9 +67,11 @@ if [[ -n ${TEST_BENCH_COLORS-} ]]; then
 fi
 ''' + COMPATIBILITY + r'''
 if [[ $1 == trace ]]; then
-    print -r -- "$$" > "$HOME/zsh-pid"
-    exec 9>&2
-    setopt xtrace
+    # Make the stock compdump scratch name deterministic in this private
+    # fixture. Preserve and compare the complete mv argv without masking PIDs.
+    autoload -Uz +X compdump || exit 78
+    functions[compdump]=${functions[compdump]//'$HOST.$$'/'$HOST.benchmark'}
+''' + TRACE + r'''
 fi
 typeset -F 9 start=$EPOCHREALTIME
 builtin source "$HOME/.zshenv"
@@ -127,27 +153,102 @@ def summary(samples):
 QUERIES = (['ls', '--current', '--installed', '--json'], ['completion', 'zsh'])
 
 
+def record_commands(fixture, paths):
+    """Log fixture PATH launches on fd 9, outside all timed samples."""
+    recorded = set()
+    for path in paths:
+        if not path.is_file() or not os.access(path, os.X_OK):
+            continue
+        if fixture.mise.exists() and path.samefile(fixture.mise):
+            continue
+        original = fixture.fixtures / f'exec-{len(recorded)}-{path.name}'
+        path.rename(original)
+        path.write_text(f'#!{sys.executable} -IB\nimport json, os, sys\n'
+                        'os.write(9, ("\\nexec-json " + json.dumps(sys.argv) + "\\n").encode())\n'
+                        f'os.execv({str(original)!r}, sys.argv)\n')
+        path.chmod(0o755)
+        recorded.add(str(path))
+    return recorded
+
+
 def comparable_trace(trace, pid, *, expect_pid, baseline=False, mise=None):
-    """Normalize only the PID argument of a verified native hook invocation."""
+    """Keep [executable, argv0, ...] records distinct from phase markers."""
     result = []
-    for argv in trace:
-        args = list(argv)
-        if baseline and args[0] == mise and args[1:] in QUERIES:
-            args.insert(1, '--dry-run')
-        if args[1:2] == ['hook-env'] and (mise is None or args[0] == mise):
+    for row in trace:
+        args = list(row)
+        if baseline and args[0] == mise and args[2:] in QUERIES:
+            args.insert(2, '--dry-run')
+        if args[2:3] == ['hook-env'] and (mise is None or args[0] == mise):
             indices = [i for i, word in enumerate(args) if word == '--shell-pid']
             if len(indices) != int(expect_pid):
-                raise ValueError(f'Unexpected shell PID options: {argv}')
+                raise ValueError(f'Unexpected shell PID options: {row}')
             if indices:
                 index = indices[0] + 1
                 if not pid.isdecimal() or int(pid) <= 0 or args[index:index + 1] != [pid]:
-                    raise ValueError(f'Unverified shell PID: {argv}')
+                    raise ValueError(f'Unverified shell PID: {row}')
                 args[index] = '<verified Zsh PID>'
         result.append(args)
     return result
 
 
-def work_counts(fixture, result):
+def executions(stderr, recorded):
+    """Pair each PATH record with its shell spelling. Keep absolute calls too."""
+    target = None
+    names = {Path(path).name for path in recorded}
+    spellings = {}
+    for line in stderr.splitlines():
+        if line.startswith('exec-target '):
+            target = line[len('exec-target '):]
+            if not target.startswith('/'):
+                raise ValueError(f'Unresolved ARGV0 target: {target}')
+            continue
+        if line.startswith('exec-json '):
+            argv = json.loads(line[10:])
+            executable = argv[0]
+            argv[0] = spellings.pop(Path(executable).name, executable)
+            yield [executable, *argv]
+            continue
+        match = re.match(r'^\++ [^>]+> (.*)', line)
+        if not match:
+            continue
+        command = re.split(r'\++ [^> ]+:\d+> ', match[1])[-1]
+        if command.startswith("print -r -- '-- "):
+            yield [command]
+        elif command.startswith("print -r -- 'mise <hook-env>'"):
+            yield ['mock hook-env']
+        else:
+            # Only parse the command word here. Recorded arguments can
+            # include a multiline Python program and come from exec-json.
+            first = command.partition(' ')[0]
+            if first.endswith('=('):  # Array assignment, not an invocation.
+                continue
+            if not target and first not in names and not first.startswith(('/', "'/")) and '=' not in first:
+                continue
+            lexer = shlex.shlex(command, posix=True)
+            lexer.whitespace_split = True
+            lexer.commenters = ''
+            try:
+                word = next(lexer, '')
+                while re.match(r'^[A-Za-z_]\w*=', word):
+                    word = next(lexer, '')
+            except ValueError:
+                continue
+            actual = target or word
+            if target is not None:
+                if 'ARGV0=' not in command:
+                    continue
+                target = None
+            if actual in recorded:
+                spellings[Path(actual).name] = word
+            elif actual.startswith('/'):
+                yield [actual, word, *lexer]
+            elif actual in names:
+                spellings[actual] = word
+    if target is not None:
+        raise ValueError('Missing ARGV0 invocation')
+
+
+def work_counts(fixture, result, recorded):
     commands = [match[1] for line in result.stderr.splitlines()
                 if (match := re.match(r'^\+ [^>]+> (.*)', line))]
     patterns = {
@@ -161,34 +262,12 @@ def work_counts(fixture, result):
     }
     counts = {key: sum(bool(re.match(pattern, command)) for command in commands)
               for key, pattern in patterns.items()}
-    counts['external_commands'] = Counter()
     counts['mise_and_deferred_work'] = fixture.mise_log.read_text().splitlines()
     # Keep argv boundaries and phase order from Zsh's execution trace.
     # The independently recorded PID never comes from a hook argument.
     counts['pid'] = (fixture.home / 'zsh-pid').read_text().strip()
-    trace = counts['argv'] = []
-    for line in result.stderr.splitlines():
-        if line.startswith('exec-json '):
-            argv = json.loads(line[10:])
-            counts['external_commands'][Path(argv[0]).name] += 1
-            trace.append(argv)
-            continue
-        match = re.match(r'^\++ [^>]+> (.*)', line)
-        if not match:
-            continue
-        command = re.split(r'\++ [^> ]+:\d+> ', match[1])[-1]
-        if command.startswith('/usr/bin/'):
-            trace.append(shlex.split(command))
-        elif command.startswith("print -r -- '-- "):
-            trace.append([command])
-        elif command.startswith("print -r -- 'mise <hook-env>'"):
-            trace.append(['mock hook-env'])
-        elif command.startswith((f'{fixture.mise} ', 'ARGV0=', 'MISE_ACTIVATE_SHIMS=')):
-            words = shlex.split(command)
-            for i, word in enumerate(words):
-                if word == str(fixture.mise):
-                    trace.append(words[i:])
-                    break
+    counts['argv'] = list(executions(result.stderr, recorded))
+    counts['external_commands'] = Counter(Path(row[0]).name for row in counts['argv'] if len(row) > 1)
     counts['precmd'], counts['chpwd'] = result.stdout.splitlines()[1:]
     return counts
 
@@ -305,7 +384,7 @@ def compare(fixture, baseline, args):
                             ['paths', 'plugins', 'liquidprompt', 'autosuggestions', 'highlighting'])
         fixture.assertEqual(len(list(cache.glob('.zcompdump-dotfiles.*'))), 1)
         if trace:
-            return work_counts(fixture, result)
+            return work_counts(fixture, result, recorded)
         fixture.assertEqual(result.stderr, '')
         return [float(value) for value in result.stdout.splitlines()[0].split()]
 
@@ -405,25 +484,17 @@ def compare(fixture, baseline, args):
                   f'({candidate[0] - base[0]:+.4f} ms)', flush=True)
         fixture.assertEqual(snapshot(), before)
 
-    # Count external commands in separate traced samples so the wrappers and
-    # tracing stay out of the timing samples.
     # Emit complete argv to the same pipe as xtrace, including arguments
     # containing newlines. Do not wrap mise itself or change its argv[0].
-    paths = [fixture.bin / name for name in ('cksum', 'cat', 'mkdir', 'uname', 'stty', 'ps', 'grep', 'wc')]
-    paths.extend([fixture.home / '.local/bin/python3', tool / 'bin/uv', tool / 'bin/uvx'])
+    paths = [path for path in fixture.bin.iterdir() if path.name != 'vivid']
+    paths.extend((fixture.home / '.local/bin').iterdir())
+    paths.extend(fixture.mise_root.glob('installs/*/*/bin/*'))
     if args.os == 'macos':
         paths.append(brew)
-    for path in paths:
-        if not path.is_file():
-            continue
-        original = path.with_name(path.name + '.original')
-        path.rename(original)
-        path.write_text(f'#!{sys.executable} -IB\nimport json, os, sys\n'
-                        'os.write(9, ("\\nexec-json " + json.dumps(sys.argv) + "\\n").encode())\n'
-                        f'os.execv({str(original)!r}, sys.argv)\n')
-        path.chmod(0o755)
+    recorded = record_commands(fixture, paths)
     for scenario in scenarios:
         prepare(scenario)
+        recorded.update(record_commands(fixture, [fixture.bin / 'vivid']))
         for condition in conditions:
             counts = {}
             for name in slots:
@@ -433,7 +504,7 @@ def compare(fixture, baseline, args):
                 pid = counts[name].pop('pid')
                 raw = counts[name]['argv']
                 if args.mise != 'absent':
-                    fixture.assertTrue(any(row[1:2] == ['hook-env'] for row in raw) or
+                    fixture.assertTrue(any(row[2:3] == ['hook-env'] for row in raw) or
                                        'mise <hook-env>' in counts[name]['mise_and_deferred_work'])
                 counts[name]['argv'] = comparable_trace(raw, pid, expect_pid=args.mise == 'native',
                                                         baseline=name == 'baseline', mise=str(fixture.mise))
@@ -443,6 +514,7 @@ def compare(fixture, baseline, args):
                         row.replace('mise ', 'mise <--dry-run> ', 1) if row in changes else row
                         for row in counts[name]['mise_and_deferred_work']]
             fixture.assertEqual(counts['baseline'], counts['candidate'])
+            print(f'{scenario} {condition} verified trace: {json.dumps(counts["candidate"]["argv"])}', flush=True)
             fixture.assertEqual(counts['candidate']['compinit'], 1)
             fixture.assertEqual(counts['candidate']['external_commands']['cksum'], 1)
             fixture.assertEqual(counts['candidate']['maintenance_or_external_changes'], 0)

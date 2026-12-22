@@ -23,6 +23,7 @@ NATIVE_MISE_CLEAN = 'test_zsh.ZshRegression.test_mise_native_clean_preview_prese
 NATIVE_MISE_GLOBAL = 'test_zsh.MiseGlobal.test_native_upgrade'
 NATIVE_MISE_MAC = 'test_zsh.MiseGlobal.test_native_macos_upgrade'
 MISE_REGRESSIONS = (
+    'test_run_suite.ExecutionTrace.test_real_shell_rejects_extra_and_disguised_commands',
     'test_zsh.ZshRegression.test_mise_real_binary_acceptance',
     'test_zsh.ZshRegression.test_mise_native_startup_and_protected_queries',
     'test_zsh.ZshRegression.test_mise_native_bare_listing_consumes_receipt',

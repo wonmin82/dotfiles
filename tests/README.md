@@ -54,7 +54,9 @@ the session is active.
 
 Both host jobs require separate protected listing, completion generation,
 startup and actual Tab tests. These seed overdue removals before activation
-and compare with independent unprotected controls. A generated completer can
+and compare each query with an independent unprotected control under the
+same setup. Check files, receipts and discovery before the first prompt,
+after it and after three ordinary prompts. A generated completer can
 run native commands which still process removals. See the version limits in
 [the Zsh guide](../zsh/README.md).
 
@@ -65,7 +67,12 @@ confines every mise and Zsh invocation, denies outbound network access
 and limits writes to the account home and the null device. Verify the actual
 UID, account directory, default paths and system locations before testing.
 The harness observes both processes under that UID from outside the sandbox
-with the system ps. This gate is separate from the host cleanup test.
+with the system ps. After activation each command receives an expired
+installation and a retained control. Only an actual install blocks on a
+private FIFO. The controller checks the global child's file descriptor,
+device and inode with lsof, tests shared and exclusive lock contention,
+then verifies exclusive acquisition on the same file after exit.
+This gate is separate from the host cleanup test.
 Never provision this account or set `DOTFILES_MISE_MAC` on a personal Mac.
 
 The Ubuntu job separately runs `./tests/run.sh --mise-global --parallel 1
@@ -82,7 +89,11 @@ test traces the initial and re-executed upgrade, checks the effective
 environment, correlates the successful lock with its PID and open descriptor,
 and verifies contention and release. Local backends exercise named selection,
 a missing system dependency and shim creation. A global shell source tests
-the effect of refusing unsafe environment settings.
+the effect of refusing unsafe environment settings across direct, preview
+and aggregate calls. A local plugin models a proxy and CA requirement
+without using a network. Compare native output and status with a direct
+control. Compare named preview install rows with the full preview and
+check exact argv on both global processes.
 The system config supplies a distinct retention period. A second tool
 starts uninstalled and requests an exact pin, a minor series, an LTS
 alias and the latest release. The local skill must remain unchanged.
@@ -400,5 +411,16 @@ following prompt with sparse and populated mise resource fixtures.
 The measurements exclude PTY prompt rendering. Separate traced runs compare
 `compinit`, checksum and representative external command counts, hooks and
 widgets, and check that sourcing startup again does not repeat registration.
-The trace keeps full mise arguments in execution order and marks startup and
-prompt boundaries.
+The raw work records store the executable path, argv[0] and remaining
+arguments in phase order. A separate verified trace shows the normalized
+comparison. In trace runs only, the stock Zsh compdump uses a fixed private
+scratch suffix so the full cold-cache mv arguments can be compared verbatim.
+Fixture executables log their own argv on fd 9. Zsh xtrace supplies absolute
+calls and shell spellings. A DEBUG trap records the original command operand
+when ARGV0 masks the executable. Neither timing nor mise uses a wrapper.
+
+The required ExecutionTrace test injects absolute commands, a PATH date
+and a changed executable with an identical display name into real Zsh.
+It cross-checks execve on Linux when strace is available. On macOS the
+trace covers observed shell calls and the instrumented fixture paths.
+It is not a system-wide trace of all descendants or arbitrary shell syntax.
