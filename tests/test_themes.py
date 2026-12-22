@@ -1641,8 +1641,11 @@ source "$2"
 shift 2
 functions[fixture_refresh]=$functions[__dotfiles_refresh_theme]
 __dotfiles_refresh_theme() {
-    [[ $1 == mc ]] || return 0
-    fixture_refresh "$@"
+    if [[ $1 == mc ]]; then
+        fixture_refresh "$@"
+    else
+        theme_outcome=skipped
+    fi
 }
 update-themes "$@"
 '''
@@ -1682,6 +1685,11 @@ update-themes "$@"
                              str(commands / 'maintenance.zsh'), *args], code=int(failed))
                     self.assertIn(diagnostic, result.stderr if failed else result.stdout)
                     self.assertEqual(result.stdout.count('mc: skin '), int('TEST_MC_OFFLINE' not in overrides))
+                    if not args:
+                        updated = int(diagnostic == 'activated')
+                        unchanged = int(not failed and not updated)
+                        self.assertIn(f'{updated} updated, {unchanged} unchanged, 4 skipped, {int(failed)} failed.',
+                                      result.stdout)
                     if expected is None or expected == ini:
                         self.assertEqual((snapshot_tree(self.home), snapshot_tree(self.config.parent)), before)
                     else:

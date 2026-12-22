@@ -7244,12 +7244,35 @@ clean-mise --dry-run || exit 62
         activation = (self.home / 'activation').read_text()
         self.assertIn(f'{link} hook-env', activation)
         self.assertIn(f'command {link}', activation)
+        # A second session starts with the actual versioned executable.
+        # Neither the old function nor its hooks should be rewritten.
+        self.run_command(tmux + ['new-session', '-d', '-s', 'pinned', '-x', '175', '-y', '40',
+                                 f'DOTFILES_MISE_BIN={old} {self.zsh} -d'])
+        self.run_command(tmux + ['send-keys', '-t', 'pinned',
+                                 'print -r -- "$functions[mise]" "$functions[_mise_hook]" >| "$HOME/pinned"; '
+                                 'print pinned-"ready"', 'Enter'])
+        self.tmux_wait(tmux, 'pinned', 'pinned-ready')
+        pinned = (self.home / 'pinned').read_text()
+        self.assertIn(f'{old} hook-env', pinned)
+        self.assertIn(f'command {old}', pinned)
+        new = brew / 'Cellar/mise/2/bin/mise'
+        new.parent.mkdir(parents=True)
+        shutil.copy2(mise, new)
+        self.assertFalse(old.samefile(new))
         link.unlink()
-        link.symlink_to(mise)
-        old.unlink()
-        send('cd "$HOME"; mise --version && print current-session-$?')
-        self.tmux_wait(tmux, 'prune', 'current-session-0')
-        fresh = self.run_command([self.zsh, '-dic', 'mise --version'])
+        link.symlink_to(new)
+        self.assertTrue(link.samefile(new))
+        for removed in (False, True):
+            if removed:
+                old.unlink()
+            status = 127 if removed else 0
+            self.run_command(tmux + ['send-keys', '-t', 'pinned',
+                                     'cd "$HOME"; mise --version; print pinned-status-$?', 'Enter'])
+            self.tmux_wait(tmux, 'pinned', f'pinned-status-{status}')
+            send(f'cd "$HOME"; mise --version && print current-{int(removed)}-$?')
+            self.tmux_wait(tmux, 'prune', f'current-{int(removed)}-0')
+        fresh = self.run_command([self.zsh, '-dic', 'print -r -- "$functions[mise]"; mise --version'])
+        self.assertIn(f'command {link}', fresh.stdout)
         self.assertIn(version, fresh.stdout)
 
 
