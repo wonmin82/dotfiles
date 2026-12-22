@@ -134,7 +134,10 @@ jobs:
           sudo dscl . -create "/Users/$user" UserShell /usr/bin/false
           sudo install -d -m 0700 -o "$user" -g staff "$home" "$home/tmp"
           cd "$repo" || exit 1
-          sudo -u "$user" /usr/bin/env -i HOME="$home" TMPDIR="$home/tmp" PATH=/usr/bin:/bin \
+          # Avoid the /usr/bin/python3 shim's out-of-sandbox xcrun cache.
+          python=$(xcrun --find python3)
+          test -x "$python"
+          sudo -u "$user" /usr/bin/env -i HOME="$home" TMPDIR="$home/tmp" PATH="${python%/*}:/usr/bin:/bin" \
             DOTFILES_MISE_MAC=1 /usr/bin/sandbox-exec -D "HOME=$home" -p '
               (version 1)
               (allow default)

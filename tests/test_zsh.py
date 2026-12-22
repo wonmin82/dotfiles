@@ -7694,7 +7694,14 @@ chmod +x "$ASDF_INSTALL_PATH/bin/dotfixture"''',
         self.assertNotIn(80, os.getgroups())  # admin
         self.assertEqual(pwd.getpwuid(os.geteuid()).pw_dir, str(home))
         self.assertEqual(home.resolve(), home)
-        self.assertEqual(list(home.iterdir()), [home / 'tmp'])
+        # macOS can create Library before Python enters the test.
+        # Only that account's OS state and the harness tmpdir may exist.
+        self.assertLessEqual(set(home.iterdir()), {home / 'tmp', home / 'Library'})
+        self.assertFalse(os.path.lexists(home / 'Library/Caches/mise'))
+        for path in (home / 'Library', home / 'Library/Caches'):
+            if os.path.lexists(path):
+                self.assertEqual(path.resolve(strict=True), path)
+                self.assertEqual(path.stat().st_uid, os.geteuid())
         self.assertTrue(self.root.is_relative_to(home / 'tmp'))
         self.assertFalse(os.access(ROOT, os.W_OK))
         for path in (home, home / 'tmp'):
