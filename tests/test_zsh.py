@@ -7420,6 +7420,9 @@ class MiseGlobal(IsolatedTest):
             self.assertEqual(directory.resolve(), directory)
         self.assertTrue(self.root.is_relative_to(Path('/tmp')))
         self.assertEqual(os.listdir('/sys/class/net'), ['lo'])
+        process = Path('/proc/self/status').read_text()
+        self.assertRegex(process, r'(?m)^CapEff:\s+0+$')
+        self.assertRegex(process, r'(?m)^NoNewPrivs:\s+1$')
         for directory in (Path('/etc/mise'), Path('/usr/local/share/mise'), ROOT):
             self.assertEqual(directory.resolve(), directory)
             self.assertTrue(os.statvfs(directory).f_flag & os.ST_RDONLY)
@@ -7451,7 +7454,13 @@ class MiseGlobal(IsolatedTest):
         self.assertTrue(all(Path(path).resolve().is_relative_to(home) or
                             Path(path).resolve().is_relative_to('/usr/local/share/mise')
                             for path in report['dirs'].values()), report['dirs'])
-        self.assertFalse(any(path.is_symlink() for path in home.rglob('*')))
+        # Doctor can track the configs it loaded with symlinks. Follow
+        # every link and forbid unresolved or out-of-fixture destinations.
+        for path in home.rglob('*'):
+            if path.is_symlink():
+                target = path.resolve(strict=True)
+                self.assertTrue(target.is_relative_to(home) or target == Path('/etc/mise/config.toml'),
+                                (path, target))
 
         # The native throttle writes its due marker immediately before
         # looking for a release. Use an attended terminal without CI or
@@ -7464,6 +7473,7 @@ class MiseGlobal(IsolatedTest):
                        '-e', 'trace=execve,chdir,flock,openat', *argv]
             result = self.run_command(['script', '-qec', shlex.join(command), '/dev/null'], code=None, timeout=75)
             self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            print(result.stdout, flush=True)
             log = trace.read_text()
             self.assertNotRegex(log, r'execve\("[^"]*/(sudo|doas|run0|apt|apt-get|brew)"')
             self.assertEqual(hashlib.sha256(mise.read_bytes()).digest(), digest)
