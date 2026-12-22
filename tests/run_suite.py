@@ -23,6 +23,13 @@ NATIVE_MISE_CLEAN = 'test_zsh.ZshRegression.test_mise_native_clean_preview_prese
 NATIVE_MISE_GLOBAL = 'test_zsh.MiseGlobal.test_native_upgrade'
 MISE_REGRESSIONS = (
     'test_zsh.ZshRegression.test_mise_real_binary_acceptance',
+    'test_zsh.ZshRegression.test_clean_mise_preserves_hook_state_and_native_status',
+    'test_zsh.ZshRegression.test_clean_mise_rejects_old_replaced_or_unverified_executable',
+    'test_zsh.ZshRegression.test_clean_mise_help_absence_late_install_and_name_ownership',
+    'test_zsh.ZshRegression.test_mise_absent_or_noninteractive_adds_nothing',
+    'test_zsh.ZshRegression.test_mise_prompts_start_no_processes_and_deactivation_cleans_up',
+    'test_zsh.ZshRegression.test_mise_automatic_repair_waits_for_new_native_evidence_in_a_pty',
+    'test_zsh.ZshRegression.test_mise_reactivation_repairs_the_next_interactive_dispatch',
     'test_zsh.ZshRegression.test_mise_global_admission',
     'test_zsh.ZshRegression.test_mise_global_cli_and_verification',
     'test_zsh.ZshRegression.test_mise_global_order_and_failures',

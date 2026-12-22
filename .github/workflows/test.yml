@@ -64,7 +64,7 @@ jobs:
           RUN apt-get update && apt-get install -y --no-install-recommends python3 zsh strace util-linux git ca-certificates \
            && useradd -u 10001 -d /home/fixture -M fixture \
            && mkdir -p /etc/mise /usr/local/share/mise \
-           && touch /etc/mise/config.toml
+           && printf '[settings]\nupgrade.prune_after = "36h"\n' > /etc/mise/config.toml
           COPY mise /opt/mise
           USER fixture
           DOCKERFILE

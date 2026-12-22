@@ -63,7 +63,10 @@ the account home and temporary files. It checks the UID, mounts, paths,
 executable and native defaults before seeding a due receipt. A PTY permits
 a positive self-update control using the native due-check marker. The
 test traces the initial and re-executed upgrade, checks the effective
-environment, native lock and shim, and exercises a local asdf backend.
+environment, native lock and shim, and exercises local asdf backends.
+The system config supplies a distinct retention period. A second tool
+starts uninstalled and requests an exact pin, a minor series, an LTS
+alias and the latest release. The local skill must remain unchanged.
 The normal Ubuntu 2026.12.7 integration check remains separate.
 
 | Issue #59 requirements | Regression coverage |

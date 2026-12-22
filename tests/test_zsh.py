@@ -7443,7 +7443,7 @@ class MiseGlobal(IsolatedTest):
         config.parent.mkdir(parents=True)
         config.write_text('[settings]\nself_update.auto = true\nself_update.check_duration = "0s"\n'
                           'system_deps = "auto"\nsystem_packages.sudo = true\n'
-                          'upgrade.auto_prune = true\nupgrade.prune_after = "24h"\n')
+                          'upgrade.auto_prune = true\n')
         self.assertEqual(self.run_command([str(mise), '--version']).stdout.split()[0], '2026.12.14')
         report = json.loads(self.run_command([str(mise), '--dry-run', 'doctor', '--json']).stdout)
         self.assertEqual(set(report['config_files']), {str(config), '/etc/mise/config.toml'})
@@ -7468,40 +7468,57 @@ class MiseGlobal(IsolatedTest):
         marker = cache / 'auto-update-last-check'
         trace = self.root / 'exec'
 
-        def attended(argv, code=0):
+        def attended(argv):
             command = ['strace', '-f', '-qq', '-v', '-s', '4096', '-o', str(trace),
                        '-e', 'trace=execve,chdir,flock,openat', *argv]
             result = self.run_command(['script', '-qec', shlex.join(command), '/dev/null'], code=None, timeout=75)
-            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
-            print(result.stdout, flush=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             log = trace.read_text()
             self.assertNotRegex(log, r'execve\("[^"]*/(sudo|doas|run0|apt|apt-get|brew)"')
             self.assertEqual(hashlib.sha256(mise.read_bytes()).digest(), digest)
-            return log
+            return log, result.stdout
 
-        for args in (['upgrade', '--global', '--dry-run'], ['prune', '--tools', '--dry-run']):
-            marker.unlink(missing_ok=True)
-            control = attended([str(mise), *args])
-            self.assertTrue(marker.is_file(), 'Automatic release check was not due or eligible')
-            self.assertIn(str(marker), control)
-            marker.unlink()
+        for args in (['upgrade', '--global'], ['prune', '--tools']):
+            for options in (['--dry-run'], []):
+                marker.unlink(missing_ok=True)
+                control, _ = attended([str(mise), *args, *options])
+                self.assertTrue(marker.is_file(), 'Automatic release check was not due or eligible')
+                self.assertIn(str(marker), control)
+                marker.unlink()
+
+        # Use the same eligible terminal before adding any prune candidates.
+        startup = r'''
+source "$1/startup/zshenv.zsh"
+_SYSENV_OS=linux _SYSENV_DIST=ubuntu
+source "$1/runtime/commands/maintenance.zsh"
+source "$1/runtime/integrations/mise.zsh"
+'''
+        clean, _ = attended(['zsh', '-dfic', startup + 'clean-mise', 'fixture', str(ROOT / 'zsh')])
+        self.assertIn(f'["{mise}", "prune", "--tools"]', clean)
+        self.assertNotIn(str(marker), clean)
+        self.assertFalse(marker.exists())
 
         # Local asdf backend, with a real older installation and a pending
         # unrelated removal. Only the global request may select 2.0.0.
         # Mise uses the backend-qualified directory name for both
         # plugins and installs when the config names asdf:dotfixture.
+        def plugin_scripts(name, scripts):
+            directory = data / 'plugins' / name / 'bin'
+            directory.mkdir(parents=True)
+            for script, body in scripts.items():
+                path = directory / script
+                path.write_text('#!/bin/sh\nset -eu\n' + body + '\n')
+                path.chmod(0o755)
+                self.assertEqual(path.resolve(), path)
+
         directory = 'asdf-dotfixture'
-        plugin = data / 'plugins' / directory / 'bin'
-        plugin.mkdir(parents=True)
-        for name, body in {
+        plugin_scripts(directory, {
             'list-all': 'echo 1.0.0 2.0.0',
             'install': '''test "$ASDF_INSTALL_VERSION" = 2.0.0
 mkdir -p "$ASDF_INSTALL_PATH/bin"
 printf '#!/bin/sh\\nexit 0\\n' > "$ASDF_INSTALL_PATH/bin/dotfixture"
 chmod +x "$ASDF_INSTALL_PATH/bin/dotfixture"''',
-        }.items():
-            (plugin / name).write_text('#!/bin/sh\nset -eu\n' + body + '\n')
-            (plugin / name).chmod(0o755)
+        })
         config.write_text(config.read_text() + '\n[tools]\n"asdf:dotfixture" = "latest"\n')
         installs = data / 'installs'
         pinned, old, new = (installs / directory / v for v in ('0.9.0', '1.0.0', '2.0.0'))
@@ -7549,7 +7566,7 @@ update-mise "$@"
         for preview in (True, False):
             # No new shell startup between seeding and the operation.
             args = ['--dry-run'] if preview else []
-            log = attended(['zsh', '-dfic', shell, 'fixture', str(ROOT / 'zsh'), str(receipt), *args])
+            log, output = attended(['zsh', '-dfic', shell, 'fixture', str(ROOT / 'zsh'), str(receipt), *args])
             self.assertFalse(marker.exists())
             self.assertNotIn(str(marker), log)
             calls = [line for line in log.splitlines() if f'execve("{mise}", ["{mise}", ' in line]
@@ -7572,6 +7589,7 @@ update-mise "$@"
             self.assertTrue(old.is_dir())
             self.assertTrue(pinned.is_dir())
             if preview:
+                self.assertIn('36h', output, output)  # Read-only system retention policy.
                 self.assertEqual(snapshot_tree(config.parent), global_before)
                 self.assertEqual(receipt.read_bytes(), pending.read_bytes())
                 self.assertTrue(due.is_dir())
@@ -7583,3 +7601,29 @@ update-mise "$@"
                 self.assertTrue((new / 'bin/dotfixture').is_file())
                 self.assertTrue((data / 'shims/dotfixture').samefile(mise))
                 self.assertIn(str(old), receipt.read_text())
+
+        # A second local plugin has no installed versions. Check the actual
+        # native resolution of four requests, including an LTS alias, without
+        # downloading a language distribution or changing the requests.
+        plugin_scripts('asdf-series', {
+            'list-all': 'echo 1.0.0 1.0.1 2.0.0 3.14.1 3.14.2 3.15.0',
+            'list-aliases': 'echo lts 2.0.0',
+            'install': '''mkdir -p "$ASDF_INSTALL_PATH/bin"
+cp /bin/true "$ASDF_INSTALL_PATH/bin/series"''',
+        })
+        skill = home / 'example/SKILL.md'
+        skill.parent.mkdir()
+        skill.write_text('---\nname: example\ndescription: Local fixture\n---\n')
+        requests = ('[settings]\nexperimental = true\n[tools]\n'
+                    '"asdf:series" = ["latest", "3.14", "lts", "1.0.0"]\n'
+                    f'[skills]\nexample = "path:{skill.parent}"\n')
+        config.write_text(requests)
+        before = snapshot_tree(skill.parent)
+        versions = installs / 'asdf-series'
+        self.assertFalse(versions.exists())
+        _, output = attended(['zsh', '-dfic', startup + 'update-mise', 'fixture', str(ROOT / 'zsh')])
+        self.assertEqual(config.read_text(), requests)
+        self.assertEqual(snapshot_tree(skill.parent), before)
+        self.assertEqual({p.name for p in versions.iterdir() if p.is_dir() and not p.is_symlink()},
+                         {'1.0.0', '2.0.0', '3.14.2', '3.15.0'}, output)
+        self.assertFalse(marker.exists())
