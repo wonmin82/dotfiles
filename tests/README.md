@@ -61,12 +61,12 @@ run native commands which still process removals. See the version limits in
 The macOS job also runs `test_zsh.MiseGlobal.test_native_macos_upgrade`
 serially with `--mise-global` in a fresh non-admin account on the disposable
 hosted VM. Its read-only test snapshot uses the pinned binary. The sandbox
-denies outbound network access and limits file writes to the account home
-and the null device. Verify the actual UID, account directory, default paths
-and system locations before testing. The harness observes the preview and
-upgrade processes and their global children under that UID. This gate is separate from
-the ordinary host cleanup test. Never provision this account or set
-`DOTFILES_MISE_MAC` on a personal Mac.
+confines every mise and Zsh invocation, denies outbound network access
+and limits writes to the account home and the null device. Verify the actual
+UID, account directory, default paths and system locations before testing.
+The harness observes both processes under that UID from outside the sandbox
+with the system ps. This gate is separate from the host cleanup test.
+Never provision this account or set `DOTFILES_MISE_MAC` on a personal Mac.
 
 The Ubuntu job separately runs `./tests/run.sh --mise-global --parallel 1
 --verbose` in a fresh, network-disabled container. Only the workflow

@@ -134,18 +134,11 @@ jobs:
           sudo dscl . -create "/Users/$user" UserShell /usr/bin/false
           sudo install -d -m 0700 -o "$user" -g staff "$home" "$home/tmp"
           cd "$repo" || exit 1
-          # Avoid the /usr/bin/python3 shim's out-of-sandbox xcrun cache.
+          # Avoid creating the /usr/bin/python3 shim's xcrun cache in the test account.
           python=$(xcrun --find python3)
           test -x "$python"
           sudo -u "$user" /usr/bin/env -i HOME="$home" TMPDIR="$home/tmp" PATH="${python%/*}:/usr/bin:/bin" \
-            DOTFILES_MISE_MAC=1 /usr/bin/sandbox-exec -D "HOME=$home" -p '
-              (version 1)
-              (allow default)
-              (deny network-outbound)
-              (deny file-write*)
-              (allow file-write* (subpath (param "HOME")) (literal "/dev/null"))
-              (deny process-exec (regex #"/(sudo|su|doas|run0|brew|installer|port)$"))
-            ' ./tests/run.sh --mise-global --parallel 1 --verbose
+            DOTFILES_MISE_MAC=1 ./tests/run.sh --mise-global --parallel 1 --verbose
 
       - name: Check Bash syntax and lint installers and their libraries
         run: |

@@ -7727,7 +7727,18 @@ chmod +x "$ASDF_INSTALL_PATH/bin/dotfixture"''',
         config.parent.mkdir(parents=True)
         config.write_text('[settings]\nself_update.auto = true\nsystem_deps = "auto"\n'
                           'system_packages.sudo = true\nupgrade.auto_prune = true\n')
-        report = json.loads(self.run_command([str(mise), '--dry-run', 'doctor', '--json']).stdout)
+        # The system ps observer is setuid and cannot run inside sandbox-exec.
+        # Keep every mise invocation, including doctor and Zsh, confined.
+        sandbox = ['/usr/bin/sandbox-exec', '-D', f'HOME={home}', '-p', r"""
+              (version 1)
+              (allow default)
+              (deny network-outbound)
+              (deny file-write*)
+              (allow file-write* (subpath (param "HOME")) (literal "/dev/null"))
+              (deny process-exec (regex #"/(sudo|su|doas|run0|brew|installer|port)$"))
+        """]
+        doctor = self.run_command([*sandbox, str(mise), '--dry-run', 'doctor', '--json'])
+        report = json.loads(doctor.stdout)
         self.assertEqual(report['config_files'], [str(config)])
         for key, path in dict(config=config.parent, data=data, state=home / '.local/state/mise',
                               cache=cache, shims=data / 'shims', system_shims=Path('/usr/local/share/mise/shims')).items():
@@ -7767,7 +7778,7 @@ XDG_CACHE_HOME=$HOME/Library/Caches update-mise "$@"
             args = ['--dry-run'] if preview else []
             # Preview may use cached versions without running the backend.
             # Observe the whole invocation, restricted to this disposable UID.
-            proc = self.start_command(['/bin/zsh', '-dfic', shell, 'fixture', str(ROOT / 'zsh'), *args])
+            proc = self.start_command([*sandbox, '/bin/zsh', '-dfic', shell, 'fixture', str(ROOT / 'zsh'), *args])
             processes = {}
             observed = set()
             deadline = time.monotonic() + 60
