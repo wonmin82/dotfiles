@@ -7745,9 +7745,7 @@ chmod +x "$ASDF_INSTALL_PATH/bin/dotfixture"''',
                 else:
                     self.assertTrue(target.is_relative_to(home), path)
 
-        # Observe the two live processes from the local backend. Select
-        # only the disposable UID, never inspect the runner's environment.
-        self.dotfixture(data, '/bin/ps -xEww -U 59100 -o pid=,ppid=,command= >> "$HOME/processes"\n')
+        self.dotfixture(data)
         config.write_text(config.read_text() + '\n[tools]\n"asdf:dotfixture" = "latest"\n')
         installs = data / 'installs/asdf-dotfixture'
         old, new = installs / '1.0.0/bin/dotfixture', installs / '2.0.0/bin/dotfixture'
@@ -7762,19 +7760,33 @@ _SYSENV_OS=macos _SYSENV_DIST=''
 source "$1/runtime/commands/maintenance.zsh"
 source "$1/runtime/integrations/mise.zsh"
 [[ -n ${__MISE_DIFF-} ]] || exit 80
-: >| "$HOME/processes"
 shift
 XDG_CACHE_HOME=$HOME/Library/Caches update-mise "$@"
 '''
         for preview in (True, False):
             args = ['--dry-run'] if preview else []
-            self.run_command(['/bin/zsh', '-dfic', shell, 'fixture', str(ROOT / 'zsh'), *args], timeout=60)
+            # Preview may use cached versions without running the backend.
+            # Observe the whole invocation, restricted to this disposable UID.
+            proc = self.start_command(['/bin/zsh', '-dfic', shell, 'fixture', str(ROOT / 'zsh'), *args])
             processes = {}
-            for line in (home / 'processes').read_text().splitlines():
-                pid, parent, command = line.split(None, 2)
-                if command.startswith(f'{mise} upgrade --global '):
-                    processes[pid] = (parent, command.split())
-            self.assertEqual(len(processes), 2, processes)
+            observed = set()
+            deadline = time.monotonic() + 60
+            while proc.poll() is None and time.monotonic() < deadline:
+                sample = self.run_command(['/bin/ps', '-xEww', '-U', 'dotfilesfixture',
+                                           '-o', 'pid=,ppid=,command='])
+                for line in sample.stdout.splitlines():
+                    fields = line.split()
+                    if len(fields) < 4 or Path(fields[2]).name != 'mise':
+                        continue
+                    pid, parent, *words = fields
+                    observed.add(tuple(words[:4]))
+                    if words[1:3] == ['upgrade', '--global']:
+                        processes[pid] = (parent, words)
+                if len(processes) == 2:
+                    break
+            out, err = self.wait_command(proc, 60)
+            self.assertEqual(proc.returncode, 0, out + err)
+            self.assertEqual(len(processes), 2, (observed, out, err))
             self.assertEqual(sum(parent in processes for parent, _ in processes.values()), 1)
             for parent, words in processes.values():
                 self.assertEqual('--dry-run' in words, preview)
