@@ -7873,6 +7873,9 @@ XDG_CACHE_HOME=$HOME/Library/Caches update-mise "$@"
             while proc.poll() is None and time.monotonic() < deadline:
                 sample = self.run_command(['/bin/ps', '-xEww', '-U', 'dotfilesfixture',
                                            '-o', 'pid=,ppid=,command='])
+                # A fork can still show its parent's argv before exec.
+                # Require both upgrade roles in the same live snapshot.
+                processes.clear()
                 for line in sample.stdout.splitlines():
                     fields = line.split()
                     if len(fields) < 4 or Path(fields[2]).name != 'mise':
@@ -7881,7 +7884,9 @@ XDG_CACHE_HOME=$HOME/Library/Caches update-mise "$@"
                     observed.add(tuple(words[:4]))
                     if words[1:3] == ['upgrade', '--global']:
                         processes[pid] = (parent, words)
-                if len(processes) == 2 and (preview or ready.exists()):
+                if len(processes) == 2 and (preview or ready.exists()) and any(
+                        parent in processes and '__MISE_GLOBAL_SCOPE=1' in words
+                        for parent, words in processes.values()):
                     break
             if not preview and ready.exists():
                 try:
@@ -7903,7 +7908,8 @@ XDG_CACHE_HOME=$HOME/Library/Caches update-mise "$@"
                         for mode in (fcntl.LOCK_SH, fcntl.LOCK_EX):
                             with self.assertRaises(BlockingIOError):
                                 fcntl.flock(contender, mode | fcntl.LOCK_NB)
-                    print(f'Global upgrade lock during install\n{opened}', file=sys.stderr)
+                    print(f'Global upgrade lock during install, parent {processes[child][0]}, '
+                          f'child {child}, shared and exclusive attempts blocked\n{opened}', file=sys.stderr)
                 finally:
                     os.write(gate, b'resume\n')
             out, err = self.wait_command(proc, 60)
@@ -7942,7 +7948,8 @@ XDG_CACHE_HOME=$HOME/Library/Caches update-mise "$@"
                 with lock.open('r+') as released:
                     self.assertTrue(os.path.samestat(identity, os.fstat(released.fileno())))
                     fcntl.flock(released, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
+                print('Expired installation removed, future receipt retained, same lock acquired after exit',
+                      file=sys.stderr)
 
     def test_native_upgrade(self):
         if os.environ.get('DOTFILES_MISE_CONTAINER') != '1':
