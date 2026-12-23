@@ -9,6 +9,7 @@ import io
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import signal
 import subprocess
@@ -20,7 +21,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from support import IsolatedTest, ROOT, snapshot_tree, wait_group_exit
+from support import IsolatedTest, ROOT, check_cancel, snapshot_tree, wait_group_exit
 
 sys.path.insert(0, str(ROOT / 'zsh/runtime/commands'))
 try:
@@ -699,22 +700,122 @@ exit 39
                 self.assertEqual((result.returncode, result.stdout),
                                  (41, b''.join(arg.encode() + b'\0' for arg in expected)))
 
+    def _planner_stage(self, evidence):
+        try:
+            stage = (evidence / 'stage').read_bytes()
+        except FileNotFoundError:
+            self.fail('planner stage missing')
+        record = re.fullmatch(rb'([1-9][0-9]{0,9}) ([1-9][0-9]{0,9}) ([1-9][0-9]{0,9})\n', stage)
+        self.assertIsNotNone(record, f'incomplete or invalid planner stage: {stage[:128]!r}')
+        identifiers = tuple(map(int, record.groups()))
+        self.assertTrue(all(pid <= 2**31 - 1 for pid in identifiers),
+                        f'out-of-range planner identifiers: {identifiers}')
+        return identifiers
+
+    def _planner_exited(self, supervisor, pgid, child):
+        wait_group_exit(pgid)
+        deadline = time.monotonic() + 1
+        for pid in dict.fromkeys((supervisor, pgid, child)):
+            while True:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                self.assertLess(time.monotonic(), deadline, f'planner process {pid} survived')
+                time.sleep(0.01)
+        self.assertEqual(list(self.tmp.glob('dotfiles-pager.*')), [])
+
+    @contextmanager
+    def _planner_fixture(self, command, evidence, scenario, stdin=subprocess.DEVNULL):
+        evidence.mkdir()
+        release = evidence / 'release'
+        os.mkfifo(release, 0o600)
+        # Only the fixture opens this pipe. Releasing its reads requires no saved PID,
+        # even if it is killed before writing a complete stage.
+        fd = os.open(release, os.O_RDWR | os.O_NONBLOCK)
+        started = time.monotonic()
+        try:
+            with patch.dict(self.env, PLANNER_EVIDENCE=str(evidence), PLANNER_CASE=scenario,
+                            TRACE=str(evidence / 'trace')):
+                process = self.start_command(command, stdin=stdin, text=False)
+            try:
+                yield process
+            except BaseException as error:
+                elapsed = time.monotonic() - started
+                status = process.returncode
+                records = list(self.tmp.glob('dotfiles-pager.*'))
+                observed = {}
+                for name in ('supervisor', 'entered', 'initializing', 'stage', 'ready', 'outcome',
+                             'trace'):
+                    try:
+                        with (evidence / name).open('rb') as marker:
+                            observed[name] = marker.read(128)
+                    except FileNotFoundError:
+                        observed[name] = 'missing'
+                    except OSError as read_error:
+                        observed[name] = str(read_error)
+                cleanup = 'fixture released; launcher stopped'
+                try:
+                    os.write(fd, b'\n\n\n\n')
+                    self.stop_command(process)
+                except (OSError, RuntimeError, subprocess.TimeoutExpired) as stop_error:
+                    cleanup = f'fixture cleanup unconfirmed: {stop_error}'
+                if not isinstance(error, (AssertionError, OSError, RuntimeError,
+                                          subprocess.TimeoutExpired)):
+                    raise
+                raise self.failureException(
+                    f'{evidence.name}: {error}\nlauncher PID={process.pid}, exit={status}, '
+                    f'elapsed={elapsed:.2f}s, evidence={observed}, '
+                    f'records={records}, {cleanup}'
+                ) from error
+        finally:
+            os.close(fd)
+
     @unittest.skipUnless(os.access('/usr/bin/perl', os.X_OK), 'system Perl supervisor unavailable')
     def test_planner_deadline_size_and_interrupt_clean_up(self):
         installed = self.home / '.local/libexec/dotfiles'
         installed.mkdir(parents=True)
         for name in ('pager_colors.py', 'theme_assets.py'):
             shutil.copyfile(ROOT / 'zsh/runtime/commands' / name, installed / name)
-        # Exercise the production guard with a short fixture delay and a
-        # private temporary directory whose contents can be checked.
         helper = self.fixtures / 'pager-colors.sh'
         script = (ROOT / 'common/pager-colors.sh').read_text()
-        self.assertIn(' + 16;', script)
-        helper.write_text(script.replace(' + 16;', ' + 2;'))
-        stage = self.fixtures / 'stage'
-        trace = self.fixtures / 'tool'
-        payload = self.fixtures / 'plan'
-        self.env.update(STAGE=str(stage), TRACE=str(trace), PAYLOAD=str(payload))
+        deadline = 2
+        self.assertEqual(script.count(' + 16;'), 1)
+        short = script.replace(' + 16;', f' + {deadline};')
+        # Keep the original loop and cleanup. The copy gives fixture startup its
+        # own bounded window and records which guard actually stopped planning.
+        loop = 'while (!$interrupt && (my $left = $deadline - clock_gettime(CLOCK_MONOTONIC)) > 0) {'
+        size_guard = '    last if !defined($length) || length($output) + $length > $limit;'
+        self.assertEqual(short.count(loop), 1)
+        self.assertEqual(short.count(size_guard), 1)
+        helper.write_text(short.replace(loop, '''
+sub evidence {
+    my ($name, @fields) = @_;
+    if (open(my $file, ">", "$ENV{PLANNER_EVIDENCE}/$name")) {
+        print $file join(" ", @fields), "\\n";
+        close($file);
+    }
+}
+evidence("supervisor", $$, $child);
+my $prepared = 0;
+while (!$interrupt) {
+    my $now = clock_gettime(CLOCK_MONOTONIC);
+    if (!$prepared && $now < $deadline && -f "$ENV{PLANNER_EVIDENCE}/ready") {
+        $prepared = 1;
+        $deadline = $now + FIXTURE_SECONDS;
+    }
+    my $left = $deadline - $now;
+    if ($left <= 0) {
+        evidence("outcome", $prepared ? "deadline" : "readiness deadline");
+        last;
+    }
+'''.strip().replace('FIXTURE_SECONDS', str(deadline))).replace(size_guard, '''
+    last unless defined($length);
+    if (length($output) + $length > $limit) {
+        evidence("outcome", "overflow");
+        last;
+    }
+'''.rstrip()))
         self.mock_command('delta', r'''
 printf '%s\0' "$@" >> "$TRACE"
 cat
@@ -724,86 +825,124 @@ exit 47
         original = b''.join(arg.encode() + b'\0' for arg in arguments)
         command = ['/bin/sh', str(helper), 'delta', *arguments]
         data = b'original stdin without newline'
-        self.mock_command('python3', '''
-if [[ $PLANNER_CASE == record ]]; then exec cat "$PAYLOAD"; fi
-if [[ $PLANNER_CASE == stubborn ]]; then
-    trap "" TERM
-    printf '%s %s %s\n' "$PPID" "$$" "$$" >"$STAGE"
-    exec sleep 20
-fi
-if [[ $PLANNER_CASE == closing ]]; then exec >&-; fi
-sleep 20 &
-child=$!
-trap 'wait "$child" || :; exit 143' TERM
-printf '%s %s %s\n' "$PPID" "$$" "$child" >"$STAGE"
+        input_file = self.fixtures / 'stdin'
+        input_file.write_bytes(data)
+        planner = self.mock_command('python3', r'''
 case $PLANNER_CASE in
-    late) sleep 5; printf 'late plan\n' ;;
+    preflight) printf 'planner fixture ready\n'; exit 0 ;;
+    record) exec cat "$PAYLOAD" ;;
+esac
+cd "$PLANNER_EVIDENCE"
+: >entered
+# Open both ends so startup and cleanup never block while opening the FIFO.
+exec 4<>release
+: >initializing
+case $PLANNER_CASE in
+    stubborn)
+        trap "" TERM
+        child=$$
+        ;;
+    hang|late|overflow|closing)
+        if [[ $PLANNER_CASE == closing ]]; then exec >&-; fi
+        (read -r -t 20 -u 4 || :) &
+        child=$!
+        trap 'wait "$child" || :; exit 143' TERM
+        ;;
+    *) exit 96 ;;
+esac
+printf '%s %s %s\n' "$PPID" "$$" "$child" >stage
+printf '%s\n' "$PLANNER_CASE" >ready
+case $PLANNER_CASE in
+    stubborn) read -r -t 20 -u 4 || : ;;
+    late)
+        if ! read -r -t 5 -u 4; then printf 'late plan\n'; fi
+        ;;
     overflow) cat "$PAYLOAD"; wait "$child" ;;
     hang|closing) wait "$child" ;;
 esac
 ''')
+        # Prepare this executable once, without creating scenario evidence or children.
+        with patch.dict(self.env, PLANNER_CASE='preflight'):
+            prepared = self.run_command([str(planner)], code=None, timeout=5)
+        self.assertEqual((prepared.returncode, prepared.stdout, prepared.stderr),
+                         (0, 'planner fixture ready\n', ''), 'planner fixture preflight failed')
+
+        payload = self.fixtures / 'oversized-plan'
+        payload.write_bytes(b'x' * 16384)
+        self.env['PAYLOAD'] = str(payload)
         for scenario in ('hang', 'late', 'overflow', 'stubborn'):
             with self.subTest(scenario=scenario):
-                stage.unlink(missing_ok=True)
-                trace.unlink(missing_ok=True)
-                payload.write_bytes(b'x' * 16384)
-                env = dict(self.env, PLANNER_CASE=scenario)
-                result = subprocess.run(command, input=data, env=env, timeout=7, capture_output=True)
-                self.assertEqual((result.returncode, result.stdout, result.stderr), (47, data, b''))
-                self.assertEqual(trace.read_bytes(), original)
-                _, pgid, child = map(int, stage.read_text().split())
-                wait_group_exit(pgid)
-                with self.assertRaises(ProcessLookupError):
-                    os.kill(child, 0)
-                self.assertEqual(list(self.tmp.glob('dotfiles-pager.*')), [])
+                evidence = self.fixtures / scenario
+                with input_file.open('rb') as stdin, self._planner_fixture(
+                        command, evidence, scenario, stdin) as process:
+                    out, err = self.wait_command(process, 7)
+                    self.assertEqual((process.returncode, out, err), (47, data, b''))
+                    self.assertEqual((evidence / 'trace').read_bytes(), original)
+                    outcome = evidence / 'outcome'
+                    observed = outcome.read_text().strip() if outcome.is_file() else 'unobserved'
+                    self.assertTrue((evidence / 'ready').is_file(),
+                                    f'planner readiness missing (guard: {observed}, {deadline}s)')
+                    self.assertEqual((evidence / 'ready').read_text(), scenario + '\n')
+                    supervisor, pgid, child = self._planner_stage(evidence)
+                    self.assertEqual((evidence / 'supervisor').read_text(), f'{supervisor} {pgid}\n')
+                    self.assertNotEqual(supervisor, pgid)
+                    self.assertEqual(child == pgid, scenario == 'stubborn')
+                    self.assertEqual(observed, 'overflow' if scenario == 'overflow' else 'deadline')
+                    self._planner_exited(supervisor, pgid, child)
 
         options = ['--dark', '--syntax-theme=Catppuccin Mocha', '--minus-style=syntax #123456',
                    '--plus-style=syntax #abcdef']
         raw = '\n'.join(('dotfiles-mocha-v1', *options, 'end', '')).encode()
-        self.env['PLANNER_CASE'] = 'record'
         for size in (8192, 8193):
             with self.subTest(bytes=size):
                 padding = b' ' * (size - len(raw))
+                evidence = self.fixtures / f'bytes-{size}'
+                evidence.mkdir()
+                payload = evidence / 'payload'
+                trace = evidence / 'trace'
                 payload.write_bytes(raw.replace(b'\nend\n', padding + b'\nend\n'))
-                trace.unlink(missing_ok=True)
-                result = subprocess.run(command, input=data, env=self.env, timeout=5, capture_output=True)
+                env = dict(self.env, PLANNER_CASE='record', PLANNER_EVIDENCE=str(evidence),
+                           PAYLOAD=str(payload), TRACE=str(trace))
+                result = subprocess.run(command, input=data, env=env, timeout=5, capture_output=True)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (47, data, b''))
                 themed = ('\0'.join(options).encode() + padding + b'\0') if size == 8192 else b''
                 self.assertEqual(trace.read_bytes(), themed + original)
+                if size == 8193:
+                    self.assertEqual((evidence / 'outcome').read_text(), 'overflow\n')
                 self.assertEqual(list(self.tmp.glob('dotfiles-pager.*')), [])
 
         helper.write_text(script)
         for interrupt in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
             for target in ('launcher', 'supervisor', 'group', 'supervisor after EOF'):
                 with self.subTest(signal=interrupt, target=target):
-                    stage.unlink(missing_ok=True)
-                    trace.unlink(missing_ok=True)
-                    self.env['PLANNER_CASE'] = 'closing' if target.endswith('EOF') else 'hang'
-                    process = self.start_command(command)
-                    deadline = time.monotonic() + 8
-                    while not stage.exists() or not stage.stat().st_size:
-                        self.assertIsNone(process.poll(), 'launcher exited before planner readiness')
-                        self.assertLess(time.monotonic(), deadline, 'planner never started')
-                        time.sleep(0.01)
-                    supervisor, pgid, child = map(int, stage.read_text().split())
-                    records = list(self.tmp.glob('dotfiles-pager.*'))
-                    self.assertEqual(len(records), 1)
-                    info = records[0].stat()
-                    self.assertEqual((info.st_uid, info.st_mode & 0o777, info.st_nlink),
-                                     (os.geteuid(), 0o600, 1))
-                    if target == 'group':
-                        os.killpg(process.pid, interrupt)
-                    else:
-                        os.kill(supervisor if target.startswith('supervisor') else process.pid,
-                                interrupt)
-                    self.wait_command(process, 3)
-                    self.assertIn(process.returncode, (-interrupt, 128 + interrupt))
-                    self.assertFalse(trace.exists())
-                    wait_group_exit(pgid)
-                    for pid in (supervisor, pgid, child):
-                        with self.assertRaises(ProcessLookupError):
-                            os.kill(pid, 0)
-                    self.assertEqual(list(self.tmp.glob('dotfiles-pager.*')), [])
+                    evidence = self.fixtures / f'{interrupt.name}-{target}'
+                    scenario = 'closing' if target.endswith('EOF') else 'hang'
+                    with self._planner_fixture(command, evidence, scenario) as process:
+                        limit = time.monotonic() + 8
+                        while not (evidence / 'ready').is_file():
+                            check_cancel()
+                            self.assertIsNone(process.poll(), 'launcher exited before planner readiness')
+                            self.assertLess(time.monotonic(), limit, 'planner readiness wait expired')
+                            time.sleep(0.01)
+                        supervisor, pgid, child = self._planner_stage(evidence)
+                        self.assertIsNone(process.poll(), 'launcher exited before the interrupt')
+                        self.assertEqual(os.getpgid(supervisor), process.pid)
+                        self.assertEqual(os.getsid(pgid), process.pid)
+                        self.assertEqual((os.getpgid(pgid), os.getpgid(child)), (pgid, pgid))
+                        records = list(self.tmp.glob('dotfiles-pager.*'))
+                        self.assertEqual(len(records), 1)
+                        info = records[0].stat()
+                        self.assertEqual((info.st_uid, info.st_mode & 0o777, info.st_nlink),
+                                         (os.geteuid(), 0o600, 1))
+                        if target == 'group':
+                            os.killpg(process.pid, interrupt)
+                        else:
+                            os.kill(supervisor if target.startswith('supervisor') else process.pid,
+                                    interrupt)
+                        self.wait_command(process, 3)
+                        self.assertIn(process.returncode, (-interrupt, 128 + interrupt))
+                        self.assertFalse((evidence / 'trace').exists())
+                        self._planner_exited(supervisor, pgid, child)
 
     @unittest.skipUnless(os.access('/usr/bin/perl', os.X_OK), 'system Perl supervisor unavailable')
     def test_planner_signal_status_survives_a_probe_holding_stdout(self):
