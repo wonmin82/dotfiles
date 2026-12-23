@@ -712,6 +712,27 @@ exit 39
                         f'out-of-range planner identifiers: {identifiers}')
         return identifiers
 
+    def _planner_wait_status(self, evidence, pgid):
+        try:
+            status_record = (evidence / 'wait-status').read_bytes()
+        except FileNotFoundError:
+            raise self.failureException(f'planner wait-status missing for leader {pgid}') from None
+        record = re.fullmatch(rb'([1-9][0-9]{0,9}) ([0-9]{1,5})\n', status_record)
+        self.assertIsNotNone(record,
+                             f'incomplete or invalid planner wait-status: {status_record[:128]!r}')
+        waited, status = map(int, record.groups())
+        self.assertLessEqual(waited, 2**31 - 1, f'out-of-range waited PID: {waited}')
+        self.assertLessEqual(status, 0xffff, f'out-of-range raw wait status: {status}')
+        self.assertEqual(waited, pgid,
+                         f'waited PID mismatch: expected planner {pgid}, got {waited}, raw status {status}')
+        if os.WIFSIGNALED(status):
+            self.assertIn(os.WTERMSIG(status), signal.valid_signals(),
+                          f'planner {pgid} raw wait status {status} encodes an invalid signal')
+        else:
+            self.assertTrue(os.WIFEXITED(status),
+                            f'planner {pgid} raw wait status {status} does not show termination')
+        return status
+
     def _planner_exited(self, supervisor, pgid, child):
         wait_group_exit(pgid)
         deadline = time.monotonic() + 1
@@ -771,16 +792,8 @@ exit 39
         finally:
             os.close(fd)
 
-    @unittest.skipUnless(os.access('/usr/bin/perl', os.X_OK), 'system Perl supervisor unavailable')
-    def test_planner_deadline_size_and_interrupt_clean_up(self):
-        installed = self.home / '.local/libexec/dotfiles'
-        installed.mkdir(parents=True)
-        for name in ('pager_colors.py', 'theme_assets.py'):
-            shutil.copyfile(ROOT / 'zsh/runtime/commands' / name, installed / name)
-        helper = self.fixtures / 'pager-colors.sh'
-        script = (ROOT / 'common/pager-colors.sh').read_text()
-        deadline = 2
-        self.assertEqual(script.count(' + 16;'), 1)
+    def _instrument_planner_supervisor(self, script, deadline):
+        self.assertEqual(script.count(' + 16;'), 1, 'expected one production planner deadline')
         short = script.replace(' + 16;', f' + {deadline};')
         # Keep the original loop and cleanup. The copy gives fixture startup its
         # own bounded window and records which guard actually stopped planning.
@@ -790,12 +803,12 @@ exit 39
             'my $status = $?;': 'my $status = $?;\nevidence("wait-status", $waited, $status);',
             '3>&- 2>/dev/null &': '3>&- 2>"$PLANNER_EVIDENCE/supervisor-stderr" &',
         }
-        self.assertEqual(short.count(loop), 1)
-        self.assertEqual(short.count(size_guard), 1)
+        self.assertEqual(short.count(loop), 1, 'expected one planner deadline loop')
+        self.assertEqual(short.count(size_guard), 1, 'expected one planner output size guard')
         for old, new in diagnostics.items():
-            self.assertEqual(short.count(old), 1)
+            self.assertEqual(short.count(old), 1, f'expected one supervisor anchor: {old!r}')
             short = short.replace(old, new)
-        helper.write_text(short.replace(loop, '''
+        return short.replace(loop, '''
 sub evidence {
     my ($name, @fields) = @_;
     if (open(my $file, ">", "$ENV{PLANNER_EVIDENCE}/$name")) {
@@ -822,7 +835,18 @@ while (!$interrupt) {
         evidence("outcome", "overflow");
         last;
     }
-'''.rstrip()))
+'''.rstrip())
+
+    @unittest.skipUnless(os.access('/usr/bin/perl', os.X_OK), 'system Perl supervisor unavailable')
+    def test_planner_deadline_size_and_interrupt_clean_up(self):
+        installed = self.home / '.local/libexec/dotfiles'
+        installed.mkdir(parents=True)
+        for name in ('pager_colors.py', 'theme_assets.py'):
+            shutil.copyfile(ROOT / 'zsh/runtime/commands' / name, installed / name)
+        helper = self.fixtures / 'pager-colors.sh'
+        script = (ROOT / 'common/pager-colors.sh').read_text()
+        deadline = 2
+        helper.write_text(self._instrument_planner_supervisor(script, deadline))
         self.mock_command('delta', r'''
 printf '%s\0' "$@" >> "$TRACE"
 cat
@@ -906,6 +930,15 @@ esac
                     self.assertNotEqual(supervisor, pgid)
                     self.assertEqual(child == pgid, scenario == 'stubborn')
                     self.assertEqual(observed, 'overflow' if scenario == 'overflow' else 'deadline')
+                    status = self._planner_wait_status(evidence, pgid)
+                    if scenario == 'stubborn':
+                        if not os.WIFSIGNALED(status):
+                            self.fail(f'planner {pgid} exited with code {os.WEXITSTATUS(status)} '
+                                      f'(raw wait status {status}); expected SIGKILL')
+                        terminating_signal = os.WTERMSIG(status)
+                        self.assertEqual(terminating_signal, signal.SIGKILL,
+                                         f'planner {pgid} terminated by signal {terminating_signal} '
+                                         f'(raw wait status {status}); expected SIGKILL')
                     self._planner_exited(supervisor, pgid, child)
 
         options = ['--dark', '--syntax-theme=Catppuccin Mocha', '--minus-style=syntax #123456',
