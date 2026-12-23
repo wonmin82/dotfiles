@@ -16,6 +16,9 @@ call assert_equal([0, 0, 0, 0, 0, 0, 1], sort(values(g:local_platform)))
 call assert_equal(g:local_platform, g:dotvim_platform)
 '''
 
+INFOCMP_ARGS = ('-1', '-x', 'xterm-direct')
+DIRECT_COLORS = '0x1000000'
+
 
 class VimRegression(IsolatedTest):
     def setUp(self):
@@ -90,7 +93,9 @@ qall!
             if status is None:
                 os.kill(pid, signal.SIGKILL)
                 os.waitpid(pid, 0)
-        self.assertEqual(status, 0, 'Vim PTY failed or timed out')
+        self.assertIsNotNone(status, 'Vim exit unavailable: PTY timed out after 5 seconds')
+        self.assertEqual(status, 0,
+                         f'Vim exit={os.waitstatus_to_exitcode(status)}, PTY timed out=False')
 
     def test_terminal_rgb_default_and_local_precedence(self):
         local = self.local.read_text()
@@ -148,26 +153,158 @@ if exists('+termguicolors') && has('job')
 endif
 """, terminal=True)
 
-    def test_direct_terminfo_rgb_capabilities(self):
+    def _prepare_direct_terminfo(self):
         tic = self.require_command('tic')
         source = self.fixtures / 'direct.terminfo'
         compiled = self.fixtures / 'terminfo'
         source.write_text('xterm-direct|Dotfiles terminal fixture,\n\tuse=xterm-256color,\n')
         compiled.mkdir()
         self.run_command([tic, '-o', str(compiled), str(source)])
-        self.mock_command('infocmp', r'''
-[[ $1 == -1 && $2 == -x && $3 == xterm-direct ]]
+        infocmp = self.mock_command('infocmp', r'''
+printf '%s\0' "$0" "$$" "$FIXTURE_COLORS" "$@" > "$FIXTURE_EVIDENCE/entry"
+[[ $# == 3 && $1 == -1 && $2 == -x && $3 == xterm-direct ]]
+
+stall() {
+    exec 3< "$FIXTURE_EVIDENCE/release"
+    printf '%s\n' "$FIXTURE_STALL" > "$FIXTURE_EVIDENCE/stalled"
+    # Cleanup can release this read. Its own deadline also bounds an orphan.
+    read -r -t 15 <&3 || :
+    : > "$FIXTURE_EVIDENCE/stall-returned"
+}
+
+if [[ $FIXTURE_STALL == before-output ]]; then
+    stall
+    exit 1
+fi
 printf 'xterm-direct|fixture,\n\tcolors#%s,\n\tsetaf=fixture,\n\tsetab=fixture,\n' "$FIXTURE_COLORS"
+: > "$FIXTURE_EVIDENCE/output-complete"
+if [[ $FIXTURE_STALL == after-output ]]; then
+    stall
+    exit 1
+fi
 ''')
         self.env.update(TERM='xterm-direct', TERMINFO=str(compiled))
-        for colors, expected in (('0x1000000', '1'), ('256', '0')):
-            self.env.update(FIXTURE_COLORS=colors, EXPECTED_RGB=expected)
+        evidence = self._terminfo_evidence('preflight', DIRECT_COLORS)
+        try:
+            result = self.run_command(['infocmp', *INFOCMP_ARGS])
+            self.assertEqual(result.stderr, '')
+            self.assertEqual(result.stdout, 'xterm-direct|fixture,\n'
+                             f'\tcolors#{DIRECT_COLORS},\n\tsetaf=fixture,\n\tsetab=fixture,\n')
+            self._assert_terminfo_evidence(evidence, DIRECT_COLORS, '', infocmp)
+        except AssertionError as error:
+            self.fail(f'{error}\n{self._terminfo_diagnostics(evidence, DIRECT_COLORS, None)}')
+        return infocmp
+
+    def _terminfo_evidence(self, scenario, colors, stall=''):
+        evidence = self.fixtures / scenario
+        evidence.mkdir()
+        self.env.update(FIXTURE_EVIDENCE=str(evidence), FIXTURE_COLORS=colors, FIXTURE_STALL=stall)
+        return evidence
+
+    def _terminfo_entry(self, evidence):
+        try:
+            fields = (evidence / 'entry').read_bytes().split(b'\0')
+        except FileNotFoundError:
+            return []
+        # Drop the terminator only when the last field was written in full.
+        return [os.fsdecode(field) for field in fields[:-1]]
+
+    def _terminfo_diagnostics(self, evidence, colors, expected, stall=''):
+        try:
+            entry = self._terminfo_entry(evidence)
+            required = ['entry']
+            if stall != 'before-output':
+                required.append('output-complete')
+            if stall:
+                required.append('stalled')
+            if expected is not None:
+                required.append('vim-support')
+            missing = [marker for marker in required if not (evidence / marker).exists()]
+            detail = (f'fixture entered={bool(entry)}, executable/PID/capability/argv={entry!r}, '
+                      f'output completed={(evidence / "output-complete").is_file()}, '
+                      f'missing markers={missing}')
+        except OSError as error:
+            detail = f'could not read fixture evidence: {error}'
+        return f'{evidence.name}: expected colors#{colors}, RGB={expected}; {detail}'
+
+    def _assert_terminfo_evidence(self, evidence, colors, stall, infocmp):
+        entry = self._terminfo_entry(evidence)
+        self.assertGreaterEqual(len(entry), 3, 'Missing or incomplete fixture entry')
+        self.assertEqual(entry[0], str(infocmp))
+        self.assertEqual(entry[2:], [colors, *INFOCMP_ARGS])
+        self.assertEqual((evidence / 'output-complete').is_file(), stall != 'before-output')
+        if stall:
+            self.assertTrue((evidence / 'stalled').is_file(), 'Missing stall stage marker')
+            self.assertEqual((evidence / 'stalled').read_text(), stall + '\n')
+            self.assertFalse((evidence / 'stall-returned').exists(), 'Fixture returned from its stall')
+
+    def _wait_for_terminfo_exit(self, evidence):
+        entry = self._terminfo_entry(evidence)
+        if len(entry) < 2:
+            return
+        pid = int(entry[1])
+        self.assertGreater(pid, 1, 'Invalid fixture PID')
+        deadline = time.monotonic() + 1
+        while True:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            if time.monotonic() >= deadline:
+                self.fail(f'{evidence.name}: fixture PID {pid} survived probe shutdown')
+            time.sleep(0.02)
+
+    def _release_terminfo_stall(self, evidence, release, writer):
+        # A private FIFO can release a surviving fixture without signaling a recycled PID.
+        release.unlink()
+        os.write(writer, b'\n')
+        self._wait_for_terminfo_exit(evidence)
+
+    def _run_direct_terminfo(self, infocmp, scenario, colors, expected, *, stall=''):
+        evidence = self._terminfo_evidence(scenario, colors, stall)
+        if stall:
+            release = evidence / 'release'
+            os.mkfifo(release)
+            writer = os.open(release, os.O_RDWR | os.O_NONBLOCK)
+            self.addCleanup(os.close, writer)
+            self.addCleanup(self._release_terminfo_stall, evidence, release, writer)
+        self.env['EXPECTED_RGB'] = str(expected)
+        vim_exited = False
+        try:
             self.run_vim("""
 if exists('+termguicolors') && has('job')
-    call assert_equal($TERM, &term)
+    call assert_equal('xterm-direct', &term)
     call assert_equal(str2nr($EXPECTED_RGB), &termguicolors)
+    call writefile(['supported'], $FIXTURE_EVIDENCE . '/vim-support')
+else
+    call writefile(['unsupported'], $FIXTURE_EVIDENCE . '/vim-support')
 endif
 """, terminal=True)
+            vim_exited = True
+            support_file = evidence / 'vim-support'
+            self.assertTrue(support_file.is_file(), 'Missing Vim feature marker')
+            support = support_file.read_text()
+            if support != 'unsupported\n':
+                self.assertEqual(support, 'supported\n')
+                self._assert_terminfo_evidence(evidence, colors, stall, infocmp)
+                if stall:
+                    self._wait_for_terminfo_exit(evidence)
+        except AssertionError as error:
+            status = '\nVim exit=0, PTY timed out=False' if vim_exited else ''
+            self.fail(f'{error}{status}\n{self._terminfo_diagnostics(evidence, colors, expected, stall)}')
+
+    def test_direct_terminfo_rgb_capabilities(self):
+        infocmp = self._prepare_direct_terminfo()
+        self._run_direct_terminfo(infocmp, 'direct-color', DIRECT_COLORS, 1)
+        self._run_direct_terminfo(infocmp, '256-color', '256', 0)
+
+    def test_direct_terminfo_timeout_before_output(self):
+        infocmp = self._prepare_direct_terminfo()
+        self._run_direct_terminfo(infocmp, 'before-output', DIRECT_COLORS, 0, stall='before-output')
+
+    def test_direct_terminfo_timeout_after_output(self):
+        infocmp = self._prepare_direct_terminfo()
+        self._run_direct_terminfo(infocmp, 'after-output', DIRECT_COLORS, 0, stall='after-output')
 
     def test_local_files_and_missing_coc_after_force(self):
         user_files = {
