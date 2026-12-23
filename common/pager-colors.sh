@@ -48,7 +48,7 @@ theme_plan()
         exec /usr/bin/perl -f -e '
 use strict;
 use warnings;
-use POSIX qw(setpgid _exit sigaction SA_NOCLDSTOP SIGCHLD SIGHUP SIGINT SIGTERM
+use POSIX qw(setpgid _exit sigaction SA_NOCLDSTOP SIGCHLD SIGHUP SIGINT SIGTERM EPERM
              WIFEXITED WEXITSTATUS WIFSIGNALED WTERMSIG);
 use Time::HiRes qw(clock_gettime sleep CLOCK_MONOTONIC);
 
@@ -70,7 +70,13 @@ pipe(my $reader, my $writer) or exit 1;
 my $child = fork();
 defined $child or exit 1;
 if ($child == 0) {
-    defined setpgid(0, 0) or _exit(1);
+    unless (defined setpgid(0, 0)) {
+        my $errno = 0 + $!;
+        _exit(1) unless $errno == EPERM;
+        # The supervisor may already have placed us in the intended group.
+        my $pgid = getpgrp();
+        _exit(1) unless defined($pgid) && $pgid == $$;
+    }
     close $reader;
     open(STDOUT, ">&", $writer) or _exit(1);
     close $writer;

@@ -271,13 +271,15 @@ fi
             self.assertEqual(result.returncode, code, f'{argv}\nstdout:\n{out}\nstderr:\n{err}')
         return result
 
-    def start_command(self, argv, *, stdout=subprocess.PIPE, cleanup=False, runner_paths=None):
+    def start_command(self, argv, *, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                      text=True, cleanup=False, runner_paths=None):
         if not cleanup:
             check_cancel()
         proc = subprocess.Popen(
-            argv, cwd=self.work, env=self.env, stdin=subprocess.DEVNULL,
-            stdout=stdout, stderr=subprocess.PIPE, text=True,
-            encoding='utf-8', errors='replace', start_new_session=True,
+            argv, cwd=self.work, env=self.env, stdin=stdin,
+            stdout=stdout, stderr=subprocess.PIPE, text=text,
+            encoding='utf-8' if text else None, errors='replace' if text else None,
+            start_new_session=True,
         )
         proc.group_checked = False
         proc.runner_paths = runner_paths
