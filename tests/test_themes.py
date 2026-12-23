@@ -74,6 +74,151 @@ cat "$TEST_ASSET"
 printf '\n%s' "${TEST_HTTP_STATUS:-200}"
 '''))
 
+    def test_theme_batch_results_and_private_channel(self):
+        zsh = shutil.which('zsh', path=os.defpath)
+        if not zsh:
+            self.skipTest('zsh unavailable')
+        for name in ('atuin', 'delta', 'mc', 'vivid'):
+            self.mock_command(name, 'exit 93')
+        helper = self.home / '.local/libexec/dotfiles/theme_assets.py'
+        helper.parent.mkdir(parents=True)
+        helper.touch()
+        self.mock_command('python3', r"""
+if [[ $2 == -c ]]; then echo ok; exit 0; fi
+echo "$3" >> "$HOME/calls"
+echo "$3: human output"
+[[ ${!#} == --batch ]] || exit 0
+case ${!3} in
+    missing) ;;
+    duplicate) printf updatedupdated >&3 ;;
+    partial) printf updated >&3; exit 49 ;;
+    [0-9]*) exit "${!3}" ;;
+    *) printf %s "${!3}" >&3 ;;
+esac
+""")
+        targets = ['iterm2', 'atuin', 'delta', 'mc', 'lscolors']
+        for outcomes, counts, rc in (
+            (['updated'] * 5, (5, 0, 0, 0), 0),
+            (['unchanged'] * 5, (0, 5, 0, 0), 0),
+            (['skipped'] * 5, (0, 0, 5, 0), 0),
+            (['updated', 'skipped', 'unchanged', 'partial', '11'], (1, 1, 1, 2), 1),
+            (['bogus', 'duplicate', 'missing', '48', '49'], (0, 0, 0, 5), 1),
+            (['unchanged', '130'], None, 130), (['updated', '143'], None, 143),
+        ):
+            with self.subTest(outcomes=outcomes):
+                self.env.update(zip(targets, outcomes))
+                (self.home / 'calls').write_text('')
+                result = self.run_command([zsh, '-dfc', r"""
+_SYSENV_OS=macos
+source "$1/terminal/colors.zsh"
+source "$1/commands/maintenance.zsh"
+exec 3>&1 4>&1
+setopt multios
+update-themes
+rc=$?
+[[ -o multios ]] || exit 80
+print three >&3
+print four >&4
+exit $rc
+""", 'themes', str(ROOT / 'zsh/runtime')], code=rc)
+                self.assertEqual((self.home / 'calls').read_text().splitlines(), targets[:len(outcomes)])
+                expected = [f'{target}: human output' for target in targets[:len(outcomes)]]
+                if counts:
+                    expected.append('update-themes: %d updated, %d unchanged, %d skipped, %d failed.' % counts)
+                self.assertEqual(result.stdout.splitlines(), [*expected, 'three', 'four'])
+                self.assertEqual(result.stderr.count('invalid theme refresh result'), 3 if 'bogus' in outcomes else 0)
+
+    def test_theme_python_path_order_and_failures(self):
+        zsh = shutil.which('zsh', path=os.defpath)
+        if not zsh:
+            self.skipTest('zsh unavailable')
+        for name in ('atuin', 'mc', 'delta', 'vivid', 'mise'):
+            self.mock_command(name, 'exit 98')
+        helper = self.home / '.local/libexec/dotfiles/theme_assets.py'
+        helper.parent.mkdir(parents=True)
+        helper.touch()
+        self.env['EXPECTED_MC'] = str(self.bin / 'mc')
+        candidates = {}
+        for minor in (8, 9, 10, 14):
+            directory = self.work / str(minor)
+            directory.mkdir()
+            python = directory / 'python3'
+            python.write_text(f'#!/bin/bash\nminor={minor}\n' + r'''
+[[ $1 == -IB ]] || exit 80
+if [[ $2 == -c ]]; then
+    if [[ $minor == 10 && -n ${ERROR-} ]]; then exit "$ERROR"; fi
+    if (( minor < $4 )); then echo old; else echo ok; fi
+else
+    if [[ $3 == mc ]]; then
+        count=0
+        for ((i=4; i<=$#; i++)); do
+            [[ ${!i} == --tool ]] || continue
+            ((i++))
+            [[ ${!i} == "$EXPECTED_MC" ]] || exit 81
+            ((count++))
+        done
+        [[ $count == 1 ]] || exit 82
+    fi
+    echo "$3 $minor"
+    [[ ${!#} != --batch ]] || printf unchanged >&3
+    exit "${HELPER_STATUS:-0}"
+fi
+''')
+            python.chmod(0o755)
+            candidates[minor] = directory
+        runtime = self.work / 'latest'
+        runtime.symlink_to(candidates[10])
+        excluded = []
+        for name in ('shims', 'linked', 'broken', 'missing', 'disabled', 'dispatch'):
+            directory = self.work / name
+            directory.mkdir()
+            excluded.append(directory)
+            python = directory / 'python3'
+            if name == 'shims':
+                python.write_text('#!/bin/sh\nexit 99\n')
+                python.chmod(0o755)
+            elif name == 'linked':
+                os.link(self.bin / 'mise', python)
+            elif name == 'broken':
+                python.symlink_to('absent')
+            elif name == 'disabled':
+                python.touch()
+            elif name == 'dispatch':
+                other = self.mock_command('mise.2026.12.14', 'exit 97')
+                python.symlink_to(other)
+                (directory / 'mc').symlink_to(other)
+
+        def refresh(*dirs, target='', code=0):
+            self.env['PATH'] = os.pathsep.join(map(str, [*excluded, *dirs, self.bin]))
+            return self.run_command([zsh, '-dfc', '''
+_SYSENV_OS=macos
+source "$1/terminal/colors.zsh"
+source "$1/commands/maintenance.zsh"
+shift
+update-themes "$@"
+''', 'themes', str(ROOT / 'zsh/runtime'), *([target] if target else [])], code=code).stdout.splitlines()
+
+        self.assertEqual(refresh(runtime, candidates[14]), [
+            'iterm2 10', 'atuin 14', 'delta 10', 'mc 10', 'lscolors 10', 'update-themes: 0 updated, 5 unchanged, 0 skipped, 0 failed.'])
+        self.assertEqual(refresh(candidates[8], candidates[9]), [
+            'iterm2 9', 'atuin: skipped: installed Python 3.11+ unavailable',
+            'delta 9', 'mc 9', 'lscolors 9', 'update-themes: 0 updated, 4 unchanged, 1 skipped, 0 failed.'])
+        self.assertEqual(refresh(candidates[14], runtime, target='mc'), ['mc 14'])
+        runtime.unlink()
+        self.assertEqual(refresh(runtime, candidates[9], target='mc'), ['mc 9'])
+        runtime.symlink_to(candidates[14])
+        self.assertEqual(refresh(runtime, candidates[9], target='mc'), ['mc 14'])
+        candidates[10].joinpath('python3').chmod(0o644)
+        self.assertEqual(refresh(candidates[10], runtime, target='mc'), ['mc 14'])
+        candidates[10].joinpath('python3').chmod(0o755)
+        for rc in (0, 11, 48, 130, 143):
+            self.env['ERROR'] = str(rc)
+            self.assertEqual(refresh(candidates[10], runtime, target='atuin', code=rc or 1), [])
+        del self.env['ERROR']
+        self.env['HELPER_STATUS'] = '49'
+        self.assertEqual(refresh(candidates[10], runtime, target='mc', code=49), ['mc 10'])
+
+
     def test_iterm_availability_checks_installation_before_ancestor_process(self):
         for bundle in (Path('/Applications/iTerm.app'), self.home / 'Applications/iTerm2.app'):
             with self.subTest(bundle=bundle), patch.object(sys, 'platform', 'darwin'), \
@@ -1507,8 +1652,11 @@ source "$2"
 shift 2
 functions[fixture_refresh]=$functions[__dotfiles_refresh_theme]
 __dotfiles_refresh_theme() {
-    [[ $1 == mc ]] || return 0
-    fixture_refresh "$@"
+    if [[ $1 == mc ]]; then
+        fixture_refresh "$@"
+    else
+        theme_outcome=skipped
+    fi
 }
 update-themes "$@"
 '''
@@ -1548,6 +1696,11 @@ update-themes "$@"
                              str(commands / 'maintenance.zsh'), *args], code=int(failed))
                     self.assertIn(diagnostic, result.stderr if failed else result.stdout)
                     self.assertEqual(result.stdout.count('mc: skin '), int('TEST_MC_OFFLINE' not in overrides))
+                    if not args:
+                        updated = int(diagnostic == 'activated')
+                        unchanged = int(not failed and not updated)
+                        self.assertIn(f'{updated} updated, {unchanged} unchanged, 4 skipped, {int(failed)} failed.',
+                                      result.stdout)
                     if expected is None or expected == ini:
                         self.assertEqual((snapshot_tree(self.home), snapshot_tree(self.config.parent)), before)
                     else:

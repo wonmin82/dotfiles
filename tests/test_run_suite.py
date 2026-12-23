@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -8,14 +9,90 @@ import textwrap
 import time
 import unittest
 from contextlib import redirect_stderr
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import support
-from run_suite import main, run
+from run_suite import main, run, verdict
 from support import IsolatedTest, ROOT
 
 
 class RunnerPolicy(unittest.TestCase):
+    def test_only_verified_native_shell_pid_can_differ(self):
+        from benchmark_zsh import comparable_trace
+
+        def hook(*args):
+            return [['/bin/mise', '/bin/mise', 'hook-env', *args, '-s', 'zsh']]
+
+        trace = hook('--shell-pid', '123')
+        self.assertEqual(comparable_trace(trace, '123', expect_pid=True),
+                         comparable_trace(hook('--shell-pid', '234'), '234', expect_pid=True))
+        self.assertEqual(trace, hook('--shell-pid', '123'))
+        self.assertEqual(comparable_trace(hook(), '', expect_pid=False), hook())
+        for raw, pid in ((trace, '456'), (trace, ''), (hook(), '123'),
+                         (hook('--shell-pid'), '123'), (hook('--shell-pid', '123', '--shell-pid', '123'), '123')):
+            with self.assertRaises(ValueError):
+                comparable_trace(raw, pid, expect_pid=True)
+
+    def test_mise_trace_accepts_only_the_two_guarded_queries(self):
+        from benchmark_zsh import comparable_trace
+
+        listing = ['/bin/mise', '/bin/mise', 'ls', '--current', '--installed', '--json']
+        generation = ['/bin/mise', '/bin/mise', 'completion', 'zsh']
+        parser = ['/bin/python3', 'python3', '-I', '-S', '-c', 'parse']
+        marker = ['-- changed precmd']
+        baseline = [listing, parser, marker, generation]
+        expected = comparable_trace(baseline, '', expect_pid=False, baseline=True, mise='/bin/mise')
+        query, _, _, script = expected
+        self.assertEqual(query, [*listing[:2], '--dry-run', *listing[2:]])
+        self.assertEqual(script, [*generation[:2], '--dry-run', *generation[2:]])
+        for wrong in (listing, listing + ['--dry-run'], query[:3] + query[2:],
+                      query[:-1], ['/other/mise', *query[1:]]):
+            self.assertNotEqual(expected, [wrong, parser, marker, script])
+        for wrong in ([parser, query, marker, script], [query, marker, parser, script],
+                      [*expected, listing], [*expected, script], expected[:-1],
+                      [query, parser, marker, generation]):
+            self.assertNotEqual(expected, comparable_trace(wrong, '', expect_pid=False, mise='/bin/mise'))
+
+    def test_ci_requires_a_success_for_each_named_native_case(self):
+        class Fixture(unittest.TestCase):
+            def test_pass(self):
+                pass
+
+            @unittest.skip('native binary unavailable')
+            def test_skip(self):
+                pass
+
+            @unittest.expectedFailure
+            def test_expected_failure(self):
+                self.fail()
+
+            def test_failure(self):
+                self.fail()
+
+        passing = Fixture('test_pass')
+        group = passing.id().rsplit('.', 1)[0]
+        self.assertEqual(run(unittest.TestSuite([passing]), required_groups=(group,),
+                             required_tests=(passing.id(),), stream=io.StringIO()), 0)
+        for method in ('test_missing', 'test_skip', 'test_expected_failure', 'test_failure'):
+            with self.subTest(method=method):
+                passing = Fixture('test_pass')
+                selected = [passing]
+                if hasattr(Fixture, method):
+                    selected.append(Fixture(method))
+                required = f'{group}.{method}'
+                output = io.StringIO()
+                self.assertEqual(run(unittest.TestSuite(selected), required_groups=(group,),
+                                     required_tests=(required,), allowed_skips=(required,),
+                                     stream=output), 1)
+                self.assertIn(f'Missing passing required test: {required}', output.getvalue())
+        counts = dict(started={passing.id()}, passed={passing.id()}, failures=set(),
+                      errors=set(), skips=set(), expected=set(), unexpected=set())
+        output = io.StringIO()
+        self.assertEqual(verdict(counts, 2, (group,), (), output,
+                                 required_tests=(passing.id(), f'{group}.test_not_run')), 1)
+        self.assertIn('test_not_run (not run)', output.getvalue())
+
     def test_allowed_and_unexpected_skip_and_missing_group(self):
         class Fixture(unittest.TestCase):
             def test_pass(self):
@@ -67,6 +144,215 @@ class RunnerPolicy(unittest.TestCase):
                              stream=io.StringIO()), 1)
 
 
+class ExecutionTrace(IsolatedTest):
+    def setUp(self):
+        super().setUp()
+        self.zsh = shutil.which('zsh', path=os.defpath)
+        if not self.zsh:
+            self.skipTest('zsh unavailable')
+        self.log = self.work / 'execve'
+
+    def host_trace(self, tracer):
+        if not tracer:
+            print('No host strace, checking Zsh executions only', file=sys.stderr)
+            return []
+        options = [tracer, '-f', '-qq', '-e', 'execve', '-s', '4096', '-o', str(self.log)]
+        self.log.unlink(missing_ok=True)
+        probe = self.run_command([*options, self.zsh, '-dfc', ':'], code=None)
+        if probe.returncode and re.search(
+                r'\bPTRACE_TRACEME(?:, [^\n)]*)?\)?: (?:Operation not permitted|Permission denied)$',
+                probe.stderr, re.MULTILINE):
+            print('Host ptrace denied, checking Zsh executions only', file=sys.stderr)
+            return []
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        self.assertIn(f'execve("{self.zsh}",', self.log.read_text())
+        return options
+
+    def test_host_strace_preflight(self):
+        tracer = self.mock_command('strace', r'''
+if [[ -n ${DENY-} ]]; then
+    echo "$DENY" >&2
+    exit 1
+fi
+printf 'execve("%s", ...) = 0\n' "$9" > "$8"
+shift 8
+exec "$@"
+''')
+        for tool, error, diagnostic in (
+            (str(tracer), '', ''),
+            (None, '', 'No host strace'),
+            (str(tracer), 'strace: ptrace(PTRACE_TRACEME, ...): Operation not permitted', 'Host ptrace denied'),
+        ):
+            with self.subTest(tool=tool, error=error), redirect_stderr(io.StringIO()) as messages:
+                self.env['DENY'] = error
+                options = self.host_trace(tool)
+                self.assertEqual(bool(options), not diagnostic)
+                self.assertIn(diagnostic, messages.getvalue())
+                result = self.run_command([*options, self.zsh, '-dfc', 'print control'])
+                self.assertEqual(result.stdout, 'control\n')
+        for error in ('strace: invalid option', 'strace: open: Permission denied'):
+            self.env['DENY'] = error
+            with self.assertRaisesRegex(AssertionError, error):
+                self.host_trace(str(tracer))
+
+    def test_real_shell_rejects_extra_and_disguised_commands(self):
+        from benchmark_zsh import TRACE, comparable_trace, record_commands, work_counts
+
+        true = '/bin/true' if Path('/bin/true').exists() else '/usr/bin/true'
+        other = Path(true).with_name('false')
+        self.assertTrue(other.is_file())
+        # Independent markers survive the runtime queries' stderr redirection.
+        self.mise = self.mock_command('mise', 'echo invoked >&8')
+        alternate = self.mock_command(self.work / 'mise', 'echo alternate >&8')
+        self.env.update(OTHER=str(alternate.parent), ABSOLUTE_MISE=str(self.mise))
+        self.mise_log = self.home / 'calls'
+        self.mise_log.touch()
+        recorded = record_commands(self, list(self.bin.iterdir()))
+        tracer = shutil.which('strace', path=os.defpath) if sys.platform.startswith('linux') else None
+        options = self.host_trace(tracer)
+        if options:
+            print('Checking shell calls against host strace execve records', file=sys.stderr)
+
+        def collect(command, *, baseline=False, mise=str(self.mise), invoked=0, scoped=None):
+            script = "exec 8>&2\nPS4='+ %N:%i> '\n" + TRACE + """
+print -r -- '-- changed precmd' >/dev/null
+""" + command + """
+print -r -- '-- directory transition' >/dev/null
+print -rl -- completed precmd chpwd
+"""
+            self.log.unlink(missing_ok=True)
+            result = self.run_command([*options, self.zsh, '-dfc', script])
+            self.assertEqual(result.stderr.splitlines().count('invoked'), invoked)
+            self.assertEqual(result.stderr.splitlines().count('alternate'), int(scoped is not None))
+            if options:
+                calls = self.log.read_text()
+                self.assertIn(f'execve("{self.zsh}",', calls)
+                # Exclude the shell and recorder handoffs to saved fixture files.
+                observed = [(exe, json.loads(args)) for exe, args in
+                            re.findall(r'execve\("([^"]+)", (\[.*?\]),', calls)
+                            if exe != self.zsh and not exe.startswith(f'{self.fixtures}/exec-')]
+                if scoped is not None:
+                    self.assertEqual(observed, [(str(alternate), ['mise', *scoped.split()])], calls)
+            raw = work_counts(self, result, recorded)
+            rows = raw['argv']
+            self.assertEqual(rows[0], ["print -r -- '-- changed precmd'"])
+            self.assertEqual(rows[-1], ["print -r -- '-- directory transition'"])
+            if options:
+                self.assertEqual(observed, [(row[0], row[1:]) for row in rows[1:-1]], calls)
+            return comparable_trace(rows, raw['pid'], baseline=baseline, expect_pid=False, mise=mise)
+
+        control = collect(':', baseline=True)
+        self.assertEqual(control, collect(':'))
+        for command, expected in (
+            (true, [true, true]),
+            ('/bin/sh -c :', ['/bin/sh', '/bin/sh', '-c', ':']),
+            ('command date +%s >/dev/null', [str(self.bin / 'date'), 'date', '+%s']),
+        ):
+            with self.subTest(command=command):
+                candidate = collect(command)
+                self.assertEqual(candidate[1:-1], [expected])
+                self.assertNotEqual(control, candidate)
+        path = str(self.mise)
+        args = 'ls --current --installed --json'
+        braced = 'cmd=mise; command "${cmd}"'
+        for query in ('--version', args, 'completion zsh'):
+            guarded = query if query == '--version' else f'--dry-run {query}'
+            with self.subTest(query=query):
+                command = f'command mise {query}'
+                bare = collect(command, invoked=1)
+                self.assertEqual(bare[1:-1], [[path, 'mise', *query.split()]])
+                self.assertNotEqual(control, bare)
+                self.assertEqual(bare, collect(f'if ! {command}; then exit 71; fi', invoked=1))
+                self.assertEqual(bare, collect(f'{braced} {query}', invoked=1))
+                with self.assertRaisesRegex(ValueError, 'command-local PATH'):
+                    collect(f'PATH=$OTHER command mise {guarded}', scoped=guarded)
+                if query != '--version':
+                    reference = collect(command, baseline=True, invoked=1)
+                    self.assertNotEqual(reference, bare)
+                    self.assertEqual(reference, collect(f'command mise --dry-run {query}', invoked=1))
+                    for source in ('cmd=mise; command "$cmd"', braced):
+                        self.assertEqual(reference, collect(f'{source} {query}', baseline=True, invoked=1))
+                    self.assertEqual(reference, collect(f'{braced} {guarded}', invoked=1))
+            with self.subTest(query=query, path='alternate'), self.assertRaisesRegex(ValueError, 'command-local PATH'):
+                collect('cmd=mise; PATH=$OTHER command "${cmd}" ' + guarded, scoped=guarded)
+        for command in ('a=1 PATH=$OTHER b=2 command mise --version',
+                        'PATH=$OTHER ARGV0=mise command mise --version',
+                        'cmd=mise; if ! PATH=$OTHER command "${cmd}" --version; then exit 71; fi',
+                        'cmd=mise; if ! a=1 PATH=$OTHER b=2 command "${cmd}" --version; then exit 71; fi',
+                        'if ! PATH=$OTHER command mise --version; then exit 71; fi'):
+            with self.subTest(command=command), self.assertRaisesRegex(ValueError, 'command-local PATH'):
+                collect(command, scoped='--version')
+        absolute = collect('PATH=$OTHER command "$ABSOLUTE_MISE" --version', invoked=1)
+        self.assertEqual(absolute[1:-1], [[path, path, '--version']])
+        for prefix in ('', 'PATH=$OTHER '):
+            command = 'cmd=$ABSOLUTE_MISE; ' + prefix + 'command "${cmd}" --version'
+            self.assertEqual(absolute, collect(command, invoked=1))
+        spaced = self.work / 'mise with spaces'
+        spaced.symlink_to(self.mise)
+        self.env['SPACED'] = str(spaced)
+        with self.subTest(path=spaced):
+            masked = collect('ARGV0=mise command "${SPACED}" "two words"', invoked=1)
+            self.assertEqual(masked[1:-1], [[str(spaced), 'mise', 'two words']])
+        argument = collect('command mise example PATH=ignored', invoked=1)
+        self.assertEqual(argument[1:-1], [[path, 'mise', 'example', 'PATH=ignored']])
+        self.assertEqual(control, collect("print -r -- 'mise' 'ARGV0=/bin/true' '!' >/dev/null"))
+        strings = "cmd=mise; print -r -- '${cmd}' 'mise' 'ARGV0=/bin/true' 'PATH=ignored' >/dev/null"
+        self.assertEqual(control, collect(strings))
+        with self.subTest(arguments='literal assignments'):
+            literal = collect(braced + " example 'PATH=ignored' 'ARGV0=ignored'", invoked=1)
+            self.assertEqual(literal[1:-1], [[path, 'mise', 'example', 'PATH=ignored', 'ARGV0=ignored']])
+        self.assertEqual(collect(f'{path} --version', invoked=1)[1:-1], [[path, path, '--version']])
+        self.assertEqual(control, collect('mise() { :; }; mise --version; print mise ARGV0=ignored >/dev/null'))
+        nested = collect('mise() { command mise "$@"; }; mise "two words" ARGV0=arg', invoked=1)
+        self.assertEqual(nested[1:-1], [[path, 'mise', 'two words', 'ARGV0=arg']])
+        repeated = collect('command mise --version; command mise completion zsh; command mise --version', invoked=3)
+        probe = [path, 'mise', '--version']
+        self.assertEqual(repeated[1:-1], [probe, [path, 'mise', 'completion', 'zsh'], probe])
+        for operand in ('$cmd', '"$cmd"', '${cmd}', '"${cmd}"'):
+            with self.subTest(operand=operand):
+                candidate = collect(f'cmd=mise; command {operand} --version', invoked=1)
+                self.assertEqual(candidate[1:-1], [probe])
+                self.assertNotEqual(control, candidate)
+        for command in ('cmd=mise; if ! command "${cmd}" --version; then exit 71; fi',
+                        'cmd=mise; if ! command -- "${cmd}" --version; then exit 71; fi',
+                        'operand=mise; command "${operand}" --version',
+                        'if ! command -- mise --version; then exit 71; fi',
+                        'mise() { command mise "$@"; }; mise --version'):
+            with self.subTest(command=command):
+                self.assertEqual(collect(command, invoked=1)[1:-1], [probe])
+
+        # Exercise the actual nested query and activation shapes with a distinct argv[0].
+        setup = f'exe=mise; REPLY=$ABSOLUTE_MISE; set -- {args}; '
+        query = 'REPLY=$(ARGV0=$exe command "$REPLY" "$@" </dev/null 2>/dev/null)'
+        reference = collect(setup + query, baseline=True, invoked=1)
+        self.assertEqual(reference[1:-1], [[path, 'mise', '--dry-run', *args.split()]])
+        self.assertEqual(reference, collect(setup + query.replace('"$@"', '--dry-run "$@"'), invoked=1))
+        activation = collect(setup + '''
+typeset -A _dotfiles_mise=(exe mise)
+shims=1
+if ! code=$(MISE_ACTIVATE_SHIMS=$shims ARGV0=$_dotfiles_mise[exe] command "$REPLY" activate zsh 2>/dev/null); then
+    exit 72
+fi''', invoked=1)
+        self.assertEqual(activation[1:-1], [[path, 'mise', 'activate', 'zsh']])
+        with self.assertRaisesRegex(ValueError, 'Unresolved external target'):
+            collect('path=(); command mise --version')
+        with self.assertRaisesRegex(ValueError, 'Unresolved external target'):
+            collect('cmd=mise; ARGV0=mise command "${cmd:-other}" --version', invoked=1)
+        for assignments in ('', 'a=1 b=2 '):
+            prefix = f'{assignments}ARGV0={true} command'
+            reference = collect(f'{prefix} {true} {args}', baseline=True, mise=true)
+            self.assertEqual(reference, collect(f'{prefix} {true} --dry-run {args}', mise=true))
+            changed = collect(f'{prefix} {other} --dry-run {args}', mise=true)
+            self.assertEqual(changed[1][1:], reference[1][1:])
+            self.assertEqual(changed[1][0], str(other))
+            self.assertNotEqual(reference, changed)
+            conditional = f'if ! {prefix} {other} --dry-run {args}; then :; else exit 73; fi'
+            self.assertEqual(collect(conditional, mise=true), changed)
+            variable = prefix + ' "${cmd}"'
+            self.assertEqual(collect(f'cmd={true}; {variable} {args}', baseline=True, mise=true), reference)
+            self.assertEqual(collect(f'cmd={other}; {variable} --dry-run {args}', mise=true), changed)
+
+
 class ParallelRunner(IsolatedTest):
     def setUp(self):
         super().setUp()
@@ -90,6 +376,24 @@ class ParallelRunner(IsolatedTest):
 
     def fixture(self, module, source):
         (self.work / f'test_{module}.py').write_text(textwrap.dedent(source))
+
+    def test_global_mise_gate_requires_the_exact_discovered_method(self):
+        self.fixture('zsh', """
+            import unittest
+            class MiseGlobal(unittest.TestCase):
+                def test_native_upgrade(self):
+                    pass
+                test_native_macos_upgrade = test_native_upgrade
+        """)
+        self.assertIn('Mandatory CI coverage: passed', self.suite('--mise-global'))
+        self.fixture('zsh', """
+            import unittest
+            class MiseGlobal(unittest.TestCase):
+                def test_other(self):
+                    pass
+        """)
+        name = 'test_native_macos_upgrade' if sys.platform == 'darwin' else 'test_native_upgrade'
+        self.assertIn(name, self.suite('--mise-global', code=1))
 
     def test_fixture_skip_and_subtest_results_match(self):
         self.fixture('import_skip', '''

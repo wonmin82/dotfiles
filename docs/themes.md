@@ -66,7 +66,7 @@ executable on PATH or select an existing direct installation.
 | Command | Effect |
 | --- | --- |
 | `update-lscolors` | Generate both vivid color depths locally, without network access |
-| `update-themes` | Refresh applicable iTerm2, Atuin, delta and MC assets independently, then run `update-lscolors` once |
+| `update-themes` | Refresh applicable iTerm2, Atuin, delta and MC assets independently, then refresh LS_COLORS once |
 | `update-themes iterm2` | Refresh the validated preset when iTerm2 is installed in an Applications directory or running locally on macOS |
 | `update-themes atuin` | Prepare the managed TOML and select it in an eligible Atuin configuration |
 | `update-themes delta` | Prepare the validated Mocha feature for use with supported delta |
@@ -75,10 +75,32 @@ executable on PATH or select an existing direct installation.
 The commands run in interactive Dotfiles Zsh. Standalone updates report updated,
 unchanged, skipped or failed targets. A failed refresh returns a nonzero status
 even when a previous copy still works. `update-user` refreshes themes after the
-plugin and Vim steps and before local cleanup. `update-system` reaches the same
+Zsh plugin, Vim and global mise steps and before local cleanup. `update-system` reaches the same
 step through `update-user`. Optional failures are reported on stderr and
 cleanup continues. Interruptions and failures in required work retain their
 failure status.
+
+Explicit refresh checks the target first, then searches the current PATH
+for a direct `python3` for that target. Atuin requires 3.11+ for TOML.
+iTerm2, delta, MC and LS_COLORS require 3.9+. Missing files, shims and
+links to mise are skipped, including other installations named `mise-*` or `mise.*`. Only a confirmed older Python permits trying
+another interpreter after a probe. Exhaustion skips that target. Probe
+errors, signals and helper failures do not trigger a retry. A completed batch
+reports exactly five outcomes, for example
+`update-themes: 1 updated, 3 unchanged, 1 skipped, 0 failed.`
+A changed asset or managed selection counts as one update. Keeping a
+user choice or deferring MC activation does not add another outcome.
+Both LS_COLORS modes count together. A partial write followed by an error
+counts once as failed. Successful skips are separate from unchanged assets.
+Any failure returns 1 after the remaining targets run. An interruption
+returns immediately without a summary. Single-target calls retain their
+own output and exit status.
+
+A compatible older runtime may remain first after an upgrade. To use a
+new interpreter, run `update-themes` when it is active. No automatic
+reactivation, cache rebuild on a later prompt, SDK repair or profile
+reapplication follows. If the SDK loses its interpreter, run
+`iterm2-apply-colors --setup` explicitly.
 
 Explicit network refresh performs a full HTTPS GET from the corresponding
 official Catppuccin repo. Dotfiles checks the file format and accepted settings,

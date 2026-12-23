@@ -19,6 +19,38 @@ import support
 QUICK_GROUPS = ('test_cli', 'test_install_engine', 'test_manifests', 'test_backup', 'test_safety', 'test_app_configs')
 RUNTIME_GROUPS = ('test_vim', 'test_zsh', 'test_tmux', 'test_themes')
 NATIVE = 'test_platforms.NativeInstallers.test_'
+NATIVE_MISE_CLEAN = 'test_zsh.ZshRegression.test_mise_native_clean_preview_preserves_due_removals'
+NATIVE_MISE_GLOBAL = 'test_zsh.MiseGlobal.test_native_upgrade'
+NATIVE_MISE_MAC = 'test_zsh.MiseGlobal.test_native_macos_upgrade'
+MISE_REGRESSIONS = (
+    'test_run_suite.ExecutionTrace.test_real_shell_rejects_extra_and_disguised_commands',
+    'test_zsh.ZshRegression.test_mise_real_binary_acceptance',
+    'test_zsh.ZshRegression.test_mise_native_startup_and_protected_queries',
+    'test_zsh.ZshRegression.test_mise_native_bare_listing_consumes_receipt',
+    'test_zsh.ZshRegression.test_mise_native_bare_completion_consumes_receipt',
+    'test_zsh.ZshRegression.test_mise_native_tab_boundary',
+    'test_zsh.ZshRegression.test_mise_unsupported_dry_run_keeps_activation',
+    'test_zsh.ZshRegression.test_clean_mise_preserves_hook_state_and_native_status',
+    'test_zsh.ZshRegression.test_clean_mise_rejects_old_replaced_or_unverified_executable',
+    'test_zsh.ZshRegression.test_clean_mise_help_absence_late_install_and_name_ownership',
+    'test_zsh.ZshRegression.test_mise_absent_or_noninteractive_adds_nothing',
+    'test_zsh.ZshRegression.test_mise_prompts_start_no_processes_and_deactivation_cleans_up',
+    'test_zsh.ZshRegression.test_mise_automatic_repair_waits_for_new_native_evidence_in_a_pty',
+    'test_zsh.ZshRegression.test_mise_reactivation_repairs_the_next_interactive_dispatch',
+    'test_zsh.ZshRegression.test_mise_global_admission',
+    'test_zsh.ZshRegression.test_mise_global_account_records_and_platform_cache',
+    'test_zsh.ZshRegression.test_mise_json_parser_must_be_independent',
+    'test_zsh.ZshRegression.test_mise_own_completion_is_generated_on_first_use',
+    'test_zsh.ZshRegression.test_mise_global_cli_and_verification',
+    'test_zsh.ZshRegression.test_mise_global_order_and_failures',
+    'test_zsh.ZshRegression.test_mise_global_refuses_unsafe_launch_and_root',
+    'test_zsh.ZshRegression.test_mise_global_keeps_dispatch_state',
+    'test_zsh.ZshRegression.test_mise_homebrew_replacement',
+    'test_themes.ThemeAssets.test_theme_python_path_order_and_failures',
+    'test_themes.ThemeAssets.test_theme_batch_results_and_private_channel',
+    'test_zsh.ZshRegression.test_theme_maintenance_preserves_required_failures_and_interruption',
+    'test_zsh.ZshRegression.test_mc_refresh_uses_identical_helper_arguments_for_both_commands',
+)
 OUTCOMES = ('started', 'passed', 'failures', 'errors', 'skips', 'expected', 'unexpected')
 
 
@@ -59,7 +91,7 @@ def execute(suite, verbosity, stream=None):
     return runner.run(suite).counts(), runner.stream
 
 
-def verdict(counts, discovered, required_groups, allowed_skips, stream):
+def verdict(counts, discovered, required_groups, allowed_skips, stream, *, required_tests=()):
     errors = counts['errors']
     failures = (counts['failures'] | counts['unexpected']) - errors
     skips = counts['skips']
@@ -72,7 +104,11 @@ def verdict(counts, discovered, required_groups, allowed_skips, stream):
     for group in required_groups:
         if not any(case == group or case.startswith(group + '.') for case in passed):
             problems.append(f'Missing passing required test group: {group}')
-    if required_groups:
+    for case in sorted(set(required_tests) - passed):
+        reason = next((key for key in ('errors', 'failures', 'skips', 'expected', 'unexpected')
+                       if case in counts[key]), 'not run' if case not in counts['started'] else 'no success')
+        problems.append(f'Missing passing required test: {case} ({reason})')
+    if required_groups or required_tests:
         problems.extend(f'Required test skipped: {case}' for case in sorted(skips - set(allowed_skips)))
         for problem in problems:
             print(problem, file=stream)
@@ -82,10 +118,10 @@ def verdict(counts, discovered, required_groups, allowed_skips, stream):
     return 0 if passed and not (errors or failures or problems) else 1
 
 
-def run(suite, *, verbosity=1, required_groups=(), allowed_skips=(), stream=None):
+def run(suite, *, verbosity=1, required_groups=(), allowed_skips=(), stream=None, required_tests=()):
     discovered = suite.countTestCases()
     counts, stream = execute(suite, verbosity, stream)
-    return verdict(counts, discovered, required_groups, allowed_skips, stream)
+    return verdict(counts, discovered, required_groups, allowed_skips, stream, required_tests=required_tests)
 
 
 def ci_groups(system):
@@ -93,11 +129,13 @@ def ci_groups(system):
     mac = {NATIVE + 'macos_system_bash',
            'test_themes.ItermScriptEnvironment.test_uv_sdk_setup_and_guarded_offline_reuse'}
     ubuntu = {NATIVE + 'ubuntu_user', NATIVE + 'ubuntu_system_in_disposable_container'}
-    optional = {NATIVE + 'synology_tools'}
+    optional = {NATIVE + 'synology_tools', NATIVE_MISE_GLOBAL, NATIVE_MISE_MAC}
     if system == 'Darwin':
         return required + tuple(sorted(mac)), optional | ubuntu
     if system == 'Linux':
-        return required + tuple(sorted(ubuntu)), optional | mac
+        # Ubuntu CI pins mise 2026.12.7. The cleanup contract starts at 2026.12.14
+        # and its native preview case is mandatory in the macOS job.
+        return required + tuple(sorted(ubuntu)), optional | mac | {NATIVE_MISE_CLEAN}
     raise ValueError(f'Unsupported CI platform: {system}')
 
 
@@ -288,6 +326,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--quick', action='store_true', help='run portable tests')
     modes.add_argument('--native', action='store_true', help='run native installer and runtime tests')
+    modes.add_argument('--mise-global', action='store_true', help='require isolated native mise acceptance')
     modes.add_argument('--ci', action='store_true', help='enforce mandatory coverage')
     parser.add_argument('--verbose', action='store_true')
     default_workers = 1
@@ -303,8 +342,11 @@ def main():
     loader = unittest.TestLoader()
     code = 1
     error = False
+    global_case = NATIVE_MISE_MAC if platform.system() == 'Darwin' else NATIVE_MISE_GLOBAL
     try:
-        if args.quick:
+        if args.mise_global:
+            suite = loader.loadTestsFromNames([global_case])
+        elif args.quick:
             suite = loader.loadTestsFromNames(QUICK_GROUPS + ('test_run_suite',))
         elif args.native:
             suite = loader.loadTestsFromNames(('test_platforms.NativeInstallers',) + RUNTIME_GROUPS)
@@ -324,19 +366,28 @@ def main():
                 discovery_skips.append(test)
             else:
                 groups[type(test).__module__].append(case)
-        required, allowed = ci_groups(platform.system()) if args.ci else ((), ())
+        system = platform.system()
+        required, allowed = ci_groups(system) if args.ci else ((), ())
+        required_tests = (global_case,) if args.mise_global else ()
+        if args.ci:
+            required_tests = MISE_REGRESSIONS + ((NATIVE_MISE_CLEAN,) if system == 'Darwin' else ())
+        missing = set(required_tests) - selected
+        if missing:
+            raise ValueError('Required tests not discovered: ' + ', '.join(sorted(missing)))
         verbosity = 2 if args.verbose else 1
         slots = int(bool(selected)) if args.parallel == 1 else min(args.parallel, len(groups))
         print(f'Worker slots: {slots} (configured limit: {args.parallel})', file=sys.stderr, flush=True)
         if args.parallel == 1:
-            code = run(suite, verbosity=verbosity, required_groups=required, allowed_skips=allowed)
+            code = run(suite, verbosity=verbosity, required_groups=required, allowed_skips=allowed,
+                       required_tests=required_tests)
         else:
             counts = parallel(groups, args.parallel, verbosity)
             if discovery_skips and not support.cancellation():
                 discovered, _ = execute(unittest.TestSuite(discovery_skips), verbosity)
                 for key, values in discovered.items():
                     counts[key].update(values)
-            code = verdict(counts, len(selected), required, allowed, sys.stderr)
+            code = verdict(counts, len(selected), required, allowed, sys.stderr,
+                           required_tests=required_tests)
     except (OSError, RuntimeError, ValueError) as failure:
         print(f'Runner error: {failure}', file=sys.stderr)
         error = True

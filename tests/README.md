@@ -33,11 +33,84 @@ The Ubuntu job installs `man-db` and GNU `info` with apt and the official
 mise 2026.12.7 standalone binary, verified against its published SHA-256, in
 a root-owned `/usr/local/mise/bin`. The runner image makes `/usr/local/bin`,
 `/opt` and `/usr/share` writable by everyone, and Dotfiles does not run a mise
-there. The macOS job supplies mise and `texinfo` with Homebrew where needed. It
-uses the checksum-verified standalone uv 0.14.0 release in the runner's
-temporary directory for the SDK fixture. Because CI mode fails on
+there. The macOS job uses a checksum-verified mise 2026.12.14 standalone release
+in the runner's temporary directory and supplies `texinfo` with Homebrew. It
+uses the checksum-verified standalone uv 0.14.0 release for the SDK fixture.
+Because CI mode fails on
 unexpected skips, a local `--ci` run needs mise, `man`, GNU `info` and tmux
 too.
+
+The macOS CI job requires an individual pass of
+`test_zsh.ZshRegression.test_mise_native_clean_preview_preserves_due_removals`.
+With mise 2026.12.14 or later the test uses a disposable copy of the native
+binary, verifies its resolved paths, and seeds overdue user and writable
+system removals. The cleanup preview preserves both installations and the
+receipt. A separate native listing processes the overdue removals. A
+skipped, missing or failing case cannot satisfy the macOS requirement. The
+Ubuntu host's pinned mise predates the cleanup support boundary. The
+macOS fixture also declines a real prune in a private terminal. It checks
+the generated activation paths and moves a simulated Homebrew link while
+the session is active.
+
+Both host jobs require separate protected listing, completion generation,
+startup and actual Tab tests. These seed overdue removals before activation
+and compare each query with an independent unprotected control under the
+same setup. Check files, receipts and discovery before the first prompt,
+after it and after three ordinary prompts. Each bare control must also expose
+an ignored tracked config in the debug log and run both uninstall hooks.
+The guarded queries and startup must leave all three signals absent.
+A generated completer can
+run native commands which still process removals. See the version limits in
+[the Zsh guide](../zsh/README.md).
+
+The macOS job also runs `test_zsh.MiseGlobal.test_native_macos_upgrade`
+serially with `--mise-global` in a fresh non-admin account on the disposable
+hosted VM. Its read-only test snapshot uses the pinned binary. The sandbox
+confines every mise and Zsh invocation, denies outbound network access
+and limits writes to the account home and the null device. Verify the actual
+UID, account directory, default paths and system locations before testing.
+The harness observes both processes under that UID from outside the sandbox
+with the system ps. After activation each command receives an expired
+installation and a retained control. Only an actual install blocks on a
+private FIFO. The controller checks the global child's file descriptor,
+device and inode with lsof, tests shared and exclusive lock contention,
+then verifies exclusive acquisition on the same file after exit.
+This gate is separate from the host cleanup test.
+Never provision this account or set `DOTFILES_MISE_MAC` on a personal Mac.
+
+The Ubuntu job separately runs `./tests/run.sh --mise-global --parallel 1
+--verbose` in a fresh, network-disabled container. Only the workflow
+provisions this account. Do not set `DOTFILES_MISE_CONTAINER` on a host.
+The required ID is `test_zsh.MiseGlobal.test_native_upgrade`. A skip in
+the general suite is expected and cannot satisfy this separate gate.
+The container uses a checksum-verified Linux x64 mise 2026.12.14, a
+read-only root and checkout, no capabilities and empty tmpfs mounts for
+the account home and temporary files. It checks the UID, mounts, paths,
+executable and native defaults before seeding a due receipt. A PTY permits
+a positive self-update control using the native due-check marker. The
+test traces the initial and re-executed upgrade, checks the effective
+environment, correlates the successful lock with its PID and open descriptor,
+and verifies contention and release. Local backends exercise named selection,
+a missing system dependency and shim creation. A global shell source tests
+the effect of refusing unsafe environment settings across direct, preview
+and aggregate calls. A local plugin models a proxy and CA requirement
+without using a network. Compare native output and status with a direct
+control. Compare named preview install rows with the full preview and
+check exact argv on both global processes.
+The system config supplies a distinct retention period. A second tool
+starts uninstalled and requests an exact pin, a minor series, an LTS
+alias and the latest release. The local skill must remain unchanged.
+The normal Ubuntu 2026.12.7 integration check remains separate.
+
+| Issue #59 requirements | Regression coverage |
+| --- | --- |
+| T01–T08, T15–T17, T22, T29, T31 | Platform, maintenance, `test_clean_mise_*`, `test_mise_global_*` and simulated Homebrew replacement |
+| T09–T14, T18, T21, T25–T28, T30–T32, T34 | Isolated native upgrade and cleanup fixtures. Check release-specific scope and remaining platform gaps in the PR |
+| T19, T20, T37–T40 | Dispatch snapshots, partial hooks, pending evidence and private tmux reactivation |
+| T33, T43 | Interleaved benchmark and raw traces below |
+| T35, T41, T42 | Theme Python candidate, interruption, cache and SDK fixtures |
+| T36 | Required test IDs and negative runner cases in `test_run_suite.py` |
+
 
 From the repository root, validate installer, manifest, and test shell scripts
 with the same commands as CI.
@@ -126,7 +199,9 @@ without GNU `info`. The fixture's own completion registration stands in for
 mise's, so native completions are verified only with the fixture.
 The hook recovery fixture uses a private tmux PTY to exercise real `precmd`
 and `chpwd` dispatch. It records the current dispatch and the next one after
-same-executable reactivation and equal-length reordering. The real mise
+same-executable reactivation and equal-length reordering. Two shells on one
+private server compare the next prompts and directory changes with and
+without maintenance for all four event layouts. The real mise
 acceptance check also reactivates in the private terminal and checks paths,
 completions and hook placement before any manual refresh.
 The fixture also covers repair of the other event in both directions and an
@@ -303,8 +378,19 @@ available. Record the native mise acceptance as a skip.
 Run this on an idle host from a clean checkout of the candidate:
 
 ```sh
-python3 -B tests/benchmark_zsh.py afbe02bc9cc22f1854c245929b2fdc1271e5cb38
+python3 -B tests/benchmark_zsh.py origin/main
 ```
+
+Use `--mise absent` or `--mise shims` for absence and simulated shims.
+Use `--mise native --binary /absolute/path/to/mise` with a checksum-verified
+2026.12.14 standalone release for offline native activation with dummy tools.
+This copies the binary and uses isolated data and configuration directories.
+The trace prints the Zsh PID separately. A comparison accepts verified
+`--shell-pid` differences and the single leading `--dry-run` added to
+installed-tool listing and completion generation. Paths, ordering, phases
+and other arguments must agree. On a Mac, use `--os macos` to run the
+macOS branch with a disposable Homebrew prefix and the system architecture
+probe. Keep the default Linux branch as a control.
 
 Add `--vivid /absolute/path/to/vivid` for missing, valid 8-bit and 24-bit,
 and corrupt data cases. The 24-bit case uses controlled terminfo data. The
@@ -317,14 +403,37 @@ sysopen rejecting `nonblock` within the installed Zsh.
 The command prints both commit SHAs, the host and Zsh versions, median and
 observed range in milliseconds, and absolute and relative differences. It installs the
 archived baseline and checked-out candidate into the same disposable HOME
-using the test harness. Both use a matching loader, a simulated generic Linux
-startup, and the same legacy mise and deferred uv/uvx fixtures. After four
-warm-ups per revision, it interleaves 24 samples for each revision and cache
-condition. Warm samples reuse the completion dump. Cold samples remove the
+using the test harness. Both use a matching loader, the same OS branch and the same tool fixtures. For each cache
+condition it interleaves four warm-ups and then 24 measured samples per
+revision. Warm samples reuse the completion dump. Cold samples remove the
 disposable dump before each run.
 
-It times interactive initialization, startup through the first controlled
+It reports the median, nearest-rank p95 and observed range for interactive
+initialization, startup through the first controlled
 `precmd`, and the mean of ten subsequent `precmd` invocations per sample.
+It also measures a changed profile and a directory transition through the
+following prompt with sparse and populated mise resource fixtures.
 The measurements exclude PTY prompt rendering. Separate traced runs compare
 `compinit`, checksum and representative external command counts, hooks and
 widgets, and check that sourcing startup again does not repeat registration.
+The raw work records store the executable path, argv[0] and remaining
+arguments in phase order. A separate verified trace shows the normalized
+comparison. In trace runs only, the stock Zsh compdump uses a fixed private
+scratch suffix so the full cold-cache mv arguments can be compared verbatim.
+Fixture executables log their own argv on fd 9. Zsh xtrace supplies absolute
+calls and shell spellings. A DEBUG trap records the original command operand
+when ARGV0 masks the executable anywhere in the leading assignments.
+For PATH calls it distinguishes a mise function from the external command,
+including negated calls and simple command variables such as `command "$cmd"`.
+DEBUG sees the shell's PATH before command-local assignments take effect.
+For a traced lookup with a command-local PATH, comparison fails explicitly.
+Absolute targets remain usable. Neither timing nor mise uses a wrapper.
+
+The required ExecutionTrace test injects absolute commands, a PATH date
+and a changed executable with an identical display name into real Zsh.
+It also checks PATH probes and both unguarded mise queries. Linux hosts
+probe strace once before checking execve. Only absence or an explicit
+ptrace denial disables this cross-check. The shell controls still run.
+The disposable Linux global test always requires strace. On macOS the
+trace covers observed shell calls and the instrumented fixture paths.
+It is not a system-wide trace of all descendants or arbitrary shell syntax.

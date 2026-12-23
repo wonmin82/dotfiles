@@ -542,7 +542,8 @@ the misspelled read-only `SYSENV_PSEUDONAME`. Local configuration that read
 them now sees them unset; use `$OSTYPE`, `uname -r` or `uname -m` instead.
 
 `update-user` updates Antidote and its plugins (including LS_COLORS), updates Vim
-plugins, calls `update-themes` once, and runs local cleanup where supported.
+plugins, updates standard global mise requests, calls `update-themes` once,
+and runs local cleanup where supported.
 Theme refresh failures are reported and cleanup continues unless the command
 was interrupted. [Theme commands and lifecycle](../docs/themes.md)
 
@@ -566,6 +567,108 @@ before package cleanup. `clean-packages` purges `deinstall` selections and
 runs `aptitude autoclean`. Ubuntu refreshes Snap packages afterward when
 Snap is installed. Unsupported arguments return status 2 before work starts.
 A failed step stops the enclosing update.
+
+### Update global mise tools
+
+```zsh
+update-mise --dry-run
+update-mise --dry-run python node uv
+update-mise
+update-mise python node
+```
+
+Choose one routine entry point, `update-user` or `update-system`. Both
+run the same internal update once. Standalone `update-mise` never runs
+themes or explicit prune. An existing command named `update-mise` or
+`clean-mise` keeps its name. The aggregate does not invoke it.
+
+Both update forms require mise 2026.12.14 or later. This is the reference
+release for native global re-execution, locking, preview and safeguards.
+The activation minimum is unchanged. Run `update-mise --help` for syntax.
+Use simple tool names beginning with an ASCII letter or digit, followed by
+letters, digits, dots, underscores, plus signs or hyphens. Invalid arguments
+return 2. Use mise directly for backend or version syntax.
+
+One `mise upgrade --global` delegates request selection to mise. This
+includes default user and system files and fragments. An uninstalled
+request may be installed. An unfiltered upgrade may also update declared
+global skills. Naming tools filters requests. Dotfiles adds no requests,
+`--bump`, forced approval or prune flags. Multiple Python requests such
+as `["latest", "3.14"]`, exact pins and Node LTS keep their native meanings.
+Global lockfiles may change. Tool backends and global hooks can run code.
+This is not a sandbox for those scripts.
+
+Preview does not install, replace or remove tools, process scheduled
+removals, replace mise or edit configuration or lockfiles. It may use the
+network, write metadata or cache records and migrate internal state. It
+does not list every scheduled removal that can precede a real upgrade.
+Mise controls retention, including `upgrade.auto_prune`, `upgrade.prune_after`
+and `prune.exclude`. In-place updates may leave no old copy. Check external
+scripts and virtual environments that depend on fixed paths.
+
+**Scope and recovery.** From the first probe, updates run at `/` with the
+verified effective account home, trusted standard PATH entries, automatic
+self-update off, system dependencies set to warn and package elevation
+off. Only the version probe adds offline mode, disables auto-install and
+sets automatic confirmation to false. Project PATH, activation records,
+`MISE_CD`, tool overrides and virtual environments stay outside. Certificates
+and proxy settings are not copied. Review native warnings even on status 0.
+
+- A nested update, unverifiable account (`dscacheutil` or `getent`),
+  conflicting executable or root profile (`/.miserc.toml` or
+  `/.miserc.local.toml`) stops the operation. Check ownership, permissions,
+  `DOTFILES_MISE_BIN`, activation and the first standard PATH mise. Both
+  launcher and target must have a mise name for native re-execution.
+- The [55 export rules](https://github.com/wonmin82/dotfiles/issues/59)
+  protect standard locations, profiles, tool and backend filters, safe,
+  offline and hook restrictions, Rust homes, retention and release age.
+  Even empty exports can matter. Standard `CARGO_HOME` and `RUSTUP_HOME`
+  work. On refusal check the named setting. Retry in a standard session
+  or manage an intentional custom environment directly with mise.
+  Changing directories alone may leave an export in place.
+- Absence returns 1 directly and skips only the aggregate step. After
+  installing mise, start a fresh session. Verification failures return 1.
+  Native failures and interruptions stop the aggregate before themes
+  and cleanup. Completed steps are not rolled back.
+- During explicit updates the verified Homebrew repository Cellar takes
+  precedence over the prefix Cellar, including on Intel Macs. After replacement, a shell pinned to the old Cellar file needs
+  a new session even if that file still exists. A verified replacement can
+  be followed during the same `update-system`. If verification fails, check
+  the installation and use `update-user` in a fresh shell to retry the user
+  steps. Successful updates need no repeat. Normal hooks reconcile resources
+  when a change becomes visible. `refresh-mise` cannot rewrite an activation.
+
+
+### Clean unused mise tool versions
+
+`clean-mise --dry-run` previews unused user-installed versions.
+`clean-mise` requests their removal and follows mise's confirmation policy.
+These commands run only when requested in interactive Zsh and require mise
+2026.12.14 or later. This requirement applies to cleanup. The shell
+integration continues to support older mise versions. If you install mise
+after startup, start a new Zsh session to load executable verification. An
+outdated mise should be updated through its original installation method.
+
+Both commands use native `mise prune --tools` in your current directory,
+ignoring `MISE_CD` for the invocation. Mise may read the current project and
+other tracked configurations to protect versions they still use. The command
+blocks mise's automatic self-update, system dependency installation and
+automatic elevation. User-configured uninstall hooks still follow native policy.
+
+A real run can process overdue scheduled removals before asking for
+confirmation, including writable system installations from prior operations.
+Dry-run removes nothing and may omit some of those scheduled removals from
+its preview. It can update native cache and metadata. Cancelling the explicit
+prune leaves any removals already completed in place.
+
+Review fixed install paths used by IDEs, scripts and inactive virtual
+environments before pruning. You can keep versions selected in mise
+configuration or use mise's retention settings. Existing hooks synchronize
+shell resources when they observe a change. `refresh-mise` can reconcile
+manual pages, Info paths and completions. PATH version selection depends on
+mise's activation.
+
+### Retry transient failures
 
 `retry command [arguments...]` runs a command up to 20 times, including the
 first attempt, and waits three seconds between failed attempts. It returns
@@ -839,7 +942,7 @@ directories of the tools that are currently active and installed:
 | GNU Info | `share/info`, `info` |
 | Zsh completion | `share/zsh/site-functions`, `share/zsh/vendor-completions`, `completions` |
 
-It asks `mise ls --current --installed --json` once for the active
+It asks `mise --dry-run ls --current --installed --json` once for the active
 installations and uses the result for all three resources. It parses the JSON
 with a trusted `jq` or, failing that, a trusted `python3` from the standard
 user, Homebrew or system directories on `PATH` (`~/.local/bin`,
@@ -899,7 +1002,7 @@ Dotfiles never replaces an existing completion mapping or function, whether
 it comes from Zsh, a package manager, mise or you.
 
 - **mise:** without an existing completion, dotfiles registers `_mise`, which
-  runs `mise completion zsh` on first use. Only when the command succeeds and
+  runs `mise --dry-run completion zsh` on first use. Only when the command succeeds and
   its output starts with exactly `#compdef mise` and parses does it run like
   an autoloaded completion file, and it must then replace the bootstrap with
   the real `_mise` function. Aliases are off while the output is parsed, for
@@ -1165,9 +1268,26 @@ already uses the name.
 
 Supplemental mise commands run with `MISE_OFFLINE=true`,
 `MISE_AUTO_INSTALL=false` and `MISE_YES=false`, stdin from `/dev/null` and
-their output captured, so mise neither installs, downloads, prompts nor
-trusts a project for them. These settings do not apply to your own mise
-commands or to the activation, and they are not a network sandbox.
+their output captured, so mise neither auto-installs, downloads, prompts nor
+trusts a project for them. A leading root `--dry-run` protects only the two
+supplemental calls from scheduled removals. Offline mode alone cannot do
+this. The calls can still read receipts, update metadata or caches, and
+perform internal migrations. In 2026.12.7 native cache pruning can precede
+the dry-run check. Version 2026.12.14 skips that pruning.
+
+Activation support is independent of these queries. The root option was
+absent in 2024.11.31 and declared in 2024.11.32. Its presence alone does
+not establish usable output. If either query fails, manual pages, Info
+files or completions may be missing. Dotfiles never retries without the
+flag. Check `mise-status`, update mise through its original manager if
+necessary and start a fresh shell.
+
+Native activation and hooks can process removals on 2026.8.15 through
+2026.9.0. Use 2026.9.1 or later for the native exclusion. Pressing Tab can
+still run native commands such as `mise ls -i` or `mise tasks --usage`
+that process overdue removals. Generating the script safely does not
+change the commands it runs. These protections do not cover direct use
+or real maintenance.
 
 A query run by a verified executable can fail, for example in a directory
 whose mise configuration is untrusted. Dotfiles then prints one diagnostic

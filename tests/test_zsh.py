@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -36,6 +37,10 @@ MISE_MOCK = r'''
 supplemental() {
     [[ ${MISE_OFFLINE-} == true && ${MISE_AUTO_INSTALL-} == false && ${MISE_YES-} == false ]] || exit 97
 }
+if [[ $1 == --dry-run ]]; then
+    [[ ${TEST_NO_ROOT_FLAG-} != 1 ]] || exit 2
+    shift
+fi
 case "$*" in
     'activate zsh')
         [[ ${MISE_OFFLINE-unset} == unset && ${MISE_ACTIVATE_SHIMS-} == "${TEST_MISE_SHIMS:-false}" ]] || exit 96
@@ -47,6 +52,12 @@ case "$*" in
     --version)
         [[ ${TEST_MISE_VERSION-} != fail ]] || exit 1
         printf '%s\n' "${TEST_MISE_VERSION:-2026.12.7 fixture}"
+        ;;
+    'prune --tools'|'prune --tools --dry-run')
+        [[ -z ${MISE_CD+x} && $MISE_SELF_UPDATE_AUTO == false &&
+           $MISE_SYSTEM_DEPS == warn && $MISE_SYSTEM_PACKAGES_SUDO == false ]] || exit 95
+        printf 'pruning from %s\n' "$PWD"
+        exit "${TEST_MISE_PRUNE_STATUS:-0}"
         ;;
     'ls --current --installed --json')
         supplemental
@@ -2432,6 +2443,7 @@ print -r -- "$LS_COLORS" "${(j.:.)probes}" "${(j.:.)opens}" "$reads"
         self.isolate_maintenance()
         setup = """
 function __dotfiles_refresh_theme() {
+    theme_outcome=updated
     print -r -- "$1" >&3
     if [[ $1 == "${TEST_THEME_FAILURE:-}" ]]; then return "$TEST_THEME_STATUS"; fi
 }
@@ -2439,7 +2451,7 @@ function __dotfiles_refresh_theme() {
         self.env.update(TEST_THEME_FAILURE='atuin', TEST_THEME_STATUS='73')
         targets = ('iterm2', 'atuin', 'delta', 'mc', 'lscolors')
         self.run_maintenance('update-themes', setup=setup, code=1,
-                             calls=(*targets, 'update-themes: 1 of 5 targets failed.'))
+                             calls=(*targets, 'update-themes: 4 updated, 0 unchanged, 0 skipped, 1 failed.'))
         self.run_maintenance('update-themes', 'atuin', setup=setup, code=73, calls=('atuin',))
         self.run_maintenance('update-themes', 'mc', setup=setup, calls=('mc',))
         self.run_maintenance('update-lscolors', setup=setup, calls=('lscolors',))
@@ -2468,8 +2480,9 @@ function __dotfiles_refresh_theme() {
         os.link(mise, other / 'mc')
         self.env.update(TEST_MC_SHIMS=str(shims), TEST_MC_OTHER=str(other), TEST_MC_DIRECT=str(direct))
         self.mock_command('python3', r'''
-if [[ $* == '-IB -c '* ]]; then exit 0; fi
+if [[ $* == '-IB -c '* ]]; then echo ok; exit 0; fi
 [[ $MISE_AUTO_INSTALL == false && $MISE_OFFLINE == true ]]
+if [[ ${10-} == --batch ]]; then printf updated >&3; set -- "${@:1:9}"; fi
 [[ $# == 9 && $1 == -IB && $2 == "$HOME/.local/libexec/dotfiles/theme_assets.py" &&
    $3 == mc && $4 == --tool && $5 == "$TEST_MC_DIRECT" && $6 == --curl &&
    $7 == "${TEST_MC_DIRECT%/*}/curl" && $8 == --git && -z $9 ]]
@@ -2478,27 +2491,26 @@ exit "${TEST_MC_STATUS:-0}"
 ''')
         setup = '''
 path=("$TEST_MC_SHIMS" "$TEST_MC_OTHER" $path)
-function update-lscolors() { print -r -- lscolors; }
 functions[fixture_refresh]=$functions[__dotfiles_refresh_theme]
 __dotfiles_refresh_theme() {
-    if [[ $1 == mc ]]; then fixture_refresh "$@"; else print -r -- "$1"; fi
+    if [[ $1 == mc ]]; then fixture_refresh "$@"; else theme_outcome=updated; print -r -- "$1"; fi
 }
 '''
         self.run_maintenance('update-themes', 'mc', setup=setup, calls=('mc refreshed',))
         self.run_maintenance('update-themes', setup=setup,
                              calls=('iterm2', 'atuin', 'delta', 'mc refreshed', 'lscolors',
-                                    'update-themes: 0 of 5 targets failed.'))
+                                    'update-themes: 5 updated, 0 unchanged, 0 skipped, 0 failed.'))
         self.env['TEST_MC_STATUS'] = '73'
         self.run_maintenance('update-themes', 'mc', setup=setup, code=73, calls=('mc refreshed',))
         self.run_maintenance('update-themes', setup=setup, code=1,
                              calls=('iterm2', 'atuin', 'delta', 'mc refreshed', 'lscolors',
-                                    'update-themes: 1 of 5 targets failed.'))
+                                    'update-themes: 4 updated, 0 unchanged, 0 skipped, 1 failed.'))
         direct.unlink()
         skipped = 'mc: skipped: installed executable unavailable'
         self.run_maintenance('update-themes', 'mc', setup=setup, calls=(skipped,))
         self.run_maintenance('update-themes', setup=setup,
                              calls=('iterm2', 'atuin', 'delta', skipped, 'lscolors',
-                                    'update-themes: 0 of 5 targets failed.'))
+                                    'update-themes: 4 updated, 0 unchanged, 1 skipped, 0 failed.'))
 
     def test_invalid_lscolors_targets_keep_the_published_loader(self):
         self.mock_antidote()
@@ -3759,7 +3771,624 @@ print -r -- "${VIRTUALENV_PYTHON-unset}|${VIRTUALENVWRAPPER_PYTHON-unset}"
 
     def mise_calls(self, kind=None):
         calls = self.mise_log.read_text().splitlines() if self.mise_log.exists() else []
-        return [call for call in calls if kind is None or call.startswith(f'mise <{kind}>')]
+        return [call for call in calls if kind is None or call.startswith((f'mise <{kind}>', f'mise <--dry-run> <{kind}>'))]
+
+    def mise_update_fixture(self, layout='modern'):
+        self.isolate_maintenance()
+        self.mise_fixture(layout, startup=False)
+        # Provide the platform account database and filesystem root in the
+        # installed fixture. Keep actual resolver, trust, exec and argv checks.
+        self.mock_command('dscacheutil', f'''
+[[ $* == "-q user -a uid $EUID" && -z ${{HOME-}} ]]
+printf 'uid: %s\\ndir: %s\\n' "$EUID" {shlex.quote(str(self.home))}
+''')
+        self.mock_command('getent', f'''
+[[ $* == "passwd $EUID" && -z ${{HOME-}} ]]
+printf 'fixture:x:%s:1::%s:/bin/zsh\\n' "$EUID" {shlex.quote(str(self.home))}
+''')
+        self.redirect_fixture_paths('runtime/integrations/mise.zsh', (
+            ('/usr/bin/dscacheutil', str(self.bin / 'dscacheutil')),
+            ('/usr/bin/getent', str(self.bin / 'getent')),
+            ('/.miserc.', f'{self.etc}/.miserc.'),
+            ('/opt/homebrew', str(self.work / 'arm')),
+            ('/usr/local/*)', f'{self.work}/intel/*)'),
+            ('link=/usr/local/', f'link={self.work}/intel/'),
+            ('|/usr/local)/bin/mise', f'|{self.work}/intel)/bin/mise'),
+        ))
+        # An isolated launch has neither the mock's controls nor its log.
+        self.mise.write_text(self.mise.read_text().replace('set -euo pipefail', r'''set -euo pipefail
+if [[ -z ${TEST_MISE_LOG-} ]]; then
+    { printf 'native'; printf ' <%s>' "$@"; printf '\n'; } >> "$HOME/mise-calls"
+    [[ $PWD == / && $MISE_SELF_UPDATE_AUTO == false && $MISE_SYSTEM_DEPS == warn &&
+       $MISE_SYSTEM_PACKAGES_SUDO == false && -z ${MISE_CD+x}${__MISE_DIFF+x}${MISE_DATA_DIR+x} &&
+       -z ${HTTPS_PROXY+x}${MISE_PYTHON_VERSION+x}${VIRTUAL_ENV+x}${CARGO_HOME+x} ]]
+    if [[ $1 == --version ]]; then
+        [[ $MISE_OFFLINE == true && $MISE_AUTO_INSTALL == false && $MISE_YES == false ]]
+        if [[ -e $HOME/swap ]]; then /bin/mv "$HOME/swap" "$0"; fi
+        if [[ -e $HOME/version ]]; then cat "$HOME/version"; else echo 2026.12.14; fi
+        exit 0
+    fi
+    [[ -z ${MISE_OFFLINE+x}${MISE_AUTO_INSTALL+x}${MISE_YES+x} ]]
+    printf 'upgrade <%s>\n' "$*"
+    if [[ -f $HOME/result ]]; then exit "$(cat "$HOME/result")"; fi
+    exit 0
+fi'''))
+        return r'''
+unset XDG_CACHE_HOME XDG_STATE_HOME XDG_DATA_HOME
+__dotfiles_path_order() { reply=("$TEST_MISE_LOG" relative "$HOME/missing" "${TEST_MISE_LOG:h}/.local/bin" "$TEST_BIN" "$TEST_BIN"); }
+TEST_BIN=${commands[mise]:h}
+export MISE_CD="$PWD" MISE_PYTHON_VERSION=bad HTTPS_PROXY=secret VIRTUAL_ENV=test
+export MISE_SELF_UPDATE_AUTO=true MISE_SYSTEM_DEPS=auto MISE_SYSTEM_PACKAGES_SUDO=true
+export CARGO_HOME="$HOME/.cargo/" MISE_DATA_DIR="$HOME/.local/share/mise"
+'''
+
+    def maintenance_during_dispatch(self):
+        return self.mise_update_fixture('dispatch') + r'''
+export TEST_MISE_VERSION=2026.12.14
+snapshot() {
+    typeset -p precmd_functions chpwd_functions _dotfiles_mise _dotfiles_mise_layout \
+        _dotfiles_mise_warned _dotfiles_mise_comps _dotfiles_mise_installs _comps
+    local name
+    for name in __dotfiles_mise_before __dotfiles_mise_after; do
+        print -r -- "$name ${+functions[$name]} ${functions[$name]-}"
+    done
+    print -rl -- "$PATH" "$MANPATH" "$INFOPATH" "$functions[mise]" "${(@kv)functions[(I)_mise_hook*]}"
+}
+check_command() {
+    local expected=$1 before actual
+    shift
+    before=$(snapshot) || return 70
+    "$@"
+    actual=$?
+    [[ $actual == $expected && $(snapshot) == "$before" ]] || {
+        print -ru2 -- "$* changed dispatch state or returned $actual (expected $expected)"
+        return 71
+    }
+}
+exercise() {
+    local tool rc
+    for tool in update-mise clean-mise; do
+        check_command 0 "$tool" --help && check_command 0 "$tool" --dry-run &&
+            check_command 0 "$tool" || return $?
+        for rc in 37 130 143; do
+            print $rc >| "$HOME/result"
+            TEST_MISE_PRUNE_STATUS=$rc check_command "$rc" "$tool" || return $?
+        done
+        command rm -f "$HOME/result"
+    done
+}
+'''
+
+
+    def test_mise_global_keeps_dispatch_state(self):
+        setup = self.maintenance_during_dispatch()
+        result = self.run_command([self.zsh, '-dic', setup + r'''
+# Changing only a function must be observable with unchanged arrays.
+mutate() { functions[$1]=$2; }
+for name in __dotfiles_mise_before __dotfiles_mise_after _mise_hook_precmd; do
+    saved_body=$functions[$name]
+    check_command 0 mutate "$name" 'print changed' 2>/dev/null
+    [[ $? == 71 ]] || exit 72
+    check_command 0 unfunction "$name" 2>/dev/null
+    [[ $? == 71 ]] || exit 73
+    check_command 0 mutate "$name" '' 2>/dev/null
+    [[ $? == 71 ]] || exit 74
+    functions[$name]=$saved_body
+done
+for event in healthy precmd chpwd neither; do
+    case $event in
+        precmd) saved=("$chpwd_functions[@]"); chpwd_functions=() ;;
+        chpwd) chpwd_functions=("$saved[@]"); precmd_functions=() ;;
+        neither) chpwd_functions=() ;;
+    esac
+    exercise || exit $?
+done
+'''])
+        self.assertEqual(len(result.stderr.splitlines()), 16)
+        for line in result.stderr.splitlines():
+            self.assertTrue(line.startswith('clean-mise: mise may process scheduled removals'), line)
+        self.assertEqual(len(self.mise_calls('hook-env')), 1)
+        self.assertEqual(len(self.mise_calls('ls')), 1)
+
+        # Run the same dispatches with and without maintenance. Each line
+        # ends at a real prompt. Only cd drives the directory callbacks.
+        self.mise_parser(log=True)
+        one, two = (self.mise_install('zig', v) for v in ('1.0', '2.0'))
+        self.work = self.mise_project(self.work / 'one', one)
+        second = self.mise_project(self.work.parent / 'two', two)
+        self.env.update(TEST_ONE=str(self.work), TEST_TWO=str(second))
+        script = self.home / 'follow.zsh'
+        script.write_text(setup + r'''
+record() { print -r -- "$*" >> "$TEST_MISE_LOG"; }
+left() { record left; }
+right() { record right; }
+observe() {
+    record "$1 $PWD $PATH $MANPATH $INFOPATH ${_comps[zig]-none} ${functions_source[_zig]-none}"
+    typeset -p precmd_functions chpwd_functions _dotfiles_mise_layout _dotfiles_mise >> "$TEST_MISE_LOG"
+}
+step() {
+    local event=$1 rc=$2
+    shift 2
+    precmd_functions=(left right)
+    chpwd_functions=(left right)
+    [[ $event != (healthy|precmd) ]] ||
+        precmd_functions=(left __dotfiles_mise_before _mise_hook_precmd __dotfiles_mise_after right)
+    [[ $event != (healthy|chpwd) ]] ||
+        chpwd_functions=(left __dotfiles_mise_before _mise_hook_chpwd __dotfiles_mise_after right)
+    record "start $event $rc $*"
+    if [[ $arm == maintenance ]]; then
+        print $rc >| "$HOME/result"
+        TEST_MISE_PRUNE_STATUS=$rc check_command "$rc" "$@" >/dev/null || record failed
+    fi
+    record returned
+}
+move() {
+    observe prompt
+    if [[ $PWD == "$TEST_ONE" ]]; then
+        builtin cd "$TEST_TWO" || record failed
+    else
+        builtin cd "$TEST_ONE" || record failed
+    fi
+    observe moved
+}
+record "pid $$"
+''')
+        batches = []
+        for event in ('healthy', 'precmd', 'chpwd', 'neither'):
+            for tool in ('update-mise', 'clean-mise'):
+                commands = []
+                for rc, option in ((0, ' --help'), (0, ' --dry-run'), (0, ''), (37, ''), (130, ''), (143, '')):
+                    commands.extend([f'step {event} {rc} {tool}{option}', 'move', 'observe settled'])
+                batches.append(commands)
+        tmux = self.tmux_server('follow')
+
+        def play(arm):
+            self.mise_log.write_text('')
+            self.run_command(tmux + ['new-session', '-d', '-s', arm, '-x', '160', '-y', '35', self.zsh, '-d'])
+            start = f'arm={arm}; source "$HOME/follow.zsh"'
+            for index, lines in enumerate([[start], *batches]):
+                marker = f'{arm}-{index}>'
+                keys = '\r'.join([*lines, f"PS1='{marker} '"])
+                self.run_command(tmux + ['send-keys', '-t', arm, '-l', keys])
+                self.run_command(tmux + ['send-keys', '-t', arm, 'Enter'])
+                self.tmux_wait(tmux, arm, '\n' + marker)
+            calls = self.mise_calls()
+            self.assertEqual(calls.count('failed'), 0, arm)
+            self.assertEqual(calls.count('returned'), 48)
+            for stage in ('prompt ', 'moved ', 'settled '):
+                self.assertEqual(sum(line.startswith(stage) for line in calls), 48, stage)
+            # Three prompts and one cd per case, plus a prompt per batch marker.
+            callbacks = [line for line in calls if line in ('left', 'right')]
+            self.assertEqual(callbacks, ['left', 'right'] * (4 * 48 + len(batches)))
+            pid, = [line.split()[1] for line in calls if line.startswith('pid ')]
+            return [line.replace(f'<--shell-pid> <{pid}>', '<--shell-pid> <shell>') for line in calls
+                    if not line.startswith(('pid ', 'native ', 'mise <--version>', 'mise <prune>'))]
+
+        control = play('control')
+        actual = play('maintenance')
+        self.assertEqual(len(control), len(actual))
+        for index, (expected, observed) in enumerate(zip(control, actual)):
+            self.assertEqual(expected, observed, index)
+        self.assertEqual(self.mise_calls().count('native <upgrade> <--global> <--dry-run>'), 4)
+        self.assertEqual(self.mise_calls('prune').count('mise <prune> <--tools> <--dry-run>'), 4)
+        self.assertEqual(self.mise_calls().count('native <upgrade> <--global>'), 16)
+        self.assertEqual(self.mise_calls('prune').count('mise <prune> <--tools>'), 16)
+
+    def test_mise_global_cli_and_verification(self):
+        setup = self.mise_update_fixture()
+        result = self.run_command([self.zsh, '-dic', setup + r'''
+here=$PWD previous=$OLDPWD
+export MISE_OFFLINE=true
+update-mise --help || exit 51
+for bad in '' -- --bump --yes --global python@3.14 asdf:uv 'a b' 'a/b' ä ＿ .bad; do
+    update-mise "$bad"
+    [[ $? == 2 ]] || exit 52
+done
+update-mise --dry-run --dry-run
+[[ $? == 2 ]] || exit 53
+update-mise python --dry-run
+[[ $? == 2 ]] || exit 54
+unset MISE_OFFLINE
+update-mise || exit 55
+update-mise --dry-run 7zip node python tool_1.0-rc++ || exit 56
+update-mise uv || exit 57
+[[ $PWD == "$here" && $OLDPWD == "$previous" && $MISE_SELF_UPDATE_AUTO == true &&
+   $MISE_CD == "$here" && $MISE_DATA_DIR == "$HOME/.local/share/mise" ]] || exit 58
+print 2026.12.13 > "$HOME/version"
+update-mise
+[[ $? == 1 ]] || exit 59
+print 2026.12.14 >| "$HOME/version"
+cp "$TEST_BIN/mise" "$HOME/swap"
+update-mise
+[[ $? == 1 ]] || exit 60
+'''])
+        self.assertIn('scheduled removals', result.stdout)
+        self.assertIn('changed during verification', result.stderr)
+        self.assertNotIn('secret', result.stderr)
+        self.assertEqual([x for x in self.mise_calls() if x.startswith('native')], [
+            'native <--version>', 'native <upgrade> <--global>',
+            'native <--version>', 'native <upgrade> <--global> <--dry-run> <7zip> <node> <python> <tool_1.0-rc++>',
+            'native <--version>', 'native <upgrade> <--global> <uv>',
+            'native <--version>', 'native <--version>'])
+
+    def test_mise_global_order_and_failures(self):
+        setup = self.mise_update_fixture() + '''
+functions[fixture_step]=$functions[__dotfiles_update_mise]
+__dotfiles_update_mise() { print step; fixture_step "$@"; }
+update-themes() { print themes >&3; }
+update-mise() { exit 99; }
+'''
+        self.mock_brew()
+        brew = ('brew <update>', 'brew <outdated> <--greedy>', 'outdated-package',
+                'brew <upgrade> <--greedy>', 'brew <cleanup>')
+        stages = (*USER_UPDATE_CALLS, 'step')
+        success = (*stages, 'upgrade <upgrade --global>', 'themes', 'clean-system')
+        self.run_maintenance('update-system', '--greedy', setup=setup, calls=(*brew, *success))
+        for dist in ('ubuntu', 'debian', 'synologydsm'):
+            self.run_maintenance('update-user', setup=setup, platform=('linux', dist),
+                                 calls=success if dist == 'ubuntu' else success[:-1])
+        for rc in (37, 130, 143):
+            (self.home / 'result').write_text(str(rc))
+            self.run_maintenance('update-user', setup=setup, calls=success[:-2], code=rc)
+        self.env.update(TEST_FAIL_STEP='vim', TEST_FAIL_STATUS='55')
+        self.run_maintenance('update-user', setup=setup, calls=USER_UPDATE_CALLS, code=55)
+        self.assertEqual(self.mise_calls('prune'), [])
+        self.assertEqual([x for x in self.mise_calls() if x.startswith('native')],
+                         ['native <--version>', 'native <upgrade> <--global>'] * 7)
+
+    def test_mise_global_refuses_unsafe_launch_and_root(self):
+        setup = self.mise_update_fixture()
+        first = self.home / '.local/bin/mise'
+        first.symlink_to(self.mise)
+        self.mise_copy(self.bin / 'real-bin')
+        self.env['TEST_ROOT'] = str(self.etc)
+        result = self.run_command([self.zsh, '-dic', setup + r'''
+deny() { update-mise --dry-run; [[ $? == 1 ]] || exit 70; }
+update-mise --dry-run || exit 71
+command rm -f "$HOME/.local/bin/mise"
+cp "$TEST_BIN/mise" "$HOME/.local/bin/mise"
+deny
+command rm -f "$HOME/.local/bin/mise"
+DOTFILES_MISE_BIN=relative deny
+__MISE_TOOL_UPDATE='' deny
+HOME=$TEST_ROOT deny
+print secret > "$TEST_ROOT/.miserc.toml"
+print secret > "$TEST_ROOT/.miserc.local.toml"
+deny
+command rm -f "$TEST_ROOT"/.miserc{,.local}.toml
+for file in "$TEST_ROOT"/.miserc{,.local}.toml; do
+    print secret > "$file"
+    deny
+    command rm -f "$file"
+    command ln -s missing "$file"
+    deny
+    command rm -f "$file"
+done
+command mv "$TEST_BIN/mise" "$TEST_BIN/mise-old"
+command ln -s real-bin "$TEST_BIN/mise"
+deny
+'''])
+        self.assertNotIn('secret', result.stderr)
+        self.assertIn('nested update', result.stderr)
+        self.assertIn('verify HOME', result.stderr)
+        self.assertEqual(result.stderr.count('cannot confirm absence'), 5)
+        self.assertEqual([x for x in self.mise_calls() if x.startswith('native')],
+                         ['native <--version>', 'native <upgrade> <--global> <--dry-run>'])
+
+
+    def test_mise_global_account_records_and_platform_cache(self):
+        setup = self.mise_update_fixture()
+        for platform, lookup, record, cache, wrong in (
+            (('macos', ''), 'dscacheutil', 'uid: $EUID\\ndir: %s\\n', 'Library/Caches', '.cache'),
+            (('linux', 'ubuntu'), 'getent', 'fixture:x:$EUID:1::%s:/bin/zsh\\n', '.cache', 'Library/Caches'),
+        ):
+            with self.subTest(platform=platform):
+                database = self.home / 'account'
+                self.mock_command(lookup, f'''
+/bin/cat {shlex.quote(str(database))}
+[[ ! -f {shlex.quote(str(database))}.fail ]] || exit 37
+''')
+                self.env.update(RECORD=record, CACHE=cache, WRONG=wrong)
+                self.run_maintenance('check_account', calls=('upgrade <upgrade --global --dry-run>',),
+                                     platform=platform, setup=setup + r'''
+check_account() {
+    local valid=${RECORD//\$EUID/$EUID} row
+    for row in '' malformed "${valid//$EUID/999999}" "$valid$valid" "$valid"; do
+        printf "$row" "$HOME" >| "$HOME/account"
+        XDG_CACHE_HOME="$HOME/$WRONG" update-mise --dry-run
+        [[ $? == 1 ]] || return 90
+        if [[ $row != "$valid" ]]; then
+            XDG_CACHE_HOME="$HOME/$CACHE" update-mise --dry-run
+            [[ $? == 1 ]] || return 91
+        fi
+    done
+    # A well-formed row cannot override the lookup's failing exit status.
+    : > "$HOME/account.fail"
+    XDG_CACHE_HOME="$HOME/$CACHE" update-mise --dry-run
+    [[ $? == 1 ]] || return 92
+    command rm "$HOME/account.fail"
+    XDG_CACHE_HOME="$HOME/$CACHE" update-mise --dry-run
+}
+''')
+        self.assertEqual([x for x in self.mise_calls() if x.startswith('native')],
+                         ['native <--version>', 'native <upgrade> <--global> <--dry-run>'] * 2)
+
+
+    def test_mise_global_admission(self):
+        setup = self.mise_update_fixture()
+        paths = {
+            'XDG_CONFIG_HOME': '.config', 'XDG_DATA_HOME': '.local/share', 'XDG_STATE_HOME': '.local/state',
+            'XDG_CACHE_HOME': 'Library/Caches', 'MISE_CONFIG_DIR': '.config/mise',
+            'MISE_DATA_DIR': '.local/share/mise', 'MISE_STATE_DIR': '.local/state/mise',
+            'MISE_CACHE_DIR': 'Library/Caches/mise', 'MISE_INSTALLS_DIR': '.local/share/mise/installs',
+            'MISE_INSTALL_STORE_DIR': '.local/share/mise/installs', 'MISE_DOWNLOADS_DIR': '.local/share/mise/downloads',
+            'MISE_PLUGINS_DIR': '.local/share/mise/plugins', 'MISE_GLOBAL_CONFIG_ROOT': '.', 'MISE_TILDE_HOME': '.',
+            'MISE_SYSTEM_CONFIG_DIR': '/etc/mise', 'MISE_SYSTEM_DIR': '/etc/mise',
+            'MISE_SYSTEM_DATA_DIR': '/usr/local/share/mise', 'CARGO_HOME': '.cargo', 'RUSTUP_HOME': '.rustup',
+        }
+        conflicts = {}
+        allowed = {}
+        for name, path in paths.items():
+            standard = str(self.home / path)
+            allowed[name] = ['', standard, standard + '/']
+            conflicts[name] = ['secret', standard + '//', standard + '/..', '~']
+        for name in ('GLOBAL_CONFIG_FILE', 'CONFIG_FILE', 'SYSTEM_CONFIG_FILE', 'TMP_DIR'):
+            allowed['MISE_' + name] = ['']
+            conflicts['MISE_' + name] = ['secret']
+        yes, no = ['1', 'TrUe', 'YES', 'y', 'On'], ['0', 'false', 'NO', 'N', 'oFf']
+        for name in ('AUTO_ENV', 'ENV_CONF_D', 'USE_TOML', 'NO_CONFIG', 'OFFLINE', 'NO_HOOKS', 'SAFE',
+                     'NO_ENV', 'PARANOID'):
+            values = yes + no + ['unknown', '', 'config,env_files']
+            blocked = {'AUTO_ENV': yes + no, 'ENV_CONF_D': yes + no, 'USE_TOML': no,
+                       'PARANOID': [v for v in values if v not in no]}.get(name, yes)
+            allowed['MISE_' + name] = [v for v in values if v not in blocked]
+            conflicts['MISE_' + name] = blocked
+        for name in ('ENV PROFILE ENVIRONMENT IGNORED_CONFIG_PATHS ENABLE_TOOLS DISABLE_TOOLS ENABLE_BACKENDS '
+                     'DISABLE_BACKENDS SHIMS_DIR SYSTEM_SHIMS_DIR SYSTEM_INSTALLS_DIR SHARED_INSTALL_DIRS '
+                     'SYSTEM_PLUGINS_DIRS INSTALL_LAYOUT UPGRADE_AUTO_PRUNE UPGRADE_PRUNE_AFTER PRUNE_EXCLUDE '
+                     'PRUNE_FORGET_UNUSED_AFTER CARGO_HOME RUSTUP_HOME MINIMUM_RELEASE_AGE '
+                     'MINIMUM_RELEASE_AGE_EXCLUDES INSTALL_BEFORE').split():
+            conflicts['MISE_' + name] = ['', 'secret']
+        self.assertEqual(len(conflicts), 55)
+        cases = self.work / 'cases'
+        cases.write_text(''.join(f'{kind}\t{name}\t{value}\n' for kind, group in
+                                 (('allow', allowed), ('deny', conflicts))
+                                 for name, values in group.items() for value in values))
+        # Exercise all decisions in one shell. For each name also check
+        # propagation through the three public entry paths.
+        result = self.run_command([self.zsh, '-dic', setup + r'''
+unset MISE_DATA_DIR CARGO_HOME
+account_home=$HOME
+export TEST_FAIL_STEP=
+__dotfiles_require_plugin_config() { :; }
+__dotfiles_check_plugin_maintenance() { :; }
+__dotfiles_manager_missing() { return 1; }
+update-plugins() { :; }
+update-themes() { exit 67; }
+clean-system() { exit 68; }
+check() {
+    local key=$2
+    local "$key=secret"
+    __dotfiles_mise_admit || exit 60
+    export "$key=$3"
+    if [[ $1 == allow ]]; then
+        __dotfiles_mise_admit || { print -u2 "failed $key"; exit 61; }
+    else
+        __dotfiles_mise_admit 2>/dev/null && { print -u2 "unexpected $key"; exit 62; }
+        if [[ $last != "$key" || $key == MISE_(OFFLINE|NO_HOOKS|SAFE|NO_ENV|PARANOID) ]]; then
+            for op in update-mise 'update-mise --dry-run' update-user; do
+                ${=op} > /dev/null 2>| "$HOME/diagnostic"
+                [[ $? == 1 && $(<"$HOME/diagnostic") == *"$key"*'standard session'* &&
+                   $(<"$HOME/diagnostic") != *secret* && ${(P)key} == "$3" ]] || {
+                    print -u2 "$op $key $(<"$HOME/diagnostic")"; exit 63
+                }
+            done
+            last=$key
+        fi
+    fi
+}
+while IFS=$'\t' read -r mode name value; do check "$mode" "$name" "$value"; done < cases
+print done
+'''], timeout=60)
+        self.assertEqual(result.stdout, 'done\n')
+        self.assertEqual([x for x in self.mise_calls() if x.startswith('native')], [])
+
+    def test_mise_homebrew_replacement(self):
+        setup = self.mise_update_fixture()
+        prefix = self.work / 'arm'
+        link = prefix / 'bin/mise'
+        link.parent.mkdir(parents=True)
+        self.mise_copy(prefix / 'bin/brew')
+        old = self.mise_copy(prefix / 'Cellar/mise/1/bin/mise')
+        new = self.mise_copy(prefix / 'Cellar/mise/2/bin/mise')
+        new.write_text(self.mise.read_text().replace("printf 'upgrade ", "printf 'new "))
+        self.env.update(OLD_FILE=str(old), NEW_FILE=str(new), LINK=str(link), DOTFILES_MISE_BIN=str(link))
+        setup += r'''
+__dotfiles_path_order() { reply=("${LINK:h}" "$TEST_BIN"); }
+[[ $functions[mise] == *"$LINK"* ]] || exit 90
+if [[ $PIN == both ]]; then
+    functions[mise]="command $OLD_FILE \"\$@\""
+fi
+target=$LINK
+[[ $PIN == stable ]] || target=$OLD_FILE
+functions[_mise_hook]="eval \"\$($target hook-env --shell-pid \$\$ -s zsh)\""
+before=$functions[mise]$functions[_mise_hook]
+update-packages() {
+    command ln -sf "$NEW_FILE" "$LINK" || exit 91
+    [[ $REMOVE == no ]] || command rm -f "$OLD_FILE"
+    return "$PACKAGE_STATUS"
+}
+update-themes() { [[ $before == "$functions[mise]$functions[_mise_hook]" ]] || exit 92; }
+'''
+        for pin in ('stable', 'both', 'hook'):
+            for remove, status in (('no', 0), ('yes', 0), ('yes', 143)):
+                with self.subTest(pin=pin, remove=remove, status=status):
+                    if not old.exists():
+                        self.mise_copy(old)
+                    link.unlink(missing_ok=True)
+                    link.symlink_to(old)
+                    self.env.update(PIN=pin, REMOVE=remove, PACKAGE_STATUS=str(status))
+                    calls = () if status else (*USER_UPDATE_CALLS, 'new <upgrade --global>', 'clean-system')
+                    diagnostic = self.run_maintenance('update-system', setup=setup, calls=calls, code=status)
+                    self.assertEqual(diagnostic.count('Homebrew replaced mise'), int(pin != 'stable'), diagnostic)
+        self.assertEqual([x for x in self.mise_calls() if x.startswith('native')],
+                         ['native <--version>', 'native <upgrade> <--global>'] * 6)
+
+        # Intel can use a separate repository. Once its Cellar exists,
+        # even an otherwise valid prefix installation is the wrong file.
+        prefix = self.work / 'intel'
+        repo = prefix / 'Homebrew'
+        link = prefix / 'bin/mise'
+        link.parent.mkdir(parents=True)
+        (link.parent / 'brew').symlink_to(self.mise_copy(repo / 'bin/brew'))
+        self.env.update(LINK=str(link), DOTFILES_MISE_BIN=str(link), PACKAGE_STATUS='0', PIN='both')
+        for base in (prefix, repo):
+            old = self.mise_copy(base / 'Cellar/mise/1/bin/mise')
+            new = self.mise_copy(base / 'Cellar/mise/2/bin/mise')
+            new.write_text(self.mise.read_text())
+            link.unlink(missing_ok=True)
+            link.symlink_to(old)
+            self.env.update(OLD_FILE=str(old), NEW_FILE=str(new), REMOVE='no')
+            diagnostic = self.run_maintenance('update-system', setup=setup,
+                                              calls=(*USER_UPDATE_CALLS, 'upgrade <upgrade --global>', 'clean-system'))
+            self.assertEqual(diagnostic.count('Homebrew replaced mise'), 1)
+        expected = ['native <--version>', 'native <upgrade> <--global>']
+        unsafe = self.mise_copy(repo / "Cellar/mise/4/bin/mise")
+        unsafe.chmod(0o777)
+        for target in (prefix / 'Cellar/mise/2/bin/mise', self.work / 'arm/Cellar/mise/2/bin/mise',
+                       self.mise_copy(repo / 'Cellar/other/2/bin/mise'), repo / 'Cellar/mise/3/bin/mise', unsafe):
+            link.unlink()
+            link.symlink_to(old)
+            self.env['NEW_FILE'] = str(target)
+            diagnostic = self.run_maintenance('update-system', setup=setup, calls=USER_UPDATE_CALLS, code=1)
+            self.assertNotIn('Homebrew replaced mise', diagnostic)
+        self.assertEqual([x for x in self.mise_calls() if x.startswith('native')], expected * 8)
+
+        # Keep the old file, but never use it after a confirmed change.
+        self.env['NEW_FILE'] = str(new)
+        interrupted = setup + r'''
+update-themes() { print themes >&3; [[ $TEST_FAIL_STEP != themes ]] || return "$TEST_FAIL_STATUS"; }
+clean-system() { print cleanup; [[ $TEST_FAIL_STEP != cleanup ]] || return "$TEST_FAIL_STATUS"; }
+'''
+        for rc in (37, 130, 143):
+            for stage, calls in (
+                ('package', ()), ('update-plugins', USER_UPDATE_CALLS[:1]), ('vim', USER_UPDATE_CALLS),
+                ('upgrade', (*USER_UPDATE_CALLS, 'upgrade <upgrade --global>')),
+                ('themes', (*USER_UPDATE_CALLS, 'upgrade <upgrade --global>', 'themes')),
+                ('cleanup', (*USER_UPDATE_CALLS, 'upgrade <upgrade --global>', 'themes', 'cleanup')),
+            ):
+                with self.subTest(stage=stage, rc=rc):
+                    link.unlink()
+                    link.symlink_to(old)
+                    self.env.update(TEST_FAIL_STEP=stage, TEST_FAIL_STATUS=str(rc),
+                                    PACKAGE_STATUS=str(rc if stage == 'package' else 0))
+                    (self.home / 'result').write_text(str(rc if stage == 'upgrade' else 0))
+                    offset = len(self.mise_calls())
+                    optional = stage == 'themes' and rc == 37
+                    if optional:
+                        calls += ('cleanup',)
+                    diagnostic = self.run_maintenance('update-system', setup=interrupted, calls=calls,
+                                                      code=0 if optional else rc)
+                    self.assertEqual(diagnostic.count('optional theme refresh failed'), int(optional))
+                    self.assertEqual(diagnostic.count('Homebrew replaced mise'), 1, diagnostic)
+                    self.assertEqual([x for x in self.mise_calls()[offset:] if x.startswith('native')],
+                                     expected if stage in ('upgrade', 'themes', 'cleanup') else [])
+
+
+    def test_clean_mise_preserves_hook_state_and_native_status(self):
+        self.mise_fixture()
+        self.env['TEST_MISE_VERSION'] = '2026.12.14 fixture'
+        result = self.run_command([self.zsh, '-dic', r'''
+snapshot() {
+    typeset -p precmd_functions chpwd_functions _dotfiles_mise _dotfiles_mise_layout \
+        _dotfiles_mise_warned _dotfiles_mise_comps
+    print -rl -- "${MANPATH-}" "${INFOPATH-}" "${functions[_mise_hook]-}" "${functions[mise]-}"
+}
+export MISE_CD="$HOME/elsewhere" MISE_SELF_UPDATE_AUTO=true MISE_SYSTEM_DEPS=auto MISE_SYSTEM_PACKAGES_SUDO=true
+before=$(snapshot) here=$PWD previous=$OLDPWD
+print -r -- '-- clean' >> "$TEST_MISE_LOG"
+clean-mise --help || exit 60
+clean-mise --dry-run extra && exit 61
+[[ $? == 2 ]] || exit 62
+clean-mise --dry-run || exit 63
+TEST_MISE_PRUNE_STATUS=130 clean-mise
+[[ $? == 130 ]] || exit 64
+[[ $(snapshot) == "$before" && $PWD == "$here" && $OLDPWD == "$previous" &&
+    $MISE_CD == "$HOME/elsewhere" && $MISE_SELF_UPDATE_AUTO == true &&
+    $MISE_SYSTEM_DEPS == auto && $MISE_SYSTEM_PACKAGES_SUDO == true ]] || exit 65
+'''])
+        calls = self.mise_log.read_text().split('-- clean\n', 1)[1].splitlines()
+        self.assertEqual(calls, ['mise <--version>', 'mise <prune> <--tools> <--dry-run>',
+                                 'mise <--version>', 'mise <prune> <--tools>'])
+        self.assertIn('Dry-run removes nothing', result.stdout)
+        self.assertEqual(result.stdout.count(f'pruning from {self.work}\n'), 2)
+        self.assertEqual(result.stderr.count('mise may process scheduled removals'), 1)
+
+    def test_clean_mise_rejects_old_replaced_or_unverified_executable(self):
+        self.mise_fixture()
+        replacement = self.mise_copy(self.work / 'replacement/mise')
+        self.env['TEST_MISE_REPLACEMENT'] = str(replacement)
+        self.mise.write_text(self.mise.read_text().replace('    --version)\n', r'''    --version)
+        if [[ ${TEST_MISE_REPLACE-} == 1 ]]; then
+            mv -- "$TEST_MISE_REPLACEMENT" "$0"
+        fi
+'''))
+        result = self.run_command([self.zsh, '-dic', r'''
+TEST_MISE_VERSION=2026.12.13 clean-mise
+[[ $? == 1 ]] || exit 60
+DOTFILES_MISE_BIN=relative clean-mise
+[[ $? == 1 ]] || exit 61
+(readonly MISE_CD=$HOME/elsewhere; clean-mise --dry-run)
+[[ $? == 1 ]] || exit 63
+TEST_MISE_VERSION=2026.12.14 TEST_MISE_REPLACE=1 clean-mise
+[[ $? == 1 ]] || exit 62
+'''])
+        self.assertEqual(self.mise_calls('--version'), ['mise <--version>'] * 2)
+        self.assertEqual(self.mise_calls('prune'), [])
+        self.assertIn('requires mise 2026.12.14 or later', result.stderr)
+        self.assertIn('not a trusted absolute executable', result.stderr)
+        self.assertIn('executable changed during verification', result.stderr)
+
+    def test_clean_mise_help_absence_late_install_and_name_ownership(self):
+        self.isolate_startup()
+        late = self.mock_command('mise', 'exit 89')
+        late_dir = self.work / 'late'
+        late_dir.mkdir()
+        late.rename(late_dir / 'mise')
+        self.env['TEST_MISE_LATE'] = str(late_dir)
+        self.env['TEST_MISE_DEST'] = str(late)
+        result = self.run_command([self.zsh, '-dic', r'''
+update-mise --help || exit 65
+update-mise
+[[ $? == 1 ]] || exit 66
+__dotfiles_update_mise aggregate || exit 67
+clean-mise --help || exit 60
+clean-mise
+[[ $? == 1 ]] || exit 61
+(( ! $+commands[mise] )) || exit 71
+command mv "$TEST_MISE_LATE/mise" "$TEST_MISE_DEST" || exit 72
+update-mise
+[[ $? == 1 ]] || exit 68
+__dotfiles_update_mise aggregate
+[[ $? == 1 ]] && (( ! $+functions[__dotfiles_mise_upgrade] )) || exit 69
+clean-mise --dry-run
+[[ $? == 1 ]] && (( ! $+functions[__dotfiles_mise_prune] )) || exit 62
+'''])
+        self.assertIn('mise is unavailable', result.stderr)
+        self.assertIn('start a new Zsh session to load mise verification', result.stderr)
+        late.rename(late_dir / 'mise')
+        for owner in ('alias', 'function', 'PATH'):
+            with self.subTest(owner=owner):
+                if owner == 'PATH':
+                    self.mock_command('clean-mise', 'echo external')
+                    self.mock_command('update-mise', 'echo external')
+                else:
+                    code = "alias clean-mise='print -r -- user-alias'" if owner == 'alias' else (
+                        'clean-mise() { print -r -- user-function; }')
+                    (self.home / '.zshenv.local').write_text(code + '\n' + code.replace('clean-', 'update-') + '\n')
+                result = self.run_command([self.zsh, '-dic', 'clean-mise; update-mise'])
+                self.assertEqual(result.stdout.splitlines(), ['external' if owner == 'PATH' else f'user-{owner}'] * 2)
+                (self.home / '.zshenv.local').unlink(missing_ok=True)
 
     def test_mise_absent_or_noninteractive_adds_nothing(self):
         self.isolate_startup()
@@ -3863,7 +4492,7 @@ print -r -- "${(j: :)${(@M)precmd_functions:#__dotfiles_mise*}} ${+__DOTFILES_MI
         self.assertIn('mise.zsh is missing, so mise is not activated', result.stderr)
 
     def test_mise_reactivation_repairs_the_next_interactive_dispatch(self):
-        self.mise_fixture('dispatch')
+        maintenance = self.maintenance_during_dispatch()
         self.mise_parser(log=True)
         one, two = (self.mise_install('zig', version) for version in ('1.0', '2.0'))
         self.work = self.mise_project(self.work / 'one', one)
@@ -3871,7 +4500,7 @@ print -r -- "${(j: :)${(@M)precmd_functions:#__dotfiles_mise*}} ${+__DOTFILES_MI
         self.env.update(TEST_MISE_ONE=str(self.work), TEST_MISE_TWO=str(second))
         (self.home / 'dispatch').touch()
         setup = self.home / 'dispatch.zsh'
-        setup.write_text(r'''
+        setup.write_text(maintenance + r'''
 trace() { print -r -- "$*" >> "$HOME/dispatch"; }
 left() { trace left; }
 right() { trace right; }
@@ -3894,6 +4523,7 @@ wrapper=$functions[mise]
 eval "$(mise activate zsh)"
 [[ $functions[mise] == "$wrapper" ]] || trace wrapper-changed
 wrap_native
+exercise >/dev/null || trace maintenance-failed
 trace reactivated
 cd "$TEST_MISE_TWO"; show early
 ''')
@@ -4297,7 +4927,7 @@ refresh-mise --force >/dev/null; show ready-forced
                 self.assertEqual(result.stderr, '')
 
     def test_mise_automatic_repair_waits_for_new_native_evidence_in_a_pty(self):
-        self.mise_fixture('dispatch')
+        maintenance = self.maintenance_during_dispatch()
         root = self.mise_install('fixture', '1.0', 'zig', 'native-tool', 'user-tool')
         self.work = self.mise_project(self.work / 'one', root)
         other = self.mise_project(self.work.parent / 'two', root)
@@ -4308,7 +4938,7 @@ refresh-mise --force >/dev/null; show ready-forced
             'chpwd_functions+=(_mise_hook_chpwd __dotfiles_mise_after)\n')
         stages = self.home / 'evidence'
         stages.touch()
-        (self.home / 'evidence.zsh').write_text(PROMPT + r'''
+        (self.home / 'evidence.zsh').write_text(maintenance + PROMPT + r'''
 show() {
     local boundary=$(mise-status | sed -n 's/^update boundary: //p')
     print -r -- "$1 $boundary $_dotfiles_mise[natives] ${_dotfiles_mise[native_baseline]-none} $__MISE_DIFF ${_comps[zig]-none} ${_comps[native-tool]-none} ${_comps[user-tool]-none} $(calls hook-env)" >> "$HOME/evidence"
@@ -4317,6 +4947,7 @@ compdef _files user-tool
 show initial
 TEST_MISE_ENV_RECORD=ambiguous-update
 cd "$TEST_MISE_OTHER"; show ambiguous
+exercise >/dev/null || print unexpected >> "$HOME/evidence"
 chpwd_functions=(_mise_hook_chpwd)
 ''')
         tmux = self.tmux_server('mise-evidence')
@@ -4524,7 +5155,7 @@ mise-status | sed -n '1p;/^limitations/,+1p'
         result = self.run_command([self.zsh, '-dic', PROMPT + 'prompt; mise-status | sed -n "1,2p"'])
         self.assertEqual(result.stdout.splitlines(), ['mise integration: active', f'executable: {other} (from activation)'])
         self.assertEqual([call for call in self.mise_calls() if 'hook-env' not in call], [])
-        self.assertIn('mise <ls> <--current> <--installed> <--json>', other_log.read_text().splitlines())
+        self.assertIn('mise <--dry-run> <ls> <--current> <--installed> <--json>', other_log.read_text().splitlines())
         (self.home / '.zshenv.local').unlink()
 
         # With DOTFILES_MISE_BIN, activating another mise by hand is noticed at
@@ -4602,7 +5233,7 @@ mark repeated
             f'mismatch: degraded {hooks} 0 none none',
         ])
         sections = {name: body.splitlines() for body, name in re.findall(r'(.*?)-- (\w+)\n', self.mise_log.read_text(), re.S)}
-        discovery = ['mise <ls> <--current> <--installed> <--json>', 'parser']
+        discovery = ['mise <--dry-run> <ls> <--current> <--installed> <--json>', 'parser']
         for name, lines in sections.items():
             with self.subTest(section=name):
                 expected = discovery if name == 'recovered' else []
@@ -4739,7 +5370,7 @@ refresh-mise --force; ret=$?; _zig; print -r -- "forced $ret $_comps[zig] $REPLY
             'forced 1 _zig updated',
         ])
         self.assertEqual(result.stderr.count('mise could not list the active tools'), 1, result.stderr)
-        self.assertIn('refresh-mise: mise ls --current --installed --json failed', result.stderr)
+        self.assertIn('refresh-mise: mise --dry-run ls --current --installed --json failed', result.stderr)
         (two / '.fixture-fail').unlink()
 
         # Parsers must be trusted as well: an untrusted jq gives way to python3,
@@ -4962,7 +5593,7 @@ complete() { REPLY=; _mise 2>/dev/null; print -r -- "$1: ${REPLY:-none} $(mise-s
 activate() { eval "$(MISE_ACTIVATE_SHIMS=false "$1" activate zsh)"; prompt; }
 '''
         def generated(log):
-            return len([line for line in log.read_text().splitlines() if line == 'mise <completion> <zsh>']) \
+            return len([line for line in log.read_text().splitlines() if line == 'mise <--dry-run> <completion> <zsh>']) \
                 if log.exists() else 0
 
         # A hard link, where available, names the same file. It is made before
@@ -5151,7 +5782,7 @@ replace() { command cp -- "$TEST_COPIES/$1" "$TEST_MISE_PATH.new" && command chm
 compdef _files user-cmd
 cd "$1"; prompt; show start
 '''
-        discovery = ['mise <ls> <--current> <--installed> <--json>', 'parser']
+        discovery = ['mise <--dry-run> <ls> <--current> <--installed> <--json>', 'parser']
 
         def sections():
             found = re.findall(r'(.*?)-- (\w+)\n', self.mise_log.read_text(), re.S)
@@ -5238,7 +5869,7 @@ mark start
         start = ('start: active|valid|dotfiles|exe /user/man:zig/1.0/share/man: _zig _mise 1 _files '
                  '_native_native-tool evidence')
         restricted = 'degraded|unavailable|{}| /user/man: none {} 0 _files _native_native-tool '
-        discovery = ['mise <ls> <--current> <--installed> <--json>', 'parser']
+        discovery = ['mise <--dry-run> <ls> <--current> <--installed> <--json>', 'parser']
 
         def sections():
             found = re.findall(r'(.*?)-- (\w+)\n', self.mise_log.read_text(), re.S)
@@ -5315,7 +5946,7 @@ mark failed
             'evidence',
             'again: degraded|valid|failed|exe /user/man:zig/1.0/share/man: _zig none 0 _files _native_native-tool '
             'evidence'], result.stderr)
-        self.assertEqual(sections()['failed'], ['mise <completion> <zsh>'])
+        self.assertEqual(sections()['failed'], ['mise <--dry-run> <completion> <zsh>'])
         del self.env['TEST_MISE_COMPLETION'], self.env['TEST_MISE_FAILURE_STATUS']
         (self.home / '.zshenv.local').unlink()
 
@@ -5373,12 +6004,12 @@ prompt; prompt; mark quiet
             'force 1', 'forced: degraded|unavailable|  none none', 'recovered: active|valid|exe good _zig _mise',
         ], result.stderr)
         trace = self.mise_log.read_text().replace('mise <hook-env>\n', '')
-        checks = ['trust:__dotfiles_mise_select', 'trust:__dotfiles_mise_identity', 'trust:__dotfiles_mise_run']
+        checks = ['trust:__dotfiles_mise_resolve', 'trust:__dotfiles_mise_identity', 'trust:__dotfiles_mise_run']
         self.assertEqual(trace.split('-- start\n')[1].split('-- unverified\n')[0].splitlines(), checks)
         self.assertIn('-- unverified\n-- repeated\n', trace)
         self.assertEqual(trace.split('-- repeated\n')[1].split('-- forced\n')[0].splitlines(), checks)
         self.assertEqual(trace.split('-- forced\n')[1].split('-- recovered\n')[0].splitlines(), [
-            'mise <activate> <zsh>', 'mise <ls> <--current> <--installed> <--json>', 'parser', 'mise <completion> <zsh>'])
+            'mise <activate> <zsh>', 'mise <--dry-run> <ls> <--current> <--installed> <--json>', 'parser', 'mise <--dry-run> <completion> <zsh>'])
         self.assertTrue(trace.endswith('-- recovered\n-- quiet\n'), trace)
         self.assertIn('before running mise ls --current --installed --json', result.stderr)
         self.assertEqual(result.stderr.count('dotfiles: the mise executable'), 1, result.stderr)
@@ -5921,7 +6552,7 @@ prompt; check discovered
             'completion: degraded pending ', 'identity: degraded pending ', 'boundary: degraded pending ',
             'failed: failed pending ', 'inactive: inactive pending ',
             'restored: active (initial discovery pending) pending ', 'discovered: active empty '], result.stderr)
-        self.assertEqual(self.mise_calls('ls'), ['mise <ls> <--current> <--installed> <--json>'])
+        self.assertEqual(self.mise_calls('ls'), ['mise <--dry-run> <ls> <--current> <--installed> <--json>'])
         # mise-status runs only builtins, also without PATH.
         result = self.run_command([self.zsh, '-dic', '''
 expected=$(mise-status); path=(); hash -r
@@ -6249,7 +6880,7 @@ refresh-mise; print -r -- "refresh $?"
         self.assertIn('mise is not active in this shell', result.stderr)
         # Each marker names the calls made since the previous one.
         sections = {name: body for body, name in re.findall(r'(.*?)-- (\w+)\n', self.mise_log.read_text(), re.S)}
-        hook, discovery = 'mise <hook-env>\n', 'mise <ls> <--current> <--installed> <--json>\nparser\n'
+        hook, discovery = 'mise <hook-env>\n', 'mise <--dry-run> <ls> <--current> <--installed> <--json>\nparser\n'
         self.assertEqual(sections['startup'], f'mise <activate> <zsh>\n{hook}{discovery}')
         self.assertEqual(sections['unchanged'], hook * 3)
         self.assertEqual(sections['chpwd'], hook + discovery)
@@ -6476,6 +7107,367 @@ cd "$1"; prompt; show back
             f'back: /user/man: {info}: 11',
         ])
         (self.home / '.zshenv.local').unlink()
+
+    def mise_due_fixture(self, *, clean=False):
+        real = self.require_command('mise')
+        self.isolate_startup()
+        self.mise_parser()
+        mise = self.bin / 'mise'
+        shutil.copy2(real, mise)
+        config, data, state, cache = (self.root / name for name in ('mise-config', 'mise-data',
+                                                                   'mise-state', 'mise-cache'))
+        system = self.root / 'mise-system'
+        config.mkdir()
+        system.mkdir()
+        global_config = config / 'config.toml'
+        global_config.write_text('[tools]\nzig = "0.1.0"\n')
+        system_config = system / 'config.toml'
+        system_config.write_text('')
+        paths = dict(MISE_CONFIG_DIR=config, MISE_DATA_DIR=data, MISE_STATE_DIR=state,
+                     MISE_CACHE_DIR=cache, MISE_SYSTEM_CONFIG_DIR=system,
+                     MISE_SYSTEM_DATA_DIR=system, MISE_SYSTEM_PLUGINS_DIRS=system / 'plugins',
+                     MISE_SHARED_INSTALL_DIRS=system / 'shared', MISE_TMP_DIR=self.tmp / 'mise',
+                     XDG_CONFIG_HOME=self.xdg / 'config', MISE_GLOBAL_CONFIG_FILE=global_config,
+                     MISE_SYSTEM_CONFIG_FILE=system_config)
+        self.env.update({name: str(path) for name, path in paths.items()})
+        redirect = self.work / 'redirect'
+        redirect.mkdir()
+        (redirect / 'mise.toml').write_text('[tools]\nzig = "0.2.0"\n')
+        self.env['TEST_MISE_REDIRECT'] = str(redirect)
+        self.env.update(MISE_AUTO_INSTALL='false', MISE_OFFLINE='true', MISE_YES='false',
+                        MISE_SELF_UPDATE_AUTO='false', MISE_SYSTEM_DEPS='warn',
+                        MISE_SYSTEM_PACKAGES_SUDO='false')
+        active = data / 'installs/zig/0.1.0'
+        overdue = (data / 'installs/zig/0.2.0', system / 'installs/zig/0.3.0')
+        for install in (active, *overdue):
+            tool = install / 'bin/zig'
+            tool.parent.mkdir(parents=True)
+            tool.write_text('#!/bin/sh\nexit 0\n')
+            tool.chmod(0o755)
+            self.assertTrue(tool.resolve().is_relative_to(self.root), tool)
+
+        # Verify the isolated executable and resolved paths before seeding a
+        # receipt. The probe itself is offline with no receipt to process.
+        version = self.run_command([str(mise), '--version']).stdout.split()[0]
+        match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', version)
+        self.assertIsNotNone(match, version)
+        if tuple(map(int, match.groups())) < (2026, 12, 7):
+            self.skipTest(f'Protected query tests require mise 2026.12.7 or later ({version})')
+        if clean and tuple(map(int, match.groups())) < (2026, 12, 14):
+            self.skipTest(f'The native cleanup fixture requires mise 2026.12.14 or later ({version})')
+        doctor = self.run_command([str(mise), '--dry-run', 'doctor', '--json'])
+        report = json.loads(doctor.stdout)
+        self.assertEqual(set(report['config_files']), {str(global_config), str(system_config)})
+        self.assertEqual({key: report['dirs'][key] for key in ('config', 'data', 'state', 'cache', 'shims', 'system_shims')},
+                         dict(config=str(config), data=str(data), state=str(state), cache=str(cache),
+                              shims=str(data / 'shims'), system_shims=str(system / 'shims')))
+        for path in (*paths.values(), *map(Path, report['dirs'].values()), self.home, self.tmp, mise):
+            self.assertTrue(path.resolve().is_relative_to(self.root), path)
+        self.assertEqual(report['paths'], [str(active / 'bin'), str(self.bin)])
+        self.assertFalse(mise.is_symlink())
+        state.mkdir(exist_ok=True)
+        receipt = state / 'tool-purgatory.json'
+        reservation = json.dumps({'schema_version': 1, 'entries': {
+            hashlib.sha256(os.fsencode(install)).hexdigest():
+                dict(install_path=str(install), display=f'zig@{install.name}', remove_after=0)
+            for install in overdue
+        }})
+        return mise, data, system, active, overdue, receipt, reservation, global_config, version
+
+    def query_fixture(self):
+        mise, data, system, active, overdue, receipt, reservation, config, _ = self.mise_due_fixture()
+        for name in ('share/man', 'share/info', 'share/zsh/site-functions'):
+            (active / name).mkdir(parents=True)
+        (active / 'share/zsh/site-functions/_zig').write_text('#compdef zig\n_arguments --fixture\n')
+        (config.parent / 'mise.lock').write_text('# fixture\n')
+        # Only a tracked-config scan sees this file outside the project.
+        ignored = self.root / 'prune-sentinel/mise.toml'
+        ignored.parent.mkdir()
+        ignored.touch()
+        tracked = receipt.parent / 'tracked-configs'
+        self.assertEqual(tracked.resolve(strict=True), tracked)
+        link = tracked / 'prune-sentinel'
+        link.symlink_to(ignored)
+        self.assertEqual(link.resolve(strict=True), ignored)
+        # Global hooks are trusted and run from this fixture's home.
+        config.write_text(config.read_text() + '''[hooks]
+preuninstall = 'pwd >> "$HOME/preuninstall"'
+postuninstall = 'pwd >> "$HOME/postuninstall"'
+''')
+        log = self.root / 'native.log'
+        self.env.update(MISE_LOG_FILE=str(log), MISE_LOG_LEVEL='debug',
+                        MISE_IGNORED_CONFIG_PATHS=str(ignored))
+        for hook in ('preuninstall', 'postuninstall'):
+            self.assertFalse(os.path.lexists(self.home / hook))
+        return mise, data, system, active, overdue, receipt, reservation, config, log
+
+    def check_pruning(self, trace, *, expected):
+        signal = 'skipping ignored tracked config: ' + self.env['MISE_IGNORED_CONFIG_PATHS']
+        self.assertEqual(signal in trace, expected, signal)
+        for hook in ('preuninstall', 'postuninstall'):
+            marker = self.home / hook
+            self.assertEqual(marker.resolve(), marker)
+            self.assertEqual(marker.exists(), expected, hook)
+            if expected:
+                self.assertEqual(set(marker.read_text().splitlines()), {str(self.home)})
+
+    def test_mise_native_startup_and_protected_queries(self):
+        mise, data, system, active, overdue, receipt, reservation, config, log = self.query_fixture()
+        queries = (['ls', '--current', '--installed', '--json'], ['completion', 'zsh'])
+
+        def protected(args):
+            return self.run_command([str(mise), '--dry-run', *args]).stdout
+
+        def snapshot():
+            return ([snapshot_tree(path) for path in (config.parent, data / 'installs', system)],
+                    hashlib.sha256(mise.read_bytes()).digest(), receipt.read_bytes())
+
+        listing, script = map(protected, queries)
+        self.assertEqual(json.loads(listing)['zig'][0]['install_path'], str(active))
+        self.assertEqual(script.splitlines()[0], '#compdef mise')
+        receipt.write_text(reservation)
+        before = snapshot()
+        for args, output in zip(queries, (listing, script)):
+            self.assertEqual(protected(args), output)
+            self.assertEqual(snapshot(), before)
+        self.check_pruning(log.read_text(), expected=False)
+        log.write_text('')
+        self.env.update(TEST_QUERY_CONFIG=config.read_text().rstrip(), TEST_RECEIPT=str(receipt), TEST_RESERVED=reservation,
+                        TEST_DUE_USER=str(overdue[0]), TEST_DUE_SYSTEM=str(overdue[1]))
+        # T23. The receipt already exists at activation. Capture each
+        # boundary without calling mise to inspect its own state.
+        result = self.run_command([self.zsh, '-dixc', PROMPT + r'''
+check() {
+    [[ -x $TEST_DUE_USER/bin/zig && -x $TEST_DUE_SYSTEM/bin/zig &&
+       $(<"$TEST_RECEIPT") == "$TEST_RESERVED" && -x $MISE_DATA_DIR/installs/zig/0.1.0/bin/zig &&
+       $(<"$MISE_CONFIG_DIR/mise.lock") == '# fixture' &&
+       $(<"$MISE_GLOBAL_CONFIG_FILE") == "$TEST_QUERY_CONFIG" &&
+       ! -e $HOME/preuninstall && ! -e $HOME/postuninstall ]] || exit 70
+    [[ $_dotfiles_mise[discovery] == valid && $MANPATH == *zig/0.1.0/share/man* &&
+       $INFOPATH == *zig/0.1.0/share/info* && $_comps[zig] == _zig ]] || exit 71
+    print -r -- "$1" >> "$MISE_LOG_FILE"
+}
+check initialized
+prompt; check first
+prompt; prompt; prompt; check unchanged
+refresh-mise >/dev/null || exit 72
+refresh-mise --force >/dev/null || exit 73
+check refreshed
+export MISE_ENV=fixture
+prompt; check changed
+unset MISE_ENV
+builtin cd "$HOME" || exit 74
+prompt; check moved
+BUFFER='mise completion z' CURSOR=17
+_mise >/dev/null 2>&1
+[[ $_comps[mise] == _mise && $_dotfiles_mise[self_failed] == 0 ]] || exit 75
+_mise >/dev/null 2>&1
+check completed
+'''], code=None)
+        self.assertEqual(result.returncode, 0, result.stderr[-1500:])
+        self.assertEqual(snapshot(), before)
+        trace = log.read_text()
+        self.check_pruning(trace, expected=False)
+        self.assertNotRegex(trace, r'(?i)pruning tool|uninstalling|self-update|auto.installing|scanning tracked config')
+        boundaries = 'initialized|first|unchanged|refreshed|changed|moved|completed'
+        phases = re.split(rf'(?m)^(?:{boundaries})$', trace)
+        self.assertEqual(len(phases), 8)
+        for phase, expected in zip(phases, (1, 0, 0, 2, 1, 1, 0)):
+            self.assertEqual(phase.count('--dry-run ls --current --installed --json'), expected, phase[:1200])
+        # Native hooks may return before mise initializes debug logging.
+        shell = re.split(rf'> check (?:{boundaries})\n', result.stderr)
+        self.assertEqual(len(shell), 8)
+        self.assertEqual([part.count(f'> {mise} hook-env ') for part in shell[:3]], [1, 0, 3])
+        self.assertNotIn('__dotfiles_mise_run ', shell[1] + shell[2])
+        self.assertEqual(trace.count('--dry-run completion zsh'), 1)
+        self.assertNotIn('mise ls --current', trace)
+        self.assertNotIn('mise completion zsh', trace)
+        self.assertNotIn('could not list', result.stderr)
+
+    def check_bare_query(self, *args):
+        # Both arms start with a fresh home, identical doctor history,
+        # resources, logging, cwd and I/O. Neither arm warms the other.
+        for protected in (False, True):
+            case = type(self)() if protected else self
+            try:
+                if case is not self:
+                    case.setUp()
+                mise, data, system, active, overdue, receipt, reservation, config, log = case.query_fixture()
+                control = case.run_command([str(mise), '--dry-run', *args])
+                case.check_pruning(log.read_text(), expected=False)
+                log.write_text('')
+                receipt.write_text(reservation)
+                configs = snapshot_tree(config.parent), (system / 'config.toml').read_bytes()
+                installs = [snapshot_tree(root / 'installs') for root in (data, system)]
+                self.assertTrue(all((path / 'bin/zig').is_file() for path in overdue))
+                flags = ['--dry-run'] if protected else []
+                result = case.run_command([str(mise), *flags, *args])
+                trace = log.read_text()
+                self.assertIn(' '.join([*flags, *args]), trace)
+                case.check_pruning(trace, expected=not protected)
+                self.assertTrue(active.is_dir())
+                self.assertEqual((snapshot_tree(config.parent), (system / 'config.toml').read_bytes()), configs)
+                if args[0] == 'ls':
+                    self.assertEqual(json.loads(result.stdout)['zig'][0]['install_path'], str(active))
+                else:
+                    self.assertEqual(result.stdout.splitlines()[0], '#compdef mise')
+                if protected:
+                    self.assertEqual(result.stdout, control.stdout)
+                    self.assertEqual(receipt.read_bytes(), reservation.encode())
+                    self.assertEqual([snapshot_tree(root / 'installs') for root in (data, system)], installs)
+                else:
+                    self.assertFalse(any(path.exists() for path in overdue), result.stderr)
+                    self.assertFalse(receipt.exists())
+            finally:
+                if case is not self:
+                    self.assertTrue(case.doCleanups())
+
+    def test_mise_native_bare_listing_consumes_receipt(self):
+        self.check_bare_query('ls', '--current', '--installed', '--json')
+
+    def test_mise_native_bare_completion_consumes_receipt(self):
+        self.check_bare_query('completion', 'zsh')
+
+    def test_mise_native_tab_boundary(self):
+        _, _, _, active, overdue, receipt, reservation, _, _ = self.mise_due_fixture()
+        self.add_command('uniq')
+        log = self.root / 'tab.log'
+        self.env.update(MISE_LOG_FILE=str(log), MISE_LOG_LEVEL='debug')
+        tmux = self.tmux_server('mise-tab')
+        receipt.write_text(reservation)
+        self.run_command(tmux + ['new-session', '-d', '-s', 'tab', '-x', '160', '-y', '40', self.zsh, '-di'])
+        self.tmux_complete(tmux, 'tab', 'mise completion z', 'mise completion zsh')
+        self.assertEqual(receipt.read_text(), reservation)
+        self.assertTrue(all(path.is_dir() for path in overdue))
+        self.run_command(tmux + ['send-keys', '-t', 'tab', 'C-u',
+                                 'print -r -- "$functions[_mise]" >| "$HOME/completer"; print TAB_"READY"', 'Enter'])
+        self.tmux_wait(tmux, 'tab', '\nTAB_READY')
+        self.assertIn('__complete_word__', (self.home / 'completer').read_text())
+        self.tmux_complete(tmux, 'tab', 'mise uninstall zi', 'mise uninstall zig')
+        trace = log.read_text()
+        self.assertEqual(trace.count('--dry-run completion zsh'), 1)
+        self.assertRegex(trace, r'mise (ls (-i|--installed)|tasks --usage)')
+        self.assertTrue(active.exists())
+        self.assertFalse(any(path.exists() for path in overdue))
+        self.assertFalse(receipt.exists())
+
+    def test_mise_unsupported_dry_run_keeps_activation(self):
+        self.mise_fixture()
+        self.work = self.mise_project(self.work / 'project', self.mise_install('zig', '1.0'))
+        self.env['TEST_NO_ROOT_FLAG'] = '1'
+        result = self.run_command([self.zsh, '-dic', PROMPT + r'''
+prompt; prompt
+[[ ${commands[zig]} == */zig/1.0/bin/zig && $+functions[_mise_hook] == 1 ]] || exit 70
+_mise 2>/dev/null
+prompt; mise-status
+unset TEST_NO_ROOT_FLAG
+refresh-mise --force >/dev/null || exit 71
+_mise || exit 72
+[[ $_dotfiles_mise[discovery] == valid && $_comps[zig] == _zig ]] || exit 73
+'''])
+        self.assertIn('Manual pages, Info files and completions may be missing', result.stdout)
+        self.assertIn('mise has no completion', result.stdout)
+        self.assertEqual(result.stderr.count('could not list'), 1)
+        self.assertEqual(self.mise_calls('ls'), ['mise <--dry-run> <ls> <--current> <--installed> <--json>'] * 2)
+        self.assertEqual(self.mise_calls('completion'), ['mise <--dry-run> <completion> <zsh>'] * 2)
+        self.assertFalse(self.mise_calls('--version'))
+
+    def test_mise_native_clean_preview_preserves_due_removals(self):
+        mise, data, system, active, overdue, receipt, reservation, global_config, version = self.mise_due_fixture(clean=True)
+        # Independently seed after startup so this case isolates cleanup.
+        pending = self.work / 'receipt'
+        pending.write_text(reservation)
+        self.env['TEST_MISE_RECEIPT'] = str(receipt)
+        observed = [snapshot_tree(root / 'installs') for root in (data, system)]
+        result = self.run_command([self.zsh, '-dic', r'''
+[[ $_dotfiles_mise[discovery] == valid ]] || exit 60
+command cp -- receipt "$TEST_MISE_RECEIPT" || exit 61
+export MISE_CD=$TEST_MISE_REDIRECT
+clean-mise --dry-run || exit 62
+[[ $MISE_CD == "$TEST_MISE_REDIRECT" ]] || exit 63
+'''])
+        self.assertIn('zig@0.2.0', result.stderr)
+        self.assertNotIn('zig@0.3.0', result.stderr)
+        self.assertEqual(receipt.read_text(), reservation)
+        self.assertEqual([snapshot_tree(root / 'installs') for root in (data, system)], observed)
+        self.assertEqual(global_config.read_text(), '[tools]\nzig = "0.1.0"\n')
+
+        # Positive control with the same paths, executable and overdue item.
+        listing = self.run_command([str(mise), 'ls', '--current', '--installed', '--json'])
+        self.assertEqual(json.loads(listing.stdout)['zig'][0]['install_path'], str(active))
+        self.assertTrue(active.is_dir())
+        self.assertFalse(any(install.exists() for install in overdue), listing.stderr)
+        self.assertFalse(receipt.exists())
+
+        # T32. Seed again after startup, with one additional user version
+        # that can only be removed by the explicit confirmation.
+        candidate = data / 'installs/zig/0.4.0'
+        for install in (*overdue, candidate):
+            shutil.copytree(active, install)
+            self.assertTrue((install / 'bin/zig').resolve().is_relative_to(self.root))
+        self.assertTrue(mise.resolve().is_relative_to(self.root))
+        brew = self.work / 'arm'
+        link = brew / 'bin/mise'
+        link.parent.mkdir(parents=True)
+        old = brew / 'Cellar/mise/1/bin/mise'
+        old.parent.mkdir(parents=True)
+        shutil.copy2(mise, old)
+        link.symlink_to(old)
+        self.redirect_fixture_paths('runtime/integrations/mise.zsh', (('/opt/homebrew', str(brew)),))
+        self.env['DOTFILES_MISE_BIN'] = str(link)
+        tmux = self.tmux_server('mise-prune')
+        self.run_command(tmux + ['new-session', '-d', '-s', 'prune', '-x', '175', '-y', '40', self.zsh, '-d'])
+
+        def send(command):
+            self.run_command(tmux + ['send-keys', '-t', 'prune', '-l', command])
+            self.run_command(tmux + ['send-keys', '-t', 'prune', 'Enter'])
+
+        send('print -r -- "$functions[mise]" "$functions[_mise_hook]" >| "$HOME/activation"; '
+             'command cp -- receipt "$TEST_MISE_RECEIPT" && clean-mise; print "prune-status=$?"')
+        pane = self.tmux_wait(tmux, 'prune', 'zig@0.4.0')
+        self.assertEqual(pane.count('mise may process scheduled removals'), 1)
+        self.assertTrue(candidate.is_dir())
+        self.assertFalse(any(install.exists() for install in overdue))
+        self.run_command(tmux + ['send-keys', '-t', 'prune', 'n', 'Enter'])
+        self.tmux_wait(tmux, 'prune', 'prune-status=0')
+        self.assertTrue(candidate.is_dir())
+        self.assertFalse(receipt.exists())
+        # T08/R85. Check the generated functions themselves, then exercise
+        # natural events after the simulated stable link moves.
+        activation = (self.home / 'activation').read_text()
+        self.assertIn(f'{link} hook-env', activation)
+        self.assertIn(f'command {link}', activation)
+        # A second session starts with the actual versioned executable.
+        # Neither the old function nor its hooks should be rewritten.
+        self.run_command(tmux + ['new-session', '-d', '-s', 'pinned', '-x', '175', '-y', '40',
+                                 f'DOTFILES_MISE_BIN={old} {self.zsh} -d'])
+        self.run_command(tmux + ['send-keys', '-t', 'pinned',
+                                 'print -r -- "$functions[mise]" "$functions[_mise_hook]" >| "$HOME/pinned"; '
+                                 'print pinned-"ready"', 'Enter'])
+        self.tmux_wait(tmux, 'pinned', 'pinned-ready')
+        pinned = (self.home / 'pinned').read_text()
+        self.assertIn(f'{old} hook-env', pinned)
+        self.assertIn(f'command {old}', pinned)
+        new = brew / 'Cellar/mise/2/bin/mise'
+        new.parent.mkdir(parents=True)
+        shutil.copy2(mise, new)
+        self.assertFalse(old.samefile(new))
+        link.unlink()
+        link.symlink_to(new)
+        self.assertTrue(link.samefile(new))
+        for removed in (False, True):
+            if removed:
+                old.unlink()
+            status = 127 if removed else 0
+            self.run_command(tmux + ['send-keys', '-t', 'pinned',
+                                     'cd "$HOME"; mise --version; print pinned-status-$?', 'Enter'])
+            self.tmux_wait(tmux, 'pinned', f'pinned-status-{status}')
+            send(f'cd "$HOME"; mise --version && print current-{int(removed)}-$?')
+            self.tmux_wait(tmux, 'prune', f'current-{int(removed)}-0')
+        fresh = self.run_command([self.zsh, '-dic', 'print -r -- "$functions[mise]"; mise --version'])
+        self.assertIn(f'command {link}', fresh.stdout)
+        self.assertIn(version, fresh.stdout)
+
 
     def test_mise_real_binary_acceptance(self):
         # The real mise, man and tmux, and GNU info where available. Hosted CI
@@ -6861,3 +7853,607 @@ print -r -- "${aliases[mc]-none}|${+functions[mc]}|${functions[mc]//[[:space:]]/
                 self.env['PATH'] = f'{directory}:{self.bin}' if directory != self.bin else str(self.bin)
                 result = self.run_command([self.zsh, '-dfi', '-c', script])
                 self.assertEqual(result.stdout.splitlines()[-1], expected)
+
+
+class MiseGlobal(IsolatedTest):
+    """Only run global mutations in disposable CI accounts."""
+
+    def plugin_scripts(self, data, name, scripts):
+        directory = data / 'plugins' / name / 'bin'
+        directory.mkdir(parents=True)
+        for script, body in scripts.items():
+            path = directory / script
+            path.write_text('#!/bin/sh\nset -eu\n' + body + '\n')
+            path.chmod(0o755)
+            self.assertEqual(path.resolve(), path)
+
+    def dotfixture(self, data, observe):
+        self.plugin_scripts(data, 'asdf-dotfixture', {
+            'list-all': 'echo 1.0.0 2.0.0',
+            'install': observe + '''test "$ASDF_INSTALL_VERSION" = 2.0.0
+mkdir -p "$ASDF_INSTALL_PATH/bin"
+printf '#!/bin/sh\\nexit 0\\n' > "$ASDF_INSTALL_PATH/bin/dotfixture"
+chmod +x "$ASDF_INSTALL_PATH/bin/dotfixture"''',
+        })
+
+    def test_native_macos_upgrade(self):
+        if os.environ.get('DOTFILES_MISE_MAC') != '1':
+            self.skipTest('Requires the dedicated hosted macOS account')
+        import fcntl
+        import platform
+        import pwd
+
+        home = Path('/Users/dotfilesfixture')
+        self.assertEqual((sys.platform, platform.machine(), os.geteuid()), ('darwin', 'arm64', 59100))
+        self.assertNotIn(80, os.getgroups())  # admin
+        self.assertEqual(pwd.getpwuid(os.geteuid()).pw_dir, str(home))
+        self.assertEqual(home.resolve(), home)
+        # macOS can create Library before Python enters the test.
+        # Only that account's OS state and the harness tmpdir may exist.
+        self.assertLessEqual(set(home.iterdir()), {home / 'tmp', home / 'Library'})
+        self.assertFalse(os.path.lexists(home / 'Library/Caches/mise'))
+        for path in (home / 'Library', home / 'Library/Caches'):
+            if os.path.lexists(path):
+                self.assertEqual(path.resolve(strict=True), path)
+                self.assertEqual(path.stat().st_uid, os.geteuid())
+        self.assertTrue(self.root.is_relative_to(home / 'tmp'))
+        self.assertFalse(os.access(ROOT, os.W_OK))
+        for path in (home, home / 'tmp'):
+            self.assertEqual(path.stat().st_uid, os.geteuid())
+            self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+        for name in ('/etc/mise', '/usr/local/share/mise', '/.miserc.toml', '/.miserc.local.toml'):
+            self.assertFalse(os.path.lexists(name), name)
+        account = self.run_command(['/usr/bin/dscacheutil', '-q', 'user', '-a', 'uid', '59100']).stdout
+        self.assertIn(f'dir: {home}', account.splitlines())
+        self.assertIn('uid: 59100', account.splitlines())
+        source = ROOT / 'mise'
+        digest = '7c6b84b0b74f7533a48f46bec110ec9166da7fd06c884a62e95e0233cab1bf7c'
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), digest)
+        mise = home / '.local/bin/mise'
+        mise.parent.mkdir(parents=True)
+        shutil.copyfile(source, mise)
+        mise.chmod(0o755)
+        self.assertEqual(mise.resolve(), mise)
+        self.env = dict(HOME=str(home), PATH=f'{mise.parent}:/usr/bin:/bin', TERM='xterm', LANG='en_US.UTF-8')
+        data = home / '.local/share/mise'
+        cache = home / 'Library/Caches/mise'
+        config = home / '.config/mise/config.toml'
+        config.parent.mkdir(parents=True)
+        config.write_text('[settings]\nself_update.auto = true\nsystem_deps = "auto"\n'
+                          'system_packages.sudo = true\nupgrade.auto_prune = true\n')
+        # The system ps observer is setuid and cannot run inside sandbox-exec.
+        # Keep every mise invocation, including doctor and Zsh, confined.
+        sandbox = ['/usr/bin/sandbox-exec', '-D', f'HOME={home}', '-p', r"""
+              (version 1)
+              (allow default)
+              (deny network-outbound)
+              (deny file-write*)
+              (allow file-write* (subpath (param "HOME")) (literal "/dev/null"))
+              (deny process-exec (regex #"/(sudo|su|doas|run0|brew|installer|port)$"))
+        """]
+        doctor = self.run_command([*sandbox, str(mise), '--dry-run', 'doctor', '--json'])
+        report = json.loads(doctor.stdout)
+        self.assertEqual(report['config_files'], [str(config)])
+        for key, path in dict(config=config.parent, data=data, state=home / '.local/state/mise',
+                              cache=cache, shims=data / 'shims', system_shims=Path('/usr/local/share/mise/shims')).items():
+            self.assertEqual(report['dirs'][key], str(path))
+            self.assertEqual(path.resolve(), path)
+        for path in report['dirs'].values():
+            self.assertTrue(Path(path).resolve().is_relative_to(home) or
+                            Path(path).resolve().is_relative_to('/usr/local/share/mise'), path)
+        for path in home.rglob('*'):
+            if path.is_symlink():
+                target = path.resolve(strict=True)
+                if path.parent == self.bin:
+                    # IsolatedTest links system utilities into its own PATH.
+                    self.assertEqual(target, Path(shutil.which(path.name, path=os.defpath)).resolve(strict=True))
+                else:
+                    self.assertTrue(target.is_relative_to(home), path)
+
+        # A real install blocks on a private FIFO while the controller checks
+        # the owning descriptor. The preview must never enter this backend.
+        ready, resume = home / 'installing', home / 'resume'
+        os.mkfifo(resume, 0o600)
+        gate = os.open(resume, os.O_RDWR | os.O_NONBLOCK)
+        self.addCleanup(os.close, gate)
+        self.dotfixture(data, '''printf 'ready' > "$HOME/installing"
+read -r release < "$HOME/resume"
+test "$release" = resume
+''')
+        config.write_text(config.read_text() + '\n[tools]\n"asdf:dotfixture" = "latest"\n')
+        (config.parent / 'mise.lock').write_text('# global fixture\n')
+        installs = data / 'installs'
+        old, new = (installs / 'asdf-dotfixture' / version / 'bin/dotfixture' for version in ('1.0.0', '2.0.0'))
+        due, kept = (installs / 'zig' / version for version in ('0.1.0', '0.2.0'))
+        seed = home / 'seed'
+        for binary in (old, seed / 'bin/zig', kept / 'bin/zig'):
+            binary.parent.mkdir(parents=True)
+            binary.write_text('#!/bin/sh\nexit 0\n')
+            binary.chmod(0o755)
+            self.assertEqual(binary.resolve(), binary)
+        state = home / '.local/state/mise'
+        state.mkdir(parents=True, exist_ok=True)
+        lock = state / 'tool-update/update.lock'
+        receipt = state / 'tool-purgatory.json'
+        pending = home / 'pending'
+        entries = {hashlib.sha256(os.fsencode(path)).hexdigest():
+                   dict(install_path=str(path), display=f'zig@{path.name}', remove_after=when)
+                   for path, when in ((due, 0), (kept, 4102444800))}
+        pending.write_text(json.dumps({'schema_version': 1, 'entries': entries}))
+        before = snapshot_tree(config.parent)
+        protected = snapshot_tree(old.parent.parent), snapshot_tree(kept)
+        seeded = snapshot_tree(seed)
+        shell = r'''
+source "$1/startup/zshenv.zsh"
+_SYSENV_OS=macos _SYSENV_DIST=''
+source "$1/runtime/commands/maintenance.zsh"
+source "$1/runtime/integrations/mise.zsh"
+# An absolute install path in a live process's argv protects it from pruning.
+due=$HOME/$2
+[[ -n ${__MISE_DIFF-} && ! -e $due && ! -e $3 ]] || exit 80
+/bin/mv "$HOME/seed" "$due" && /bin/cp "$HOME/pending" "$3" || exit 81
+[[ -x $due/bin/zig && $(<"$3") == $(<"$HOME/pending") ]] || exit 82
+shift 3
+XDG_CACHE_HOME=$HOME/Library/Caches update-mise "$@"
+'''
+
+        for preview in (True, False):
+            args = ['--dry-run'] if preview else []
+            # Preview may use cached versions without running the backend.
+            # Observe the whole invocation, restricted to this disposable UID.
+            proc = self.start_command([*sandbox, '/bin/zsh', '-dfic', shell, 'fixture', str(ROOT / 'zsh'),
+                                       str(due.relative_to(home)), str(receipt), *args])
+            processes = {}
+            observed = set()
+            deadline = time.monotonic() + 60
+            while proc.poll() is None and time.monotonic() < deadline:
+                sample = self.run_command(['/bin/ps', '-xEww', '-U', 'dotfilesfixture',
+                                           '-o', 'pid=,ppid=,command='])
+                # A fork can still show its parent's argv before exec.
+                # Require both upgrade roles in the same live snapshot.
+                processes.clear()
+                for line in sample.stdout.splitlines():
+                    fields = line.split()
+                    if len(fields) < 4 or Path(fields[2]).name != 'mise':
+                        continue
+                    pid, parent, *words = fields
+                    observed.add(tuple(words[:4]))
+                    if words[1:3] == ['upgrade', '--global']:
+                        processes[pid] = (parent, words)
+                if len(processes) == 2 and (preview or ready.exists()) and any(
+                        parent in processes and '__MISE_GLOBAL_SCOPE=1' in words
+                        for parent, words in processes.values()):
+                    break
+            if not preview and ready.exists():
+                try:
+                    child, = [pid for pid, (parent, _) in processes.items() if parent in processes]
+                    self.assertEqual(lock.resolve(strict=True), lock)
+                    identity = lock.stat()
+                    # Darwin lsof can leave its lock field blank. Require
+                    # the global child to be the sole opener for this UID,
+                    # then prove exclusivity with an independent shared try.
+                    opened = self.run_command(['/usr/sbin/lsof', '-nP', '-a', '-u', str(os.geteuid()),
+                                               '-FpfDin', str(lock)]).stdout
+                    self.assertEqual(re.findall(r'(?m)^p(\d+)$', opened), [child], opened)
+                    self.assertRegex(opened, r'(?m)^f\d+$')
+                    self.assertIn(f'D{identity.st_dev:#x}', opened.splitlines())
+                    self.assertIn(f'i{identity.st_ino}', opened.splitlines())
+                    self.assertIn(f'n{lock}', opened.splitlines())
+                    with lock.open('r+') as contender:
+                        self.assertTrue(os.path.samestat(identity, os.fstat(contender.fileno())))
+                        for mode in (fcntl.LOCK_SH, fcntl.LOCK_EX):
+                            with self.assertRaises(BlockingIOError):
+                                fcntl.flock(contender, mode | fcntl.LOCK_NB)
+                    print(f'Global upgrade lock during install, parent {processes[child][0]}, '
+                          f'child {child}, shared and exclusive attempts blocked\n{opened}', file=sys.stderr)
+                finally:
+                    os.write(gate, b'resume\n')
+            out, err = self.wait_command(proc, 60)
+            self.assertEqual(proc.returncode, 0, out + err)
+            self.assertEqual(len(processes), 2, (observed, out, err))
+            self.assertEqual(sum(parent in processes for parent, _ in processes.values()), 1)
+            for parent, words in processes.values():
+                self.assertEqual('--dry-run' in words, preview)
+                self.assertEqual('__MISE_GLOBAL_SCOPE=1' in words, parent in processes)
+                for value in (f'HOME={home}', 'MISE_SELF_UPDATE_AUTO=false', 'MISE_SYSTEM_DEPS=warn',
+                              'MISE_SYSTEM_PACKAGES_SUDO=false'):
+                    self.assertIn(value, words)
+            self.assertEqual(ready.exists(), not preview)
+            self.assertEqual((snapshot_tree(old.parent.parent), snapshot_tree(kept)), protected)
+            self.assertTrue(old.is_file())
+            self.assertTrue((kept / 'bin/zig').is_file())
+            self.assertEqual(new.is_file(), not preview)
+            self.assertEqual(hashlib.sha256(mise.read_bytes()).hexdigest(), digest)
+            self.assertFalse((cache / 'auto-update-last-check').exists())
+            if preview:
+                self.assertEqual(snapshot_tree(config.parent), before)
+                self.assertEqual(receipt.read_bytes(), pending.read_bytes())
+                self.assertEqual(snapshot_tree(due), seeded)
+                # Remove just the two verified preview fixtures before
+                # reactivating so the real run has its own independent seed.
+                receipt.unlink()
+                due.rename(seed)
+            else:
+                self.assertTrue((data / 'shims/dotfixture').samefile(mise))
+                self.assertFalse(due.exists(), (out, err, receipt.read_text()))
+                scheduled = {entry['install_path']: entry['remove_after']
+                             for entry in json.loads(receipt.read_text())['entries'].values()}
+                self.assertNotIn(str(due), scheduled)
+                self.assertEqual(scheduled[str(kept)], 4102444800)
+                self.assertGreater(scheduled[str(old.parent.parent)], 0)
+                with lock.open('r+') as released:
+                    self.assertTrue(os.path.samestat(identity, os.fstat(released.fileno())))
+                    fcntl.flock(released, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                print('Expired installation removed, future receipt retained, same lock acquired after exit',
+                      file=sys.stderr)
+
+    def test_native_upgrade(self):
+        if os.environ.get('DOTFILES_MISE_CONTAINER') != '1':
+            self.skipTest('Requires the dedicated read-only Ubuntu mise container')
+        import pwd
+
+        # T34. The wrapper drops path overrides before launching mise. Verify
+        # the actual account, mount boundaries and executable before use.
+        home = Path('/home/fixture')
+        self.assertTrue(Path('/.dockerenv').is_file())
+        self.assertEqual(os.geteuid(), 10001)
+        self.assertEqual(pwd.getpwuid(os.geteuid()).pw_dir, str(home))
+        self.assertEqual(list(home.iterdir()), [])
+        self.assertEqual(home.stat().st_uid, os.geteuid())
+        self.assertEqual(home.stat().st_mode & 0o777, 0o700)
+        mounts = {row[1]: row[2:4] for row in (line.split() for line in Path('/proc/mounts').read_text().splitlines())}
+        self.assertIn('ro', mounts['/'][1].split(','))
+        for directory in (home, Path('/tmp')):
+            self.assertEqual(mounts[str(directory)][0], 'tmpfs')
+            self.assertEqual(directory.resolve(), directory)
+        self.assertTrue(self.root.is_relative_to(Path('/tmp')))
+        self.assertEqual(os.listdir('/sys/class/net'), ['lo'])
+        process = Path('/proc/self/status').read_text()
+        self.assertRegex(process, r'(?m)^CapEff:\s+0+$')
+        self.assertRegex(process, r'(?m)^NoNewPrivs:\s+1$')
+        for directory in (Path('/etc/mise'), Path('/usr/local/share/mise'), ROOT):
+            self.assertEqual(directory.resolve(), directory)
+            self.assertTrue(os.statvfs(directory).f_flag & os.ST_RDONLY)
+        self.assertEqual(list(Path('/usr/local/share/mise').iterdir()), [])
+        self.assertEqual(list(Path('/etc/mise').iterdir()), [Path('/etc/mise/config.toml')])
+        source = Path('/opt/mise')
+        self.assertEqual(source.resolve(), source)
+        digest = hashlib.sha256(source.read_bytes()).digest()
+        mise = home / '.local/bin/mise'
+        mise.parent.mkdir(parents=True)
+        shutil.copyfile(source, mise)
+        mise.chmod(0o755)
+        self.assertEqual(mise.resolve(), mise)
+        self.assertEqual(hashlib.sha256(mise.read_bytes()).digest(), digest)
+        self.env = dict(HOME=str(home), PATH=f'{mise.parent}:/usr/bin:/bin', TERM='xterm', LANG='C.UTF-8')
+        data, state, cache = home / '.local/share/mise', home / '.local/state/mise', home / '.cache/mise'
+        config = home / '.config/mise/config.toml'
+        config.parent.mkdir(parents=True)
+        config.write_text('[settings]\nself_update.auto = true\nself_update.check_duration = "0s"\n'
+                          'system_deps = "auto"\nsystem_packages.sudo = true\n'
+                          'upgrade.auto_prune = true\n')
+        self.assertEqual(self.run_command([str(mise), '--version']).stdout.split()[0], '2026.12.14')
+        report = json.loads(self.run_command([str(mise), '--dry-run', 'doctor', '--json']).stdout)
+        self.assertEqual(set(report['config_files']), {str(config), '/etc/mise/config.toml'})
+        for key, path in dict(config=config.parent, data=data, state=state, cache=cache,
+                              shims=data / 'shims', system_shims=Path('/usr/local/share/mise/shims')).items():
+            self.assertEqual(report['dirs'][key], str(path))
+            self.assertEqual(path.resolve(), path)
+        self.assertTrue(all(Path(path).resolve().is_relative_to(home) or
+                            Path(path).resolve().is_relative_to('/usr/local/share/mise')
+                            for path in report['dirs'].values()), report['dirs'])
+        # Doctor can track the configs it loaded with symlinks. Follow
+        # every link and forbid unresolved or out-of-fixture destinations.
+        for path in home.rglob('*'):
+            if path.is_symlink():
+                target = path.resolve(strict=True)
+                self.assertTrue(target.is_relative_to(home) or target == Path('/etc/mise/config.toml'),
+                                (path, target))
+
+        # The native throttle writes its due marker immediately before
+        # looking for a release. Use an attended terminal without CI or
+        # offline flags, but no network device or writable host filesystem.
+        marker = cache / 'auto-update-last-check'
+        trace = self.root / 'exec'
+
+        def attended(argv, *, code=0):
+            command = ['strace', '-f', '-yy', '-qq', '-v', '-s', '4096', '-o', str(trace),
+                       '-e', 'trace=execve,chdir,flock,openat', *argv]
+            result = self.run_command(['script', '-qec', shlex.join(command), '/dev/null'], code=None, timeout=75)
+            if code is not None:
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            log = trace.read_text()
+            self.assertNotRegex(log, r'execve\("[^"]*/(sudo|doas|run0|apt|apt-get|brew)"')
+            self.assertEqual(hashlib.sha256(mise.read_bytes()).digest(), digest)
+            return log, result
+
+        for args in (['upgrade', '--global'], ['prune', '--tools']):
+            for options in (['--dry-run'], []):
+                marker.unlink(missing_ok=True)
+                control, _ = attended([str(mise), *args, *options])
+                self.assertTrue(marker.is_file(), 'Automatic release check was not due or eligible')
+                self.assertIn(str(marker), control)
+                marker.unlink()
+
+        # Use the same eligible terminal before adding any prune candidates.
+        startup = r'''
+source "$1/startup/zshenv.zsh"
+_SYSENV_OS=linux _SYSENV_DIST=ubuntu
+source "$1/runtime/commands/maintenance.zsh"
+source "$1/runtime/integrations/mise.zsh"
+'''
+        clean, _ = attended(['zsh', '-dfic', startup + 'clean-mise', 'fixture', str(ROOT / 'zsh')])
+        self.assertIn(f'["{mise}", "prune", "--tools"]', clean)
+        self.assertNotIn(str(marker), clean)
+        self.assertFalse(marker.exists())
+
+        # Local asdf backend, with a real older installation and a pending
+        # unrelated removal. Only the global request may select 2.0.0.
+        # Mise uses the backend-qualified directory name for both
+        # plugins and installs when the config names asdf:dotfixture.
+        directory = 'asdf-dotfixture'
+        self.dotfixture(data, """python3 - <<'PYTHON'
+import fcntl
+from pathlib import Path
+with (Path.home() / '.local/state/mise/tool-update/update.lock').open() as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        pass
+    else:
+        raise SystemExit('native upgrade lock not held')
+PYTHON
+""")
+        config.write_text(config.read_text() + '\n[tools]\n"asdf:dotfixture" = "latest"\n')
+        installs = data / 'installs'
+        pinned, old, new = (installs / directory / v for v in ('0.9.0', '1.0.0', '2.0.0'))
+        due = installs / 'zig/0.1.0'
+        for path, name in ((old, 'dotfixture'), (pinned, 'dotfixture'), (due, 'zig')):
+            (path / 'bin').mkdir(parents=True)
+            (path / 'bin' / name).write_text('#!/bin/sh\nexit 0\n')
+            (path / 'bin' / name).chmod(0o755)
+            self.assertEqual((path / 'bin' / name).resolve(), path / 'bin' / name)
+        project = self.work / 'project'
+        project.mkdir()
+        (project / 'mise.toml').write_text('[tools]\n"asdf:dotfixture" = "0.9.0"\n'
+                                           '[env]\nMISE_SELF_UPDATE_AUTO = "false"\n')
+        (project / 'mise.lock').write_text('# private fixture\n')
+        self.run_command([str(mise), 'trust', str(project / 'mise.toml')])
+        project_before = snapshot_tree(project)
+        global_before = snapshot_tree(config.parent)
+        receipt = state / 'tool-purgatory.json'
+        state.mkdir(parents=True, exist_ok=True)
+        pending = self.work / 'pending'
+        pending.write_text(json.dumps({'schema_version': 1, 'entries': {
+            hashlib.sha256(os.fsencode(due)).hexdigest():
+                dict(install_path=str(due), display='zig@0.1.0', remove_after=0)}}))
+        shell = r'''
+source "$1/startup/zshenv.zsh"
+_SYSENV_OS=linux _SYSENV_DIST=ubuntu
+export MISE_SELF_UPDATE_AUTO=true MISE_SYSTEM_DEPS=auto MISE_SYSTEM_PACKAGES_SUDO=true
+builtin cd -q project || exit 81
+source "$1/runtime/commands/maintenance.zsh"
+source "$1/runtime/integrations/mise.zsh"
+[[ -n ${__MISE_DIFF-} && $MISE_SELF_UPDATE_AUTO == false ]] || exit 80
+export MISE_CD=$PWD MISE_DOTFIXTURE_VERSION=1.0.0 VIRTUAL_ENV=$PWD
+export PATH="$PWD:$PATH"
+export HTTPS_PROXY=http://invalid.test:9 SSL_CERT_FILE=$PWD/missing MISE_EXTRA_CA_CERTS=$PWD/missing
+# Seed after activation to attribute any change to maintenance alone.
+command cp ../pending "$2" || exit 82
+shift 2
+update-mise --help >/dev/null || exit 83
+MISE_DATA_DIR=$PWD/data update-mise --dry-run
+[[ $? == 1 ]] || exit 84
+MISE_STATE_DIR=$PWD/state update-mise
+[[ $? == 1 ]] || exit 85
+clean-mise --dry-run || exit 86
+update-mise "$@"
+'''
+        for preview in (True, False):
+            # No new shell startup between seeding and the operation.
+            args = ['--dry-run'] if preview else []
+            log, result = attended(['zsh', '-dfic', shell, 'fixture', str(ROOT / 'zsh'), str(receipt), *args])
+            output = result.stdout
+            self.assertFalse(marker.exists())
+            self.assertNotIn(str(marker), log)
+            calls = [line for line in log.splitlines() if f'execve("{mise}", ["{mise}", ' in line]
+            upgrades = [line for line in calls if f'["{mise}", "upgrade", "--global"' in line]
+            self.assertEqual(len(upgrades), 2, calls)
+            probes = [line for line in calls if f'["{mise}", "--version"' in line]
+            self.assertEqual(len(probes), 2, calls)
+            self.assertIn('MISE_OFFLINE=true', probes[-1])
+            self.assertIn('__MISE_GLOBAL_SCOPE=1', upgrades[1])
+            self.assertIn('__MISE_TOOL_UPDATE=1', upgrades[1])
+            for line in [probes[-1], *upgrades]:
+                for value in (f'HOME={home}', 'MISE_SELF_UPDATE_AUTO=false', 'MISE_SYSTEM_DEPS=warn',
+                              'MISE_SYSTEM_PACKAGES_SUDO=false'):
+                    self.assertIn(f'"{value}"', line)
+                self.assertNotRegex(line, r'"(MISE_CD|MISE_DOTFIXTURE_VERSION|__MISE_DIFF|VIRTUAL_ENV|MISE_DATA_DIR|MISE_STATE_DIR|HTTPS_PROXY|SSL_CERT_FILE|MISE_EXTRA_CA_CERTS)=')
+                self.assertNotIn(str(project), line)
+            for line in upgrades:
+                self.assertNotRegex(line, r'"(MISE_OFFLINE|MISE_AUTO_INSTALL|MISE_YES)=')
+            self.assertEqual(snapshot_tree(project), project_before)
+            self.assertTrue(old.is_dir())
+            self.assertTrue(pinned.is_dir())
+            if preview:
+                self.assertIn('36h', output, output)  # Read-only system retention policy.
+                self.assertEqual(snapshot_tree(config.parent), global_before)
+                self.assertEqual(receipt.read_bytes(), pending.read_bytes())
+                self.assertTrue(due.is_dir())
+                self.assertFalse(new.exists())
+            else:
+                lock = re.escape(str(state / 'tool-update/update.lock'))
+                operations = [line for line in log.splitlines() if 'update.lock' in line]
+                acquired = re.search(rf'(?m)^(\d+)\s+flock\((\d+)<{lock}>, LOCK_EX[^)]*\)\s+= 0', log)
+                self.assertIsNotNone(acquired, operations)
+                pid, fd = acquired.groups()
+                self.assertRegex(log, rf'(?m)^{pid}\s+openat\(.*"{lock}".*= {fd}<{lock}>')
+                import fcntl
+                with (state / 'tool-update/update.lock').open() as released:
+                    fcntl.flock(released, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertFalse(due.exists())
+                self.assertTrue((new / 'bin/dotfixture').is_file())
+                self.assertTrue((data / 'shims/dotfixture').samefile(mise))
+                self.assertIn(str(old), receipt.read_text())
+
+        # A second local plugin has no installed versions. Check the actual
+        # native resolution of four requests, including an LTS alias, without
+        # downloading a language distribution or changing the requests.
+        self.plugin_scripts(data, 'asdf-series', {
+            'list-all': 'echo 1.0.0 1.0.1 2.0.0 3.14.1 3.14.2 3.15.0',
+            'list-aliases': 'echo lts 2.0.0',
+            'install': '''mkdir -p "$ASDF_INSTALL_PATH/bin"
+cp /bin/true "$ASDF_INSTALL_PATH/bin/series"''',
+        })
+        skill = home / 'example/SKILL.md'
+        skill.parent.mkdir()
+        skill.write_text('---\nname: example\ndescription: Local fixture\n---\n')
+        requests = ('[settings]\nexperimental = true\n[tools]\n'
+                    '"asdf:series" = ["latest", "3.14", "lts", "1.0.0"]\n'
+                    f'[skills.example]\nsource = "path:{skill.parent}"\n')
+        config.write_text(requests)
+        before = snapshot_tree(skill.parent)
+        versions = installs / 'asdf-series'
+        self.assertFalse(versions.exists())
+        _, result = attended(['zsh', '-dfic', startup + 'update-mise', 'fixture', str(ROOT / 'zsh')])
+        output = result.stdout
+        self.assertEqual(config.read_text(), requests)
+        self.assertEqual(snapshot_tree(skill.parent), before)
+        self.assertEqual({p.name for p in versions.iterdir() if p.is_dir() and not p.is_symlink()},
+                         {'1.0.0', '2.0.0', '3.14.2', '3.15.0'}, output)
+        self.assertFalse(marker.exists())
+
+        # Two ordinary global names. A named request must leave the
+        # second missing install untouched, even after the global re-exec.
+        for name in ('fixtureone', 'fixturetwo'):
+            self.plugin_scripts(data, name, {
+                'list-all': 'echo 1.0.0',
+                'install': f'''mkdir -p "$ASDF_INSTALL_PATH/bin"
+cp /bin/true "$ASDF_INSTALL_PATH/bin/{name}"''',
+            })
+        named = '[tools]\nfixtureone = "latest"\nfixturetwo = "latest"\n'
+        config.write_text(named)
+        for target in ('--dry-run', '--dry-run fixtureone', 'fixtureone', 'undeclaredfixture'):
+            before = snapshot_tree(installs)
+            log, result = attended(['zsh', '-dfic', startup + 'update-mise ' + target,
+                                    'fixture', str(ROOT / 'zsh')], code=None if target == 'undeclaredfixture' else 0)
+            calls = [line for line in log.splitlines() if f'execve("{mise}", ["{mise}", "upgrade"' in line]
+            self.assertEqual(len(calls), 2, calls)
+            argv = json.dumps([str(mise), 'upgrade', '--global', *target.split()])
+            for index, call in enumerate(calls):
+                self.assertIn(f'execve("{mise}", {argv},', call)
+                self.assertEqual('__MISE_GLOBAL_SCOPE=1' in call, index == 1)
+            if target == 'fixtureone':
+                self.assertTrue((installs / 'fixtureone/1.0.0/bin/fixtureone').is_file(), result.stdout)
+            else:
+                self.assertEqual(snapshot_tree(installs), before)
+            if target.startswith('--dry-run'):
+                plain = re.sub(r'\x1b\[[0-9;]*m|\r', '', result.stdout)
+                candidates = re.findall(r'(?m)\bWould install ([^@\s]+)@\S+', plain)
+                expected = ['fixtureone', 'fixturetwo'] if target == '--dry-run' else ['fixtureone']
+                self.assertCountEqual(candidates, expected, plain)
+            self.assertFalse((installs / 'fixturetwo').exists())
+            self.assertFalse((installs / 'undeclaredfixture').exists())
+            self.assertEqual(config.read_text(), named)
+
+        # Clear activation effects before each call, then check the exact
+        # same source under an allowed control and each policy refusal.
+        script = home / 'source.sh'
+        script.write_text('echo ran >> "$HOME/sourced"\n')
+        config.write_text(f'[env]\n_.source = "{script}"\n[settings]\nminimum_release_age = "0d"\n')
+        check = startup + r'''
+__dotfiles_require_plugin_config() { return 0; }
+__dotfiles_check_plugin_maintenance() { return 0; }
+__dotfiles_manager_missing() { return 1; }
+update-plugins() { print plugins >> "$HOME/steps"; }
+update-themes() { print themes >> "$HOME/steps"; }
+clean-system() { print cleanup >> "$HOME/steps"; }
+: >| "$HOME/steps"
+[[ ! -d $HOME/.vim_data/bundle ]] || exit 80
+[[ -z $2 ]] || export "$2"
+shift 2
+snapshot() { typeset -p PATH PWD __MISE_DIFF; print -r -- "${MISE_SAFE-unset} ${MISE_NO_ENV-unset} ${MISE_PARANOID-unset}"; }
+before=$(snapshot)
+command rm -f "$HOME/sourced" || exit 81
+"$@"
+rc=$?
+[[ $(snapshot) == "$before" ]] || exit 82
+exit "$rc"
+'''
+        for command in ('update-mise', 'update-mise --dry-run', 'update-user'):
+            for setting in ('', 'MISE_SAFE=true', 'MISE_NO_ENV=true', 'MISE_PARANOID=env_files'):
+                with self.subTest(command=command, setting=setting):
+                    log, result = attended(['zsh', '-dfic', check, 'fixture', str(ROOT / 'zsh'),
+                                            setting, *command.split()], code=int(bool(setting)))
+                    _, boundary, after = log.partition(f'["rm", "-f", "{home}/sourced"]')
+                    self.assertTrue(boundary, 'missing post-activation marker reset')
+                    self.assertEqual((home / 'sourced').exists(), not setting, result.stdout)
+                    steps = []
+                    if command == 'update-user':
+                        steps = ['plugins'] if setting else ['plugins', 'themes', 'cleanup']
+                    self.assertEqual((home / 'steps').read_text().splitlines(), steps, result.stdout)
+                    if setting:
+                        self.assertNotIn(f'execve("{mise}"', after)
+                        key, value = setting.split('=')
+                        self.assertIn(f'{key} conflicts', result.stdout)
+                        self.assertIn('Retry in a standard session', result.stdout)
+                        self.assertNotIn(value, result.stdout)
+                    else:
+                        self.assertIn('"upgrade", "--global"', after)
+
+        # A local backend models an endpoint requiring a proxy and a CA.
+        # Compare actual mise diagnostics/status without either setting.
+        config.write_text('[tools]\ntransportfixture = "1.0.0"\n')
+        self.plugin_scripts(data, 'transportfixture', {
+            'list-all': 'echo 1.0.0',
+            'install': '''if [ -z "${HTTPS_PROXY-}" ] || [ -z "${SSL_CERT_FILE-}" ]; then
+    echo "fixture requires proxy and CA" >&2
+    exit 37
+fi
+mkdir -p "$ASDF_INSTALL_PATH/bin"
+cp /bin/true "$ASDF_INSTALL_PATH/bin/transportfixture"''',
+        })
+        proxy = 'http://127.0.0.1:19876'
+        cert = home / 'fixture-ca.pem'
+        shutil.copyfile('/etc/ssl/certs/ca-certificates.crt', cert)
+        settings = [f'HTTPS_PROXY={proxy}', f'SSL_CERT_FILE={cert}', f'MISE_EXTRA_CA_CERTS={cert}']
+        direct = [str(mise), 'upgrade', '--global', 'transportfixture']
+        _, control = attended(direct, code=None)
+        self.assertIn('fixture requires proxy and CA', control.stdout)
+        launch = startup + 'export "$2" "$3" "$4"\nupdate-mise transportfixture'
+        log, result = attended(['zsh', '-dfic', launch, 'fixture', str(ROOT / 'zsh'), *settings],
+                               code=control.returncode)
+        self.assertIn('fixture requires proxy and CA', result.stdout)
+        for setting in settings:
+            self.assertNotIn(setting.split('=', 1)[1], result.stdout)
+        for line in log.splitlines():
+            if f'execve("{mise}"' in line:
+                self.assertNotRegex(line, r'"(HTTPS_PROXY|SSL_CERT_FILE|MISE_EXTRA_CA_CERTS)=')
+        installed = installs / 'transportfixture/1.0.0/bin/transportfixture'
+        self.assertFalse(installed.exists())
+        attended(['/usr/bin/env', *settings, *direct])
+        self.assertTrue(installed.is_file())
+
+        # A missing local archive makes the install fail after the native
+        # dependency warning. A blocked escalation alone cannot pass.
+        plugin = data / 'plugins/sysdeptest'
+        hooks = plugin / 'hooks'
+        hooks.mkdir(parents=True)
+        (plugin / 'metadata.lua').write_text('''PLUGIN = {}
+PLUGIN.name = "sysdeptest"
+PLUGIN.version = "0.1.0"
+PLUGIN.description = "Offline dependency fixture"
+PLUGIN.systemDependencies = {
+  { bin = "missing-fixture-xyz", packages = { apt = "missingpkg", brew = "missingpkg" } }
+}
+''')
+        (hooks / 'available.lua').write_text('function PLUGIN:Available(ctx) return {{version="1.0.0"}} end\n')
+        (hooks / 'pre_install.lua').write_text(
+            'function PLUGIN:PreInstall(ctx) return {version=ctx.version,url="file:///home/fixture/missing.tgz"} end\n')
+        config.write_text('[settings]\nsystem_deps = "auto"\nsystem_packages.sudo = true\n'
+                          '[tools]\nsysdeptest = "1.0.0"\n')
+        _, result = attended(['zsh', '-dfic', startup + 'update-mise', 'fixture', str(ROOT / 'zsh')], code=None)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        output = result.stdout
+        self.assertIn('missing-fixture-xyz', output)
+        self.assertIn('install with:', output)

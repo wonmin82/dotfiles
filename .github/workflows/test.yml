@@ -49,16 +49,51 @@ jobs:
           docker image inspect ubuntu:26.04 >/dev/null
           docker version
 
+      - name: Verify global mise maintenance in a disposable Linux account
+        if: runner.os == 'Linux'
+        env:
+          MISE_RELEASE: v2026.12.14
+          MISE_SHA256: 84f22ab67d913ff12e98d6275c0a5aa4d11bcfa6cd2e55deda364982575c336a
+        run: |
+          context=$(mktemp -d "$RUNNER_TEMP/mise-global.XXXXXXXX")
+          curl -fsSLo "$context/mise" \
+            "https://github.com/jdx/mise/releases/download/$MISE_RELEASE/mise-$MISE_RELEASE-linux-x64"
+          echo "$MISE_SHA256  $context/mise" | sha256sum -c -
+          docker build -t dotfiles-mise-test -f - "$context" <<'DOCKERFILE'
+          FROM ubuntu:26.04
+          RUN apt-get update && apt-get install -y --no-install-recommends python3 zsh strace util-linux git ca-certificates \
+           && useradd -u 10001 -d /home/fixture -M fixture \
+           && mkdir -p /etc/mise /usr/local/share/mise \
+           && printf '[settings]\nupgrade.prune_after = "36h"\n' > /etc/mise/config.toml
+          COPY mise /opt/mise
+          USER fixture
+          DOCKERFILE
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /home/fixture:exec,uid=10001,gid=10001,mode=0700 --tmpfs /tmp:exec,mode=1777 \
+            -v "$PWD:/repo:ro" -w /repo -e DOTFILES_MISE_CONTAINER=1 dotfiles-mise-test \
+            ./tests/run.sh --mise-global --parallel 1 --verbose
+
       - name: Prepare macOS validation tools
         if: runner.os == 'macOS'
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
+          MISE_RELEASE: v2026.12.14
+          MISE_SHA256: 7c6b84b0b74f7533a48f46bec110ec9166da7fd06c884a62e95e0233cab1bf7c
           UV_RELEASE: "0.14.0"
           UV_SHA256: 9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1
         run: |
-          for tool in shellcheck tmux mise; do
+          for tool in shellcheck tmux; do
             command -v "$tool" >/dev/null || brew install "$tool"
           done
+          # The native cleanup preview requires this release even if the
+          # runner image already provides an older mise.
+          mise_test_dir="$RUNNER_TEMP/dotfiles-mise"
+          mkdir "$mise_test_dir"
+          curl -fsSLo "$mise_test_dir/mise" \
+            "https://github.com/jdx/mise/releases/download/$MISE_RELEASE/mise-$MISE_RELEASE-macos-arm64"
+          printf '%s  %s\n' "$MISE_SHA256" "$mise_test_dir/mise" | shasum -a 256 -c -
+          chmod 0755 "$mise_test_dir/mise"
+          echo "$mise_test_dir" >> "$GITHUB_PATH"
           # Use the audited script-lookup release for the offline SDK fixture.
           uv_test_dir="$RUNNER_TEMP/dotfiles-uv"
           mkdir "$uv_test_dir"
@@ -73,6 +108,37 @@ jobs:
           echo "$(brew --prefix texinfo)/bin" >> "$GITHUB_PATH"
           /bin/bash --version
           brew --version
+
+      - name: Verify global mise maintenance in a disposable macOS account
+        if: runner.os == 'macOS'
+        env:
+          HOSTED: ${{ runner.environment }}
+        run: |
+          # Use a fresh, non-admin UID on this hosted VM only. No password,
+          # login service, user startup files or writable checkout.
+          test "$HOSTED" = github-hosted
+          user=dotfilesfixture
+          uid=59100
+          home=/Users/$user
+          if id "$user" 2>/dev/null || id "$uid" 2>/dev/null || [[ -e $home || -L $home ]]; then
+            exit 1
+          fi
+          repo=$(mktemp -d /private/tmp/mise-global.XXXXXXXX)
+          git archive HEAD tests zsh | tar -x -C "$repo"
+          cp "$RUNNER_TEMP/dotfiles-mise/mise" "$repo/mise"
+          chmod 755 "$repo"
+          sudo dscl . -create "/Users/$user"
+          sudo dscl . -create "/Users/$user" UniqueID "$uid"
+          sudo dscl . -create "/Users/$user" PrimaryGroupID 20
+          sudo dscl . -create "/Users/$user" NFSHomeDirectory "$home"
+          sudo dscl . -create "/Users/$user" UserShell /usr/bin/false
+          sudo install -d -m 0700 -o "$user" -g staff "$home" "$home/tmp"
+          cd "$repo" || exit 1
+          # Avoid creating the /usr/bin/python3 shim's xcrun cache in the test account.
+          python=$(xcrun --find python3)
+          test -x "$python"
+          sudo -u "$user" /usr/bin/env -i HOME="$home" TMPDIR="$home/tmp" PATH="${python%/*}:/usr/bin:/bin" \
+            DOTFILES_MISE_MAC=1 ./tests/run.sh --mise-global --parallel 1 --verbose
 
       - name: Check Bash syntax and lint installers and their libraries
         run: |
