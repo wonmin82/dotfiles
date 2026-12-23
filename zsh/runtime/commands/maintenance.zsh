@@ -46,7 +46,7 @@ if [[ ${_SYSENV_DIST} == ubuntu ]]; then
 fi
 
 if [[ ${_SYSENV_DIST} == "ubuntu" ]]; then
-	function kernel-cleanup()
+	function clean-kernels()
 	{
 		local cur_kernel=$(uname -r|sed 's/-*[a-z]//g'|sed 's/-386//g')
 		local kernel_pkg="linux-(image-unsigned|signed-image|image|image-extra|headers|ubuntu-modules|restricted-modules|modules)"
@@ -174,10 +174,10 @@ function __dotfiles_refresh_theme()
 	fi
 }
 
-function update-lscolors()
+function refresh-ls-colors()
 {
 	if (( $# )); then
-		print -ru2 -- 'Usage: update-lscolors'
+		print -ru2 -- 'Usage: refresh-ls-colors'
 		return 2
 	fi
 	__dotfiles_refresh_theme lscolors

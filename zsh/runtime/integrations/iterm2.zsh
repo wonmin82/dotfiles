@@ -326,12 +326,12 @@ if (( $+functions[compdef] )); then
 	compdef __itp_completion itp
 fi
 
-function iterm2-apply-colors()
+function apply-iterm2-colors()
 {
 	emulate -L zsh
 	if (( $# == 0 )) || [[ $# == 1 && $1 == (-h|--help) ]]; then
-		print -r -- 'Usage: iterm2-apply-colors --setup'
-		print -r -- '       iterm2-apply-colors [--list | (--profile NAME | --guid GUID)... | --all] [--dry-run]'
+		print -r -- 'Usage: apply-iterm2-colors --setup'
+		print -r -- '       apply-iterm2-colors [--list | (--profile NAME | --guid GUID)... | --all] [--dry-run]'
 		print -r -- 'Run --setup with uv 0.14+ and an installed Python 3.9+ to prepare the iTerm2 SDK.'
 		print -r -- 'Manual preset import: https://github.com/catppuccin/iterm'
 		return 0
@@ -361,8 +361,8 @@ function iterm2-apply-colors()
 		python_error='No installed direct Python interpreter was found.'
 	fi
 	if [[ -n $python_error ]]; then
-		print -ru2 -- "iterm2-apply-colors: $python_error"
-		print -ru2 -- 'iterm2-apply-colors: Select an installed direct Python 3.9+ on PATH, then run iterm2-apply-colors --setup.'
+		print -ru2 -- "apply-iterm2-colors: $python_error"
+		print -ru2 -- 'apply-iterm2-colors: Select an installed direct Python 3.9+ on PATH, then run apply-iterm2-colors --setup.'
 		print -ru2 -- 'Manual preset import: https://github.com/catppuccin/iterm'
 		return 1
 	fi
@@ -370,7 +370,7 @@ function iterm2-apply-colors()
 	__dotfiles_theme_tool curl && DOTFILES_ITERM_CURL=$REPLY || :
 	local script="$HOME/.local/libexec/dotfiles/iterm2_apply_colors.py"
 	[[ -r $script ]] || {
-		print -ru2 -- 'iterm2-apply-colors: Restore the helper with the Dotfiles installer.'
+		print -ru2 -- 'apply-iterm2-colors: Restore the helper with the Dotfiles installer.'
 		return 1
 	}
 	command "$python" -EBs "$script" "$@"

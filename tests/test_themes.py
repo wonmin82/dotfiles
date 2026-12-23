@@ -2376,7 +2376,7 @@ class ItermProfiles(IsolatedTest):
         handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGHUP, signal.SIGTERM)}
         try:
             with self.prepared_sdk(), patch.object(sys, 'platform', 'darwin'), \
-                    patch.object(sys, 'argv', ['iterm2-apply-colors', *args]), \
+                    patch.object(sys, 'argv', ['apply-iterm2-colors', *args]), \
                     patch.object(profiles.subprocess, 'run',
                                  return_value=SimpleNamespace(returncode=0)) as pgrep, \
                     redirect_stdout(self.output), redirect_stderr(self.output):
@@ -2658,28 +2658,28 @@ class ItermProfiles(IsolatedTest):
     def test_help_setup_and_nonlocal_sessions_do_not_check_processes(self):
         with patch.object(profiles.subprocess, 'run') as command, patch.object(profiles, 'sdk') as sdk, \
                 patch.object(profiles.signal, 'signal'):
-            with patch.object(sys, 'argv', ['iterm2-apply-colors', '--help']), redirect_stdout(self.output):
+            with patch.object(sys, 'argv', ['apply-iterm2-colors', '--help']), redirect_stdout(self.output):
                 with self.assertRaises(SystemExit) as error:
                     profiles.main()
                 self.assertEqual(error.exception.code, 0)
-            with patch.object(sys, 'argv', ['iterm2-apply-colors']), redirect_stdout(self.output):
+            with patch.object(sys, 'argv', ['apply-iterm2-colors']), redirect_stdout(self.output):
                 self.assertEqual(profiles.main(), 0)
                 self.assertIn('usage:', self.output.getvalue())
             for args in (['--list', '--all'], ['--all', '--profile', 'Default'], ['--dry-run']):
-                with self.subTest(args=args), patch.object(sys, 'argv', ['iterm2-apply-colors', *args]), \
+                with self.subTest(args=args), patch.object(sys, 'argv', ['apply-iterm2-colors', *args]), \
                         redirect_stderr(self.output), self.assertRaises(SystemExit) as error:
                     profiles.main()
                 self.assertEqual(error.exception.code, 2)
             for platform, overrides in (('darwin', {'SSH_TTY': '/dev/ttys001'}), ('linux', {})):
                 with self.subTest(platform=platform), \
-                        patch.object(sys, 'argv', ['iterm2-apply-colors', '--list']), \
+                        patch.object(sys, 'argv', ['apply-iterm2-colors', '--list']), \
                         patch.object(sys, 'platform', platform), \
                         patch.dict(os.environ, {**self.env, **overrides}, clear=True), \
                         redirect_stderr(io.StringIO()) as error:
                     self.assertEqual(profiles.main(), 1)
                     self.assertIn('requires a local macOS session', error.getvalue())
             sdk.assert_not_called()
-            with patch.object(sys, 'argv', ['iterm2-apply-colors', '--setup']), \
+            with patch.object(sys, 'argv', ['apply-iterm2-colors', '--setup']), \
                     patch.object(sys, 'platform', 'darwin'), self.prepared_sdk(), redirect_stdout(self.output):
                 self.assertEqual(profiles.main(), 0)
                 self.assertIn('SDK environment is ready', self.output.getvalue())
@@ -2693,7 +2693,7 @@ class ItermProfiles(IsolatedTest):
         ):
             with self.subTest(expected=expected), patch.object(sdk, 'Connection', create=True) as connect, \
                     patch.object(sys, 'platform', 'darwin'), patch.object(profiles.signal, 'signal'), \
-                    patch.object(sys, 'argv', ['iterm2-apply-colors', '--list']), self.prepared_sdk(), \
+                    patch.object(sys, 'argv', ['apply-iterm2-colors', '--list']), self.prepared_sdk(), \
                     patch.object(profiles.subprocess, 'run', side_effect=[outcome]) as command, \
                     redirect_stderr(io.StringIO()) as error:
                 self.assertEqual(profiles.main(), 1)
