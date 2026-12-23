@@ -148,6 +148,14 @@ records Black and UltiSnips declarations with the actual Vim version and with
 versions 699, 700, 703 and 704 supplied to their two conditions. These
 simulations cover platform precedence and declaration eligibility.
 
+The direct-color and tmux RGB fixture tests report any Vim feature guard that
+left a scenario unexercised. Set `DOTFILES_TEST_REPORT_RGB=1` when collecting
+coverage counts to also report supported scenarios after their assertions and
+fixture evidence checks pass. The tmux RGB fixture test uses a real Vim PTY
+with simulated tmux and `ps` responses. The test checks both fixture
+executables before the PTY cases and keeps their evidence separate. The
+native tmux tests use a disposable tmux server.
+
 Zsh startup tests source the installed files with `zsh -f` and an explicit
 `PATH`, so host startup files and tools do not change the result. The installed
 `runtime/environment/platform.zsh` reads a simulated `OSTYPE`, macOS unless a
