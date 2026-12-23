@@ -140,6 +140,14 @@ itself and to change `PATH` and `fpath`. tmux uses an identified server
 with a disposable socket. Run tmux tests where Unix-domain sockets are
 available. The tests fail if they cannot create the socket.
 
+The shared-history test starts two interactive Zsh writers in the private
+tmux server. Each pane waits to start Zsh until the harness records its
+identity. Cleanup requests shell exit, shuts down the server, and separately
+checks both writer PIDs before recursive removal. An unconfirmed exit leaves
+the test directory for recovery. The late-writer tests hold a real Zsh on a
+private FIFO across server exit and check both a final history write and a
+bounded cleanup failure.
+
 Vim regressions start the host's Vim against both the installed files and the
 checkout. The platform tests redirect probes in the temporary installed copy
 and check Linux 64-bit, Linux 32-bit, Unix, DSM, macOS and Windows selections

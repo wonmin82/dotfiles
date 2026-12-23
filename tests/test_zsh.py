@@ -4,12 +4,17 @@ import os
 import re
 import shlex
 import shutil
+import stat
+import subprocess
 import sys
 import tempfile
 import time
+import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from support import IsolatedTest, ROOT, snapshot_tree
+import support
+from support import IsolatedTest, ROOT, cancellation, cleanup_deadline, snapshot_tree
 
 
 APT_UPGRADE_CALLS = (
@@ -1367,10 +1372,10 @@ printf '%s\\n' 'fixture_search() { :; }' 'zle -N atuin-search fixture_search'
         self.assertIn('-share_history', default.stdout)
 
         # Two interactive shells share commands through the history file.
-        tmux = self.tmux_server('history')
+        writers = self.tmux_server('history', history=True)
         for session in ('first', 'second'):
-            self.run_command(tmux + ['new-session', '-d', '-s', session, '-x', '160', '-y', '40', self.zsh, '-di'],
-                             timeout=5)
+            writers.start(session)
+        tmux = writers.tmux
 
         def run(session, line):
             self.run_command(tmux + ['send-keys', '-t', session, 'C-u', line, 'Enter'])
@@ -7604,7 +7609,7 @@ mise-status | sed -n '/^  zig /p'; show one''').replace('cd "$2"; prompt; show t
         self.assertRegex(state[3], r'0\.1\.0/share/zsh/site-functions/_zig$')
         self.assertIn('update boundary: verified', state)
 
-    def tmux_server(self, name):
+    def tmux_server(self, name, *, history=False):
         # A private tmux server identified by its own socket and owner token.
         # Return the tmux command that addresses it; cleanup confirms its exit.
         self.add_command('tmux')
@@ -7612,31 +7617,52 @@ mise-status | sed -n '/^  zig /p'; show one''').replace('cd "$2"; prompt; show t
         socket, owner = socket_dir / 'socket', socket_dir.name
         tmux = [str(self.bin / 'tmux'), '-S', str(socket)]
 
+        config = self.fixtures / f'{name}-tmux.conf'
+        launch = tmux + ['-f', str(config)]
+        writers = _HistoryWriters(self, launch, socket) if history else None
+
         def stop_server():
             try:
+                pid = writers.server_pid if writers is not None else None
                 if socket.exists():
-                    query = self.run_command(tmux + ['display-message', '-p', '#{@dotfiles-test-owner} #{pid}'],
-                                             timeout=4, cleanup=True)
-                    token, pid = query.stdout.split()
+                    run = writers.cleanup_command if writers is not None else self.run_command
+                    if writers is not None:
+                        writers.check_socket()
+                    query = run(tmux + ['display-message', '-p', '#{@dotfiles-test-owner} #{pid}'],
+                                timeout=4, cleanup=True)
+                    token, server_pid = query.stdout.split()
                     self.assertEqual(token, owner)
-                    self.run_command(tmux + ['kill-server'], timeout=4, cleanup=True)
+                    pid = int(server_pid)
+                    if writers is not None:
+                        writers.check_server_pid(pid)
+                        writers.server_pid = pid
+                        writers.request_exit()
+                        writers.check_socket()
+                    run(tmux + ['kill-server'], timeout=4, cleanup=True)
+                if pid is not None:
                     deadline = time.monotonic() + 4
                     while True:
                         try:
-                            os.kill(int(pid), 0)
+                            os.kill(pid, 0)
                         except ProcessLookupError:
                             break
-                        self.assertLess(time.monotonic(), deadline, f'tmux PID {pid} did not exit')
+                        limit = writers.cleanup_limit(deadline) if writers is not None else deadline
+                        self.assertLess(time.monotonic(), limit, f'tmux PID {pid} did not exit')
                         time.sleep(0.05)
+                    if writers is not None and socket.exists():
+                        writers.check_socket()
                     socket.unlink(missing_ok=True)
                 socket_dir.rmdir()
             except Exception as error:
                 self.cleanup_error(f'tmux cleanup unconfirmed at {socket}: {error}')
 
+        if writers is not None:
+            # LIFO: stop the owned server, confirm pane exits even if that fails,
+            # and only then let IsolatedTest remove the home.
+            self.addCleanup(writers.confirm_exit)
         self.addCleanup(stop_server)
-        config = self.fixtures / f'{name}-tmux.conf'
         config.write_text(f'set -s exit-empty off\nset -g @dotfiles-test-owner {owner}\n')
-        return tmux + ['-f', str(config)]
+        return writers if writers is not None else launch
 
     def tmux_wait(self, tmux, target, expected, timeout=20):
         # Wait until the pane shows the text, and return the pane.
@@ -7853,6 +7879,265 @@ print -r -- "${aliases[mc]-none}|${+functions[mc]}|${functions[mc]//[[:space:]]/
                 self.env['PATH'] = f'{directory}:{self.bin}' if directory != self.bin else str(self.bin)
                 result = self.run_command([self.zsh, '-dfi', '-c', script])
                 self.assertEqual(result.stdout.splitlines()[-1], expected)
+
+
+class _HistoryWriters:
+    pane_format = '#{@dotfiles-test-owner} #{pid} #{session_name} #{pane_id} #{pane_pid}'
+    exit_timeout = 4
+
+    def __init__(self, case, tmux, socket):
+        self.case = case
+        self.tmux = tmux
+        self.socket = socket
+        self.owner = socket.parent.name
+        self.server_pid = None
+        self.socket_info = None
+        self.panes = {}
+
+    @staticmethod
+    def cleanup_limit(deadline):
+        cancellation()
+        return min(deadline, cleanup_deadline())
+
+    def cleanup_command(self, argv, *, timeout, cleanup=True, code=0):
+        deadline = self.cleanup_limit(time.monotonic() + timeout)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return self.case.run_command(argv, timeout=remaining, cleanup=cleanup, code=code)
+
+    def check_socket(self):
+        info = self.socket.lstat()
+        self.case.assertTrue(stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid(), self.socket)
+        if self.socket_info is not None:
+            self.case.assertTrue(os.path.samestat(info, self.socket_info), self.socket)
+        self.socket_info = info
+
+    def check_server_pid(self, pid):
+        self.case.assertTrue(1 < pid <= 2**31 - 1, f'Invalid tmux server PID: {pid}')
+        if self.server_pid is not None:
+            self.case.assertEqual(pid, self.server_pid, 'Private tmux server PID changed')
+
+    def _identify_pane(self, line):
+        fields = line.split()
+        self.case.assertEqual(len(fields), 5, f'Incomplete history pane identity: {line!r}')
+        token, server, session, pane, pid = fields
+        self.case.assertEqual(token, self.owner)
+        self.case.assertRegex(server, r'^[0-9]+$')
+        self.case.assertRegex(pane, r'^%[0-9]+$')
+        self.case.assertRegex(pid, r'^[0-9]+$')
+        server_pid, pid = int(server), int(pid)
+        self.check_server_pid(server_pid)
+        self.case.assertTrue(1 < pid <= 2**31 - 1 and pid != server_pid, f'Invalid {session} pane PID: {pid}')
+        self.case.assertIn(session, self.panes)
+        if self.panes[session] is not None:
+            self.case.assertEqual((pane, pid), self.panes[session], f'{session} pane identity changed')
+        return server_pid, session, pane, pid
+
+    def start(self, session):
+        self.case.assertNotIn(session, self.panes)
+        self.panes[session] = None
+        # A failed or interrupted new-session cannot start an unidentified
+        # writer. Bash reads the gate on the pane PTY, then exec preserves PID.
+        gate = 'IFS= read -r gate && [[ $gate == start-history ]] && exec "$@"'
+        result = self.case.run_command(self.tmux + [
+            'new-session', '-dP', '-F', self.pane_format, '-s', session, '-x', '160', '-y', '40',
+            '/bin/bash', '-c', gate, 'history-pane', self.case.zsh, '-di',
+        ], timeout=5)
+        server, name, pane, pid = self._identify_pane(result.stdout)
+        self.case.assertEqual(name, session)
+        self._check_distinct(pane, pid, (entry for entry in self.panes.values() if entry is not None))
+        self.check_socket()
+        self.server_pid = server
+        self.panes[session] = (pane, pid)
+        self.case.run_command(self.tmux + ['send-keys', '-t', pane, 'start-history', 'Enter'], timeout=5)
+
+    def request_exit(self):
+        result = self.cleanup_command(self.tmux + ['list-panes', '-a', '-F', self.pane_format], timeout=4)
+        current = {}
+        for line in result.stdout.splitlines():
+            _, session, pane, pid = self._identify_pane(line)
+            self.case.assertNotIn(session, current)
+            self._check_distinct(pane, pid, current.values())
+            self._check_distinct(pane, pid, (entry for name, entry in self.panes.items()
+                                             if name != session and entry is not None))
+            current[session] = (pane, pid)
+        # Include a still-gated pane whose creation reply was lost. Validate
+        # the whole inventory before sending input to any pane.
+        self.panes.update(current)
+        for pane, _ in current.values():
+            try:
+                # Clear the line selected by Up before typing the exit command.
+                self.cleanup_command(self.tmux + ['send-keys', '-t', pane, 'C-u', 'exit', 'Enter'],
+                                     timeout=1, code=None)
+            except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                # Server shutdown and the independent PID wait still follow.
+                pass
+        self._wait_for_exit(1)
+
+    def _check_distinct(self, pane, pid, entries):
+        self.case.assertFalse(any(pane == other_pane or pid == other_pid for other_pane, other_pid in entries),
+                              f'Duplicate history pane identity: {pane}, PID {pid}')
+
+    @staticmethod
+    def _pending(writers):
+        pending = {}
+        for session, pid in writers:
+            # Signal zero only observes the PID. Reuse can conservatively keep
+            # the home, and never causes a signal to be sent to the new owner.
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            except OSError as error:
+                pending[session, pid] = str(error)
+            else:
+                pending[session, pid] = 'still running'
+        return pending
+
+    def _wait_for_exit(self, timeout):
+        deadline = time.monotonic() + timeout
+        writers = [(session, entry[1]) for session, entry in self.panes.items() if entry is not None]
+        while True:
+            pending = self._pending(writers)
+            if not pending or time.monotonic() >= self.cleanup_limit(deadline):
+                return pending
+            writers = pending
+            time.sleep(0.05)
+
+    def confirm_exit(self):
+        pending = self._wait_for_exit(self.exit_timeout)
+        if pending:
+            detail = ', '.join(f'{session} PID {pid}: {reason}' for (session, pid), reason in pending.items())
+            self.case.cleanup_error(f'Zsh history writer exit unconfirmed at {self.socket}: {detail}')
+
+
+class ZshHistoryCleanup(unittest.TestCase):
+    def test_removal_waits_for_a_delayed_history_writer(self):
+        self._exercise_late_writer(stuck=False)
+
+    def test_stuck_history_writer_preserves_recovery_directory(self):
+        self._exercise_late_writer(stuck=True)
+
+    def _exercise_late_writer(self, *, stuck):
+        writers = gate = first_pid = None
+        original_exit_timeout = None
+        released = False
+        expected_cleanup_error = False
+        cleanup_messages = []
+        events = []
+
+        def release():
+            nonlocal released
+            if not released:
+                os.write(gate, b'write\n')
+                released = True
+
+        class Fixture(ZshRegression):
+            def runTest(fixture):
+                nonlocal writers, gate, first_pid, original_exit_timeout
+                fixture.isolate_startup()
+                history = fixture.home / '.zsh_data/.zsh_history'
+                fifo, ready = fixture.work / 'write-history', fixture.work / 'writer-ready'
+                os.mkfifo(fifo)
+                gate = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+
+                def before_removal():
+                    if first_pid is not None:
+                        live = bool(_HistoryWriters._pending([('first', first_pid)]))
+                        saved = history.exists() and any(line.endswith(';: late-history-entry')
+                                                         for line in history.read_text().splitlines())
+                        events.append(('before removal', live, saved))
+
+                fixture.addCleanup(before_removal)
+                writers = fixture.tmux_server('late-history', history=True)
+                writers.start('first')
+                writers.start('second')
+                first_pane, first_pid = writers.panes['first']
+                second_pane, second_pid = writers.panes['second']
+                fixture.run_command(writers.tmux + ['send-keys', '-t', second_pane,
+                                                    'print -r -- writer-$$', 'Enter'])
+                fixture.tmux_wait(writers.tmux, second_pane, f'writer-{second_pid}')
+
+                # Ignore the PTY hangup and delay a real history write until
+                # Python releases the FIFO. The read is independently bounded.
+                line = (f"trap '' HUP; exec {{gate}}< {shlex.quote(str(fifo))}; "
+                        f'print -r -- $$ > {shlex.quote(str(ready))}; if read -rt 20 -u $gate reply; then '
+                        "print -s -- ': late-history-entry'; fc -W; fi; exit")
+                fixture.run_command(writers.tmux + ['send-keys', '-t', first_pane, line, 'Enter'])
+                deadline = time.monotonic() + 5
+                while True:
+                    pid = ready.read_text().strip() if ready.exists() else ''
+                    if pid:
+                        fixture.assertEqual(pid, str(first_pid))
+                        break
+                    fixture.assertLess(time.monotonic(), deadline, 'History writer did not reach the FIFO')
+                    time.sleep(0.05)
+
+                pending = writers._pending
+
+                def observe(panes):
+                    live = pending(panes)
+                    if (('first', first_pid) in live and not events
+                            and not pending([('server', writers.server_pid)])):
+                        fixture.assertTrue(fixture.home.is_dir(), 'Home removed while the writer was live')
+                        events.append(('server exited', True, False))
+                        if not stuck:
+                            release()
+                    return live
+
+                writers._pending = observe
+                if stuck:
+                    original_exit_timeout = writers.exit_timeout
+                    writers.exit_timeout = 0.2
+
+        fixture = Fixture()
+        try:
+            with patch.object(support, 'cleanup_errors', cleanup_messages):
+                result = fixture.run()
+            self.assertEqual(result.failures, [])
+            if result.skipped:
+                self.assertEqual(result.errors, [])
+                self.assertEqual(cleanup_messages, [])
+                self.assertEqual(result.expectedFailures, [])
+                self.assertEqual(result.unexpectedSuccesses, [])
+                self.assertEqual(len(result.skipped), 1, result.skipped)
+                skipped_test, reason = result.skipped[0]
+                self.assertIs(skipped_test, fixture)
+                self.skipTest(reason)
+            if stuck:
+                self.assertEqual(len(result.errors), 1, result.errors)
+                self.assertIn(f'first PID {first_pid}: still running', result.errors[0][1])
+                self.assertEqual(len(cleanup_messages), 1, cleanup_messages)
+                self.assertIn('Zsh history writer exit unconfirmed', cleanup_messages[0])
+                self.assertIn(f'Recovery directory: {fixture.root}', result.errors[0][1])
+                self.assertTrue(fixture.home.is_dir())
+                self.assertEqual(events, [('server exited', True, False), ('before removal', True, False)])
+            else:
+                self.assertEqual(result.errors, [])
+                self.assertEqual(cleanup_messages, [])
+                self.assertEqual(events, [('server exited', True, False), ('before removal', False, True)],
+                                 'Cleanup must wait for the late history write and writer exit before removal')
+                self.assertFalse(fixture.root.exists())
+            self.assertFalse(writers.socket.parent.exists())
+            expected_cleanup_error = stuck
+        finally:
+            # Release only this fixture's FIFO even if the regression fails.
+            try:
+                if original_exit_timeout is not None:
+                    writers.exit_timeout = original_exit_timeout
+                if not expected_cleanup_error:
+                    support.cleanup_errors.extend(cleanup_messages)
+                if gate is not None:
+                    release()
+                if writers is not None and fixture.root.exists():
+                    writers.confirm_exit()
+                if expected_cleanup_error:
+                    fixture.cleanup_failed = False
+                    fixture.remove_test_directory()
+            finally:
+                if gate is not None:
+                    os.close(gate)
 
 
 class MiseGlobal(IsolatedTest):
