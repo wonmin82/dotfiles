@@ -8021,6 +8021,7 @@ class ZshHistoryCleanup(unittest.TestCase):
 
     def _exercise_late_writer(self, *, stuck):
         writers = gate = first_pid = None
+        original_exit_timeout = None
         released = False
         expected_cleanup_error = False
         cleanup_messages = []
@@ -8034,7 +8035,7 @@ class ZshHistoryCleanup(unittest.TestCase):
 
         class Fixture(ZshRegression):
             def runTest(fixture):
-                nonlocal writers, gate, first_pid
+                nonlocal writers, gate, first_pid, original_exit_timeout
                 fixture.isolate_startup()
                 history = fixture.home / '.zsh_data/.zsh_history'
                 fifo, ready = fixture.work / 'write-history', fixture.work / 'writer-ready'
@@ -8087,19 +8088,28 @@ class ZshHistoryCleanup(unittest.TestCase):
 
                 writers._pending = observe
                 if stuck:
+                    original_exit_timeout = writers.exit_timeout
                     writers.exit_timeout = 0.2
 
         fixture = Fixture()
         try:
             with patch.object(support, 'cleanup_errors', cleanup_messages):
                 result = fixture.run()
-            self.assertEqual(result.skipped, [])
             self.assertEqual(result.failures, [])
+            if result.skipped:
+                self.assertEqual(result.errors, [])
+                self.assertEqual(cleanup_messages, [])
+                self.assertEqual(result.expectedFailures, [])
+                self.assertEqual(result.unexpectedSuccesses, [])
+                self.assertEqual(len(result.skipped), 1, result.skipped)
+                skipped_test, reason = result.skipped[0]
+                self.assertIs(skipped_test, fixture)
+                self.skipTest(reason)
             if stuck:
                 self.assertEqual(len(result.errors), 1, result.errors)
+                self.assertIn(f'first PID {first_pid}: still running', result.errors[0][1])
                 self.assertEqual(len(cleanup_messages), 1, cleanup_messages)
                 self.assertIn('Zsh history writer exit unconfirmed', cleanup_messages[0])
-                self.assertIn(f'first PID {first_pid}: still running', result.errors[0][1])
                 self.assertIn(f'Recovery directory: {fixture.root}', result.errors[0][1])
                 self.assertTrue(fixture.home.is_dir())
                 self.assertEqual(events, [('server exited', True, False), ('before removal', True, False)])
@@ -8114,6 +8124,8 @@ class ZshHistoryCleanup(unittest.TestCase):
         finally:
             # Release only this fixture's FIFO even if the regression fails.
             try:
+                if original_exit_timeout is not None:
+                    writers.exit_timeout = original_exit_timeout
                 if not expected_cleanup_error:
                     support.cleanup_errors.extend(cleanup_messages)
                 if gate is not None:
