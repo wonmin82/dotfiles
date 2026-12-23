@@ -775,18 +775,35 @@ exit 39
                         observed[name] = 'missing'
                     except OSError as read_error:
                         observed[name] = str(read_error)
+                marker = next((name for name in ('ready', 'stage', 'initializing', 'entered')
+                               if isinstance(observed[name], bytes)), 'no fixture entry recorded')
+                stderr = 'unavailable'
+                if status is not None and not process.stderr.closed:
+                    try:
+                        os.set_blocking(process.stderr.fileno(), False)
+                        stderr = process.stderr.read(128)
+                    except OSError as read_error:
+                        stderr = str(read_error)
                 cleanup = 'fixture released; launcher stopped'
                 try:
-                    os.write(fd, b'\n\n\n\n')
-                    self.stop_command(process)
+                    try:
+                        os.write(fd, b'\n\n\n\n')
+                        self.stop_command(process)
+                    finally:
+                        process.stdout.close()
+                        process.stderr.close()
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as stop_error:
                     cleanup = f'fixture cleanup unconfirmed: {stop_error}'
                 if not isinstance(error, (AssertionError, OSError, RuntimeError,
                                           subprocess.TimeoutExpired)):
                     raise
+                interrupt = getattr(process, 'planner_interrupt', None)
+                fallback = isinstance(observed['trace'], bytes)
                 raise self.failureException(
                     f'{evidence.name}: {error}\nlauncher PID={process.pid}, exit={status}, '
-                    f'elapsed={elapsed:.2f}s, evidence={observed}, '
+                    f'elapsed={elapsed:.2f}s, scenario={scenario}, last marker={marker}, '
+                    f'interrupt sent={interrupt}, fallback observed={fallback}, '
+                    f'launcher stderr={stderr!r}, evidence={observed}, '
                     f'records={records}, {cleanup}'
                 ) from error
         finally:
@@ -967,6 +984,8 @@ esac
             for target in ('launcher', 'supervisor', 'group', 'supervisor after EOF'):
                 with self.subTest(signal=interrupt, target=target):
                     evidence = self.fixtures / f'{interrupt.name}-{target}'
+                    # The closing fixture closes stdout before readiness. The supervisor
+                    # observes EOF independently in its read loop.
                     scenario = 'closing' if target.endswith('EOF') else 'hang'
                     with self._planner_fixture(command, evidence, scenario) as process:
                         limit = time.monotonic() + 8
@@ -976,7 +995,8 @@ esac
                             self.assertLess(time.monotonic(), limit, 'planner readiness wait expired')
                             time.sleep(0.01)
                         supervisor, pgid, child = self._planner_stage(evidence)
-                        self.assertIsNone(process.poll(), 'launcher exited before the interrupt')
+                        self.assertIsNone(process.poll(),
+                                          'launcher exited after readiness before interrupt')
                         self.assertNotEqual(supervisor, process.pid)
                         self.assertEqual(os.getpgid(supervisor), process.pid)
                         self.assertEqual(os.getsid(pgid), process.pid)
@@ -991,9 +1011,11 @@ esac
                         else:
                             os.kill(supervisor if target.startswith('supervisor') else process.pid,
                                     interrupt)
+                        process.planner_interrupt = interrupt.name
                         self.wait_command(process, 3)
-                        self.assertIn(process.returncode, (-interrupt, 128 + interrupt))
-                        self.assertFalse((evidence / 'trace').exists())
+                        self.assertIn(process.returncode, (-interrupt, 128 + interrupt),
+                                      'unexpected launcher exit status after interrupt')
+                        self.assertFalse((evidence / 'trace').exists(), 'fallback ran after interrupt')
                         self._planner_exited(supervisor, pgid, child)
 
     @unittest.skipUnless(os.access('/usr/bin/perl', os.X_OK), 'system Perl supervisor unavailable')
