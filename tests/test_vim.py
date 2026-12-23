@@ -38,7 +38,7 @@ printf '%s\\n' "$@" >> "$HOME/git-calls"
 exit 99
 ''')
 
-    def run_vim(self, commands, *, vimrc=None, terminal=False):
+    def run_vim(self, commands, *, vimrc=None, terminal=False, observe=None):
         fixture = self.fixtures / 'assertions.vim'
         fixture.write_text(commands + '''
 if !empty(v:errors)
@@ -59,7 +59,7 @@ qall!
             ]
             if terminal:
                 args[2] = '-X'
-                self.run_vim_pty(args)
+                self.run_vim_pty(args, observe=observe)
             else:
                 self.run_command(args)
         except AssertionError as error:
@@ -69,11 +69,11 @@ qall!
             self.fail(f'{error}\n{diagnostics}')
         self.assertFalse((self.home / 'git-calls').exists(), 'Vim invoked Git during offline startup')
 
-    def run_vim_pty(self, args):
+    def run_vim_pty(self, args, *, observe=None):
         pid, master = pty.fork()
         if pid == 0:
             os.chdir(self.work)
-            env = dict(self.env, FIXTURE_PANE_TTY=os.ttyname(0))
+            env = dict(self.env, FIXTURE_PANE_TTY=os.ttyname(0), FIXTURE_VIM_PID=str(os.getpid()))
             os.execve(self.vim, args, env)
         status = None
         try:
@@ -83,6 +83,8 @@ qall!
                 if done:
                     status = result
                     break
+                if observe is not None:
+                    observe(deadline)
                 if select.select([master], [], [], 0.03)[0]:
                     try:
                         os.read(master, 4096)
@@ -126,32 +128,115 @@ endif
 
     def test_tmux_rgb_requires_all_clients_in_the_current_pane_session(self):
         self.mock_command('tmux', r'''
-[[ $1 == -N && $2 == -S && $3 == /fixture/socket ]]
-[[ $4 == display-message && $7 == %14 && $9 == ';' &&
-   ${10} == list-clients && ${12} == '$9' ]]
-printf '123|$9|%%14|%s|%s\n' "$LINKED" "$FIXTURE_PANE_TTY"
+: > "$FIXTURE_EVIDENCE/tmux-entry"
+[[ $# == 14 && $1 == -N && $2 == -S && $3 == /fixture/socket &&
+   $4 == display-message && $5 == -p && $6 == -t && $7 == %14 &&
+   $8 == '#{pid}|#{session_id}|#{pane_id}|#{window_linked}|#{pane_tty}' &&
+   $9 == ';' && ${10} == list-clients && ${11} == -t && ${12} == '$9' &&
+   ${13} == -F && ${14} == '#{session_id}|#{client_termname}|#{client_termfeatures}' ]] || exit 1
+printf '123|$9|%%14|%s|%s\n' "$LINKED" "${REPORTED_PANE_TTY:-$FIXTURE_PANE_TTY}"
 printf '%s' "$CLIENTS"
+: > "$FIXTURE_EVIDENCE/tmux-done"
 ''')
-        self.env.update(TERM='tmux-256color', TMUX='/fixture/socket,123,9', TMUX_PANE='%14',
-                        LINKED='0')
-        for clients, linked, ssh, expected in (
-            ('$9|xterm-256color|RGB,mouse\n', '0', '', 1),
-            ('$9|xterm-256color|RGB\n$9|xterm-256color|mouse\n', '0', '', 0),
-            ('$8|xterm-256color|RGB\n', '0', '', 0),
-            ('$9|tmux-256color|RGB\n', '0', '', 0),
-            ('$9|xterm-256color|\n', '0', '', 0),
-            ('', '0', '', 0),
-            ('$9|xterm-256color|RGB\n', '1', '', 0),
-            ('$9|xterm-256color|RGB\n', '0', '/dev/fixture', 0),
+        # The macOS sandbox can deny exec of system ps. This fixture uses the
+        # Vim child's own PTY, independently of the tty claimed by tmux.
+        self.mock_command('ps', r'''
+printf '%s\0' "$@" > "$FIXTURE_EVIDENCE/ps-entry"
+[[ $# == 4 && $1 == -p && $2 == "$FIXTURE_VIM_PID" && $3 == -o && $4 == tty= &&
+   $FIXTURE_PANE_TTY == /dev/* ]] || exit 1
+printf '%s\n' "${FIXTURE_PANE_TTY#/dev/}"
+: > "$FIXTURE_EVIDENCE/ps-done"
+''')
+        self.env.update(TERM='tmux-256color', TMUX='/fixture/socket,123,9', TMUX_PANE='%14')
+        rgb = '$9|xterm-256color|RGB\n'
+        # A fresh tmux or ps fixture can miss the probe deadline before entry.
+        # Validate each executable once with evidence separate from the PTYs.
+        preflight = self.fixtures / 'tmux-preflight'
+        preflight.mkdir()
+        tty = '/dev/dotfiles-fixture-preflight'
+        pid = str(os.getpid())
+        self.env.update(FIXTURE_EVIDENCE=str(preflight), FIXTURE_PANE_TTY=tty, FIXTURE_VIM_PID=pid,
+                        CLIENTS=rgb, LINKED='0', REPORTED_PANE_TTY='')
+        for argv, stdout in (
+            (['tmux', '-N', '-S', '/fixture/socket', 'display-message', '-p', '-t', '%14',
+              '#{pid}|#{session_id}|#{pane_id}|#{window_linked}|#{pane_tty}', ';', 'list-clients',
+              '-t', '$9', '-F', '#{session_id}|#{client_termname}|#{client_termfeatures}'],
+             f'123|$9|%14|0|{tty}\n{rgb}'),
+            (['ps', '-p', pid, '-o', 'tty='], 'dotfiles-fixture-preflight\n'),
         ):
-            with self.subTest(clients=clients, linked=linked, ssh=ssh):
+            result = self.run_command(argv)
+            self.assertEqual(result.stdout, stdout, argv)
+            self.assertEqual(result.stderr, '', argv)
+            self.assertTrue((preflight / f'{argv[0]}-done').is_file(), argv)
+        del self.env['FIXTURE_PANE_TTY'], self.env['FIXTURE_VIM_PID']
+
+        for scenario, clients, linked, ssh, reported_tty, expected in (
+            ('all-rgb', '$9|xterm-256color|RGB,mouse\n', '0', '', '', 1),
+            ('mixed-clients', rgb + '$9|xterm-256color|mouse\n', '0', '', '', 0),
+            ('foreign-session', '$8|xterm-256color|RGB\n', '0', '', '', 0),
+            ('nested-terminal', '$9|tmux-256color|RGB\n', '0', '', '', 0),
+            ('missing-rgb', '$9|xterm-256color|\n', '0', '', '', 0),
+            ('no-clients', '', '0', '', '', 0),
+            ('linked-pane', rgb, '1', '', '', 0),
+            ('ssh', rgb, '0', '/dev/fixture', '', 0),
+            ('tty-mismatch', rgb, '0', '', '/dev/dotfiles-fixture-mismatch', 0),
+        ):
+            with self.subTest(scenario=scenario):
+                evidence = self.fixtures / scenario
+                evidence.mkdir()
                 self.env.update(CLIENTS=clients, LINKED=linked, SSH_TTY=ssh,
-                                EXPECTED_RGB=str(expected))
-                self.run_vim("""
+                                REPORTED_PANE_TTY=reported_tty)
+                try:
+                    self._run_rgb_vim(evidence, expected)
+                except AssertionError as error:
+                    self.fail(f'{error}\n{scenario}: fixture markers={sorted(p.name for p in evidence.iterdir())}')
+                if not self._rgb_supported(evidence):
+                    continue
+                probes = (('tmux', not ssh), ('ps', bool(clients) and linked == '0' and not ssh))
+                for probe, required in probes:
+                    entry = evidence / f'{probe}-entry'
+                    self.assertEqual(entry.is_file(), required, f'{scenario}: {probe} entry')
+                    self.assertEqual((evidence / f'{probe}-done').is_file(), required,
+                                     f'{scenario}: {probe} output incomplete, '
+                                     f'entry={entry.read_bytes() if entry.is_file() else None!r}')
+                self._report_rgb(evidence, 'supported')
+
+    def _run_rgb_vim(self, evidence, expected, *, assertions='', observe=None):
+        self.env.update(FIXTURE_EVIDENCE=str(evidence), EXPECTED_RGB=str(expected))
+        self.run_vim('''
 if exists('+termguicolors') && has('job')
+''' + assertions + '''
     call assert_equal(str2nr($EXPECTED_RGB), &termguicolors)
+    call writefile(['supported'], $FIXTURE_EVIDENCE . '/vim-support')
+''' + ('''
+    if empty(v:errors)
+        call writefile(['ready'], $FIXTURE_EVIDENCE . '/pre-quit')
+        let probe_result = $FIXTURE_EVIDENCE . '/pre-quit-result'
+        while !filereadable(probe_result)
+            sleep 10m
+        endwhile
+        call assert_equal(['exited'], readfile(probe_result), 'Pre-quit fixture observation')
+    endif
+''' if observe is not None else '') + '''
+else
+    call writefile(['unsupported'], $FIXTURE_EVIDENCE . '/vim-support')
 endif
-""", terminal=True)
+''', terminal=True, observe=observe)
+
+    def _report_rgb(self, evidence, support):
+        if support == 'unsupported' or os.environ.get('DOTFILES_TEST_REPORT_RGB') == '1':
+            print(f'Vim RGB {self.id()} {evidence.name}: {support}', file=sys.stderr)
+
+    def _rgb_supported(self, evidence):
+        try:
+            support = (evidence / 'vim-support').read_text()
+        except FileNotFoundError:
+            self.fail(f'{evidence.name}: Missing Vim feature marker')
+        if support == 'unsupported\n':
+            self._report_rgb(evidence, 'unsupported')
+            return False
+        self.assertEqual(support, 'supported\n', f'{evidence.name}: Invalid Vim feature marker')
+        return True
 
     def _prepare_direct_terminfo(self):
         tic = self.require_command('tic')
@@ -162,7 +247,7 @@ endif
         self.run_command([tic, '-o', str(compiled), str(source)])
         infocmp = self.mock_command('infocmp', r'''
 printf '%s\0' "$0" "$$" "$FIXTURE_COLORS" "$@" > "$FIXTURE_EVIDENCE/entry"
-[[ $# == 3 && $1 == -1 && $2 == -x && $3 == xterm-direct ]]
+[[ $# == 3 && $1 == -1 && $2 == -x && $3 == xterm-direct ]] || exit 1
 
 stall() {
     exec 3< "$FIXTURE_EVIDENCE/release"
@@ -223,6 +308,11 @@ fi
             detail = (f'fixture entered={bool(entry)}, executable/PID/capability/argv={entry!r}, '
                       f'output completed={(evidence / "output-complete").is_file()}, '
                       f'missing markers={missing}')
+            if stall:
+                stage = evidence / 'stalled'
+                observation = evidence / 'pre-quit-result'
+                detail += (f', stall stage={stage.read_text().strip() if stage.is_file() else "missing"}, '
+                           f'pre-quit observation={observation.read_text().strip() if observation.is_file() else "missing"}')
         except OSError as error:
             detail = f'could not read fixture evidence: {error}'
         return f'{evidence.name}: expected colors#{colors}, RGB={expected}; {detail}'
@@ -238,57 +328,77 @@ fi
             self.assertEqual((evidence / 'stalled').read_text(), stall + '\n')
             self.assertFalse((evidence / 'stall-returned').exists(), 'Fixture returned from its stall')
 
-    def _wait_for_terminfo_exit(self, evidence):
+    def _wait_for_terminfo_exit(self, evidence, *, pty_deadline=None, after_release=False):
         entry = self._terminfo_entry(evidence)
-        if len(entry) < 2:
+        if after_release and len(entry) < 2:
             return
+        self.assertGreaterEqual(len(entry), 2, 'Missing fixture PID')
+        self.assertRegex(entry[1], r'^[1-9][0-9]*\Z', 'Invalid fixture PID')
         pid = int(entry[1])
         self.assertGreater(pid, 1, 'Invalid fixture PID')
+        stage = 'after FIFO release' if after_release else 'after Vim exit'
         deadline = time.monotonic() + 1
+        if pty_deadline is not None:
+            stage = 'before Vim exit'
+            deadline = min(deadline, pty_deadline)
         while True:
             try:
                 os.kill(pid, 0)
             except ProcessLookupError:
                 return
+            except (OSError, OverflowError) as error:
+                self.fail(f'{evidence.name}: cannot observe fixture PID {pid} {stage}: {error}')
             if time.monotonic() >= deadline:
-                self.fail(f'{evidence.name}: fixture PID {pid} survived probe shutdown')
+                self.fail(f'{evidence.name}: fixture PID {pid} still alive {stage}')
             time.sleep(0.02)
+
+    def _observe_terminfo_before_quit(self, evidence, colors, stall, infocmp, pty_deadline):
+        # Vim waits for the reply while continuing to service job events.
+        reply = evidence / 'pre-quit-result'
+        if reply.exists() or not (evidence / 'pre-quit').is_file():
+            return
+        try:
+            self._assert_terminfo_evidence(evidence, colors, stall, infocmp)
+            self._wait_for_terminfo_exit(evidence, pty_deadline=pty_deadline)
+            result = 'exited'
+        except (AssertionError, OSError, ValueError) as error:
+            result = str(error).replace('\n', ' ')
+        pending = reply.with_suffix('.tmp')
+        pending.write_text(result + '\n')
+        pending.replace(reply)
 
     def _release_terminfo_stall(self, evidence, release, writer):
         # A private FIFO can release a surviving fixture without signaling a recycled PID.
         release.unlink()
         os.write(writer, b'\n')
-        self._wait_for_terminfo_exit(evidence)
+        self._wait_for_terminfo_exit(evidence, after_release=True)
 
     def _run_direct_terminfo(self, infocmp, scenario, colors, expected, *, stall=''):
         evidence = self._terminfo_evidence(scenario, colors, stall)
+        observe = None
         if stall:
             release = evidence / 'release'
             os.mkfifo(release)
             writer = os.open(release, os.O_RDWR | os.O_NONBLOCK)
             self.addCleanup(os.close, writer)
             self.addCleanup(self._release_terminfo_stall, evidence, release, writer)
-        self.env['EXPECTED_RGB'] = str(expected)
+
+            def observe(deadline):
+                self._observe_terminfo_before_quit(evidence, colors, stall, infocmp, deadline)
+
         vim_exited = False
         try:
-            self.run_vim("""
-if exists('+termguicolors') && has('job')
-    call assert_equal('xterm-direct', &term)
-    call assert_equal(str2nr($EXPECTED_RGB), &termguicolors)
-    call writefile(['supported'], $FIXTURE_EVIDENCE . '/vim-support')
-else
-    call writefile(['unsupported'], $FIXTURE_EVIDENCE . '/vim-support')
-endif
-""", terminal=True)
+            self._run_rgb_vim(evidence, expected, observe=observe,
+                              assertions="    call assert_equal('xterm-direct', &term)\n")
             vim_exited = True
-            support_file = evidence / 'vim-support'
-            self.assertTrue(support_file.is_file(), 'Missing Vim feature marker')
-            support = support_file.read_text()
-            if support != 'unsupported\n':
-                self.assertEqual(support, 'supported\n')
+            if self._rgb_supported(evidence):
                 self._assert_terminfo_evidence(evidence, colors, stall, infocmp)
                 if stall:
+                    reply = evidence / 'pre-quit-result'
+                    self.assertTrue(reply.is_file(), 'Missing pre-quit fixture observation')
+                    self.assertEqual(reply.read_text(), 'exited\n')
                     self._wait_for_terminfo_exit(evidence)
+                self._report_rgb(evidence, 'supported')
         except AssertionError as error:
             status = '\nVim exit=0, PTY timed out=False' if vim_exited else ''
             self.fail(f'{error}{status}\n{self._terminfo_diagnostics(evidence, colors, expected, stall)}')
