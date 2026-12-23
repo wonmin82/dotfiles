@@ -746,7 +746,7 @@ exit 39
                 records = list(self.tmp.glob('dotfiles-pager.*'))
                 observed = {}
                 for name in ('supervisor', 'entered', 'initializing', 'stage', 'ready', 'outcome',
-                             'trace'):
+                             'wait-status', 'supervisor-stderr', 'trace'):
                     try:
                         with (evidence / name).open('rb') as marker:
                             observed[name] = marker.read(128)
@@ -786,8 +786,15 @@ exit 39
         # own bounded window and records which guard actually stopped planning.
         loop = 'while (!$interrupt && (my $left = $deadline - clock_gettime(CLOCK_MONOTONIC)) > 0) {'
         size_guard = '    last if !defined($length) || length($output) + $length > $limit;'
+        diagnostics = {
+            'my $status = $?;': 'my $status = $?;\nevidence("wait-status", $waited, $status);',
+            '3>&- 2>/dev/null &': '3>&- 2>"$PLANNER_EVIDENCE/supervisor-stderr" &',
+        }
         self.assertEqual(short.count(loop), 1)
         self.assertEqual(short.count(size_guard), 1)
+        for old, new in diagnostics.items():
+            self.assertEqual(short.count(old), 1)
+            short = short.replace(old, new)
         helper.write_text(short.replace(loop, '''
 sub evidence {
     my ($name, @fields) = @_;
@@ -832,8 +839,8 @@ case $PLANNER_CASE in
     preflight) printf 'planner fixture ready\n'; exit 0 ;;
     record) exec cat "$PAYLOAD" ;;
 esac
+: >"$PLANNER_EVIDENCE/entered"
 cd "$PLANNER_EVIDENCE"
-: >entered
 # Open both ends so startup and cleanup never block while opening the FIFO.
 exec 4<>release
 : >initializing
@@ -851,14 +858,25 @@ case $PLANNER_CASE in
     *) exit 96 ;;
 esac
 printf '%s %s %s\n' "$PPID" "$$" "$child" >stage
-printf '%s\n' "$PLANNER_CASE" >ready
+ready() { printf '%s\n' "$PLANNER_CASE" >ready; }
 case $PLANNER_CASE in
-    stubborn) read -r -t 20 -u 4 || : ;;
+    stubborn)
+        ready
+        read -r -t 20 -u 4 || :
+        ;;
     late)
+        ready
         if ! read -r -t 5 -u 4; then printf 'late plan\n'; fi
         ;;
-    overflow) cat "$PAYLOAD"; wait "$child" ;;
-    hang|closing) wait "$child" ;;
+    overflow)
+        ready
+        cat "$PAYLOAD"
+        wait "$child"
+        ;;
+    hang|closing)
+        ready
+        wait "$child"
+        ;;
 esac
 ''')
         # Prepare this executable once, without creating scenario evidence or children.
@@ -926,6 +944,7 @@ esac
                             time.sleep(0.01)
                         supervisor, pgid, child = self._planner_stage(evidence)
                         self.assertIsNone(process.poll(), 'launcher exited before the interrupt')
+                        self.assertNotEqual(supervisor, process.pid)
                         self.assertEqual(os.getpgid(supervisor), process.pid)
                         self.assertEqual(os.getsid(pgid), process.pid)
                         self.assertEqual((os.getpgid(pgid), os.getpgid(child)), (pgid, pgid))
