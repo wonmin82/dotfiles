@@ -1019,6 +1019,111 @@ esac
                         self._planner_exited(supervisor, pgid, child)
 
     @unittest.skipUnless(os.access('/usr/bin/perl', os.X_OK), 'system Perl supervisor unavailable')
+    def test_planner_group_setup_fails_closed(self):
+        installed = self.home / '.local/libexec/dotfiles'
+        installed.mkdir(parents=True)
+        for name in ('pager_colors.py', 'theme_assets.py'):
+            (installed / name).touch()
+        script = (ROOT / 'common/pager-colors.sh').read_text()
+        # Gate only the disposable supervisor so the child observes a real,
+        # deterministic group before the test controls the syscall result.
+        replacements = (
+            ('my $child = fork();', '''
+sub group_evidence {
+    my ($name, @fields) = @_;
+    open(my $file, ">", "$ENV{GROUP_EVIDENCE}/$name") or die $!;
+    print $file join(" ", @fields), "\\n";
+    close($file) or die $!;
+}
+my $case = $ENV{GROUP_CASE};
+pipe(my $configured, my $configure) or exit 1;
+my $child = fork();'''.lstrip()),
+            ('    unless (defined setpgid(0, 0)) {', '''
+    close $configure;
+    sysread($configured, my $token, 1) == 1 or _exit(98);
+    close $configured;
+    group_evidence("initial-group", $$, getpgrp());
+    my $assigned;
+    if ($case eq "child-only") {
+        $assigned = setpgid(0, 0);
+        defined($assigned) or _exit(99);
+    } else {
+        $! = $case eq "other-error" ? POSIX::EINVAL() : EPERM;
+    }
+    unless (defined $assigned) {'''.lstrip('\n')),
+            ('        my $pgid = getpgrp();', '''
+        my $pgid = $case eq "lookup-failed" ? undef : getpgrp();
+        group_evidence("group-lookup", $pgid // "unavailable");'''.lstrip('\n')),
+            ('    exec { $ARGV[0] } @ARGV or _exit(1);', '''
+    group_evidence("exec-group", $$, getpgrp());
+    exec { $ARGV[0] } @ARGV or _exit(1);'''.lstrip('\n')),
+            ('setpgid($child, $child);', '''
+close $configured;
+my $parent_assignment = "failed";
+if ($case eq "wrong-group") {
+    $parent_assignment = "withheld";
+} elsif ($case ne "child-only" && $case ne "both-denied") {
+    defined(setpgid($child, $child)) or die $!;
+    $parent_assignment = "assigned";
+}
+group_evidence("supervisor", $$, getpgrp(), $child, $parent_assignment);
+syswrite($configure, "1") == 1 or die $!;
+close $configure;'''.lstrip()),
+            ('my $status = $?;', 'my $status = $?;\ngroup_evidence("wait-status", $waited, $status);'),
+        )
+        for anchor, replacement in replacements:
+            self.assertEqual(script.count(anchor), 1, f'expected one group setup anchor: {anchor!r}')
+            script = script.replace(anchor, replacement)
+        helper = self.fixtures / 'group-setup.sh'
+        helper.write_text(script)
+        self.mock_command('python3', r'''
+: >"$GROUP_EVIDENCE/entered"
+printf 'dotfiles-mocha-v1\n--theme=Catppuccin Mocha\nend\n'
+''')
+        self.mock_command('bat', r'''printf '%s\0' "$@" >"$GROUP_EVIDENCE/argv"; exit 47''')
+
+        for scenario, assignment, accepted in (
+            ('already-grouped', 'assigned', True),
+            ('wrong-group', 'withheld', False),
+            ('lookup-failed', 'assigned', False),
+            ('other-error', 'assigned', False),
+            ('child-only', 'failed', True),
+            ('both-denied', 'failed', False),
+        ):
+            with self.subTest(scenario=scenario):
+                evidence = self.fixtures / scenario
+                evidence.mkdir()
+                with patch.dict(self.env, GROUP_CASE=scenario, GROUP_EVIDENCE=str(evidence)):
+                    launcher = self.start_command(['/bin/sh', str(helper), 'bat', '--', '-odd file', ''])
+                out, err = self.wait_command(launcher, 5)
+                self.assertEqual((launcher.returncode, out, err), (47, '', ''))
+                supervisor, launcher_group, leader, parent_result = (
+                    (evidence / 'supervisor').read_text().split())
+                supervisor, launcher_group, leader = map(int, (supervisor, launcher_group, leader))
+                self.assertEqual((launcher_group, parent_result), (launcher.pid, assignment))
+                self.assertNotIn(leader, (supervisor, launcher_group))
+                initial_group = leader if assignment == 'assigned' else launcher_group
+                self.assertEqual((evidence / 'initial-group').read_text(), f'{leader} {initial_group}\n')
+                if scenario in ('already-grouped', 'wrong-group', 'both-denied', 'lookup-failed'):
+                    observed = 'unavailable' if scenario == 'lookup-failed' else str(initial_group)
+                    self.assertEqual((evidence / 'group-lookup').read_text(), observed + '\n')
+                else:
+                    self.assertFalse((evidence / 'group-lookup').exists())
+                if accepted:
+                    self.assertTrue((evidence / 'exec-group').is_file(), 'verified planner did not reach exec')
+                    self.assertEqual((evidence / 'exec-group').read_text(), f'{leader} {leader}\n')
+                    self.assertTrue((evidence / 'entered').is_file(), 'planner exec did not reach the fixture')
+                else:
+                    self.assertFalse((evidence / 'exec-group').exists(), 'unverified planner reached exec')
+                    self.assertFalse((evidence / 'entered').exists(), 'unverified planner ran the fixture')
+                    status = self._planner_wait_status(evidence, leader)
+                    self.assertTrue(os.WIFEXITED(status))
+                    self.assertEqual(os.WEXITSTATUS(status), 1)
+                themed = b'--theme=Catppuccin Mocha\0' if accepted else b''
+                self.assertEqual((evidence / 'argv').read_bytes(), themed + b'--\0-odd file\0\0')
+                self._planner_exited(supervisor, leader, leader)
+
+    @unittest.skipUnless(os.access('/usr/bin/perl', os.X_OK), 'system Perl supervisor unavailable')
     def test_planner_signal_status_survives_a_probe_holding_stdout(self):
         installed = self.home / '.local/libexec/dotfiles'
         installed.mkdir(parents=True)
