@@ -24,7 +24,7 @@ from theme_assets import (ITERM_CORE, ITERM_OPTIONAL, ITERM_URL, ThemeError, Uns
 SPLIT_COLORS = 'Use Separate Colors for Light and Dark Mode'
 MANUAL = ('Import the official .itermcolors preset in iTerm2 Settings > Profiles > Colors > '
           f'Color Presets, then select it for the intended profile.\n{ITERM_URL}')
-SETUP = 'Run iterm2-apply-colors --setup with uv 0.14+ and an installed compatible Python.'
+SETUP = 'Run apply-iterm2-colors --setup with uv 0.14+ and an installed compatible Python.'
 ENV_ATTESTATION = '.dotfiles-iterm2-setup'
 SETUP_IMPORT_FAILED = 3
 SDK_TIMEOUT = 180
@@ -494,7 +494,7 @@ def close_sdk_loop():
 
 
 def main():
-    parser = argparse.ArgumentParser(prog='iterm2-apply-colors', description=__doc__, epilog=MANUAL)
+    parser = argparse.ArgumentParser(prog='apply-iterm2-colors', description=__doc__, epilog=MANUAL)
     parser.add_argument('--setup', action='store_true', help='prepare and verify the isolated SDK environment')
     parser.add_argument('--list', action='store_true', help='list saved profiles and eligibility')
     parser.add_argument('--profile', action='append', default=[], metavar='NAME')
@@ -548,9 +548,9 @@ def main():
             try:
                 await process(connection, args, themes, curl)
             except asyncio.TimeoutError:
-                print('iterm2-apply-colors: iTerm2 profile API timed out.', file=sys.stderr)
+                print('apply-iterm2-colors: iTerm2 profile API timed out.', file=sys.stderr)
             except Exception as error:
-                print(f'iterm2-apply-colors: {error}', file=sys.stderr)
+                print(f'apply-iterm2-colors: {error}', file=sys.stderr)
             else:
                 return 0
             return 1
@@ -581,7 +581,7 @@ def main():
             message = f'Python or uv could not open the prepared script environment ({error}). {SETUP}'
         else:
             message = f'iTerm2 command failed: {error}'
-        print(f'iterm2-apply-colors: {message}\n{MANUAL}', file=sys.stderr)
+        print(f'apply-iterm2-colors: {message}\n{MANUAL}', file=sys.stderr)
         return SETUP_IMPORT_FAILED if args.setup and isinstance(error, SDKImportError) else 1
 
 

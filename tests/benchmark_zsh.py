@@ -131,7 +131,7 @@ if [[ $1 == trace ]]; then
 fi
 case $TEST_BENCH_MISE in
     absent) (( ! ${+_dotfiles_mise} )) || exit 72 ;;
-    native|shims) [[ $_dotfiles_mise[discovery] == valid ]] || { mise-status >&2; exit 72; } ;;
+    native|shims) [[ $_dotfiles_mise[discovery] == valid ]] || { show-mise-status >&2; exit 72; } ;;
     legacy) [[ ${_comps[uv]} == _files && ${_comps[uvx]} == _files ]] || exit 72 ;;
 esac
 case ${TEST_BENCH_MODE-} in

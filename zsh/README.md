@@ -401,7 +401,7 @@ fewer or unknown colors, the shell keeps any inherited `LS_COLORS` value.
 
 After installing the updated dotfiles, run `install-plugins && exec zsh` to
 rebuild an older loader. `update-plugins` maintains the fallback checkout.
-`update-lscolors` prepares both vivid modes in
+`refresh-ls-colors` prepares both vivid modes in
 `~/.local/share/dotfiles/themes/vivid/ls-colors` by default. The reader and refresh
 use the same exported `XDG_DATA_HOME` when it names a protected absolute
 directory. Vivid availability does not require rebuilding the loader.
@@ -505,14 +505,29 @@ update-system --greedy && exec zsh  # macOS
 | `system-refresh` | `update-system` | macOS, Ubuntu, DSM |
 | `local-refresh` | `update-user` | All supported Zsh platforms |
 | `package-refresh` | `update-packages` | macOS, Ubuntu |
-| `lscolors-refresh`, `update-lscolors` | `update-plugins` | All supported Zsh platforms |
+| `lscolors-refresh`, `update-lscolors` | `refresh-ls-colors` | All supported Zsh platforms |
+| `kernel-cleanup` | `clean-kernels` | Ubuntu |
+| `docker-clean-unused` | `clean-docker-unused` | When Docker is available |
+| `docker-clean-all` | `clean-docker-all` | When Docker is available |
+| `btrfs-optimize` | `optimize-btrfs` | When btrfs is available |
+| `mise-status` | `show-mise-status` | When the mise integration loads and the name is available |
+| `iterm2-apply-colors` | `apply-iterm2-colors` | macOS |
+| `vmware-tools-reconfigure` | `reconfigure-vmware-tools` | When `/usr/bin/vmware-config-tools.pl` exists |
 | `system-clean` | `clean-system` | macOS, Ubuntu |
 | `package-cleanup` | `clean-packages` | macOS, Ubuntu |
 | | `install-plugins` | All supported Zsh platforms |
 | | `update-plugins` | All supported Zsh platforms |
 | `python-package-refresh` | Removed | |
 
-Use the current command names directly. Compatibility aliases are unavailable.
+Update personal scripts and shortcuts to use the current names. There are no
+compatibility aliases or wrappers. After installation, open a new terminal or
+run `exec zsh` to replace the functions loaded in the current session.
+
+`update-themes` updates theme files and also regenerates the vivid LS_COLORS
+cache. Use `refresh-ls-colors` to regenerate just that cache locally.
+On macOS, `update-themes iterm2` prepares the preset. Use
+`apply-iterm2-colors` separately to assign its colors to saved profiles.
+
 Python user-pip and Rust-specific updates have been removed from these commands.
 
 Zsh identifies the platform without starting a process. It uses its own
@@ -522,7 +537,7 @@ marker `/etc/synoinfo.conf` comes first. Otherwise Zsh reads the `ID` line of
 evaluates the file. A missing or unreadable file and an `ID` that is not a
 lowercase identifier leave the distribution empty. Only exactly `ID=ubuntu`
 enables the Ubuntu features: the package commands above and
-`kernel-cleanup`, the Ubuntu plugins, the `command-not-found` workaround, the
+`clean-kernels`, the Ubuntu plugins, the `command-not-found` workaround, the
 GNOME Terminal `TERM` fix and the Ubuntu MC wrapper. `ID_LIKE` and Debian
 ancestry do not count. Debian, Ubuntu derivatives that set their own `ID`,
 Raspberry Pi OS and other distributions use the generic Linux behavior:
@@ -901,7 +916,7 @@ command. Dotfiles records the failed check and stops that request immediately
 without rechecking the executable or running a query, parser or generator.
 It clears the executable selection and the last successful discovery record
 and releases its own resources, including the completion for mise. With mise
-still active, `mise-status` reports `degraded`, an unknown executable and
+still active, `show-mise-status` reports `degraded`, an unknown executable and
 unavailable discovery (`disabled` when all three features are off). Your
 own completions still take precedence, and a function shared with another
 command stays. Unchanged prompts check nothing until `refresh-mise` or a new
@@ -962,7 +977,7 @@ its `bin` directory that the shell finds is a mise shim, a link to the
 selected mise, which runs the active version, as when only the shims are on
 `PATH` or they come first. Otherwise, for example after a configuration
 change before mise updates `PATH`, or when another installation's command
-comes first, its resources are not used and `mise-status` reports it.
+comes first, its resources are not used and `show-mise-status` reports it.
 System versions, missing installations and inactive or uninstalled versions
 are skipped. Besides each installation path, the nested prefixes are its
 `usr` directory and the parent of every active `bin` directory on `PATH`
@@ -1015,7 +1030,7 @@ it comes from Zsh, a package manager, mise or you.
   script does when it runs.
   Nothing is written to disk and `--install` is not used. A failure removes
   the mapping that dotfiles made until `refresh-mise --force` or a new shell,
-  and `mise-status` reports it. The completion and a failure belong to the
+  and `show-mise-status` reports it. The completion and a failure belong to the
   executable file, identified by its device, inode, size, modification time
   and change time after the trust check. When it becomes another file, as
   after mise was activated with another executable or a package manager
@@ -1075,7 +1090,7 @@ anything again, so it works like `refresh-mise`: the completion for mise of
 the same executable and the package completions of the current or kept
 discovery stay, while those of another executable, another environment,
 turned-off completions or an unverified executable go. It returns 1, and
-`mise-status` shows that nothing was registered again. A `_mise` that another
+`show-mise-status` shows that nothing was registered again. A `_mise` that another
 command still uses stays and is replaced at the first reconciliation with
 `compdef`. Once `compdef` is back, `refresh-mise --force` registers again as
 usual. While completions are off or no executable is verified,
@@ -1086,7 +1101,7 @@ Dotfiles adds package completions after there is evidence that mise applied
 an environment and had an opportunity to register its completions. A
 correctly placed hook alone only shows where an update can occur. Where that
 order cannot be confirmed, dotfiles adds no package completion and
-`mise-status` reports it, while the completion for mise still works.
+`show-mise-status` reports it, while the completion for mise still works.
 
 The completions that mise registers and those that dotfiles adds are
 independent:
@@ -1173,13 +1188,13 @@ run `refresh-mise` once to restore the integration.
 | --- | --- |
 | `refresh-mise` | Repair the dotfiles hook placement where possible, query the active tools again and update the paths and completions |
 | `refresh-mise --force` | Also register the completions that dotfiles owns again, including the one for mise |
-| `mise-status` | Inspect live hook arrays and function definitions and report the last resource reconciliation, using only shell state |
+| `show-mise-status` | Inspect live hook arrays and function definitions and report the last resource reconciliation, using only shell state |
 
 Both commands derive the state from the same facts of the shell:
 
 | State | Meaning |
 | --- | --- |
-| `active` | mise is active and every enabled feature works. Until the first prompt of a shell whose activation did not select the initial tools, `mise-status` shows `active (initial discovery pending)` |
+| `active` | mise is active and every enabled feature works. Until the first prompt of a shell whose activation did not select the initial tools, `show-mise-status` shows `active (initial discovery pending)` |
 | `degraded` | mise is active with a limitation such as an unverified executable, an incomplete hook boundary or unavailable parser while a feature is on, an installation that could not be verified or that the shell does not run, or a completion that could not be added |
 | `failed` | Activation failed, no trusted executable exists for a new activation, or the last query of the active tools failed, also when the verified installations were kept |
 | `inactive` | mise was deactivated |
@@ -1189,12 +1204,12 @@ unique, defined native callback bracketed by defined dotfiles hooks, `partial`
 when only one does, and `unavailable` when neither does. An incomplete
 boundary reports each event as `verified`, `missing`, `duplicate` or
 `misplaced`. A callback without a function definition counts as missing.
-`mise-status` distinguishes missing definitions from absent registrations.
+`show-mise-status` distinguishes missing definitions from absent registrations.
 Start a new Zsh session to restore a removed dotfiles hook function.
 Multiple supported registrations, including a mixture of legacy and modern
 callbacks, count as duplicates. Dotfiles preserves those native registrations.
 A duplicate outside the checked positions can go unnoticed until a full
-inspection, such as `mise-status` or `refresh-mise`. If there is no usable
+inspection, such as `show-mise-status` or `refresh-mise`. If there is no usable
 prompt hook at startup, dotfiles reconciles resources with the environment
 already present instead of waiting for a prompt callback it cannot receive.
 
@@ -1218,7 +1233,7 @@ taken while nothing else completes the command, or a failed `autoload` or
 `compdef`, and a completion directory that cannot be listed. A directory
 that lists no file with a completion name offers nothing, so it is neither
 audited nor a limitation, whatever its permissions; only the names are read
-for that. `mise-status` lists them under `skipped`, and each refresh checks
+for that. `show-mise-status` lists them under `skipped`, and each refresh checks
 again, so a fixed problem clears at the next reconciliation or
 `refresh-mise`. Settings that you turn off, tools without resources,
 valid completions that you, Zsh, a package manager or mise already provide, other
@@ -1227,7 +1242,7 @@ are no limitation. With all three features off, a missing parser or hook
 boundary is no limitation either, while an unverified executable still is.
 
 The completion for mise follows the current mapping of `mise`, which
-`mise-status` shows as `mise completion`:
+`show-mise-status` shows as `mise completion`:
 
 | Value | Meaning |
 | --- | --- |
@@ -1239,7 +1254,7 @@ The completion for mise follows the current mapping of `mise`, which
 | `unmapped` | Completions are on and the `_mise` of dotfiles is still valid, but nothing maps `mise`, as after you removed a mapping of yours; a limitation until the next reconciliation or `refresh-mise` maps it again without generating anything |
 | `none` | Nothing completes `mise`, for example with completions off |
 
-`mise-status` checks only that the mapped name is a defined or autoloaded
+`show-mise-status` checks only that the mapped name is a defined or autoloaded
 function; it neither loads nor runs it. A function that dotfiles owns does not
 make your mapping its own: after
 `compdef _other mise` the value is `existing (_other)`. The function and the
@@ -1257,7 +1272,7 @@ never hides a failure or limitation.
 with the reasons, and 2 for invalid arguments. It selects the executable again
 from the activation and checks `DOTFILES_MISE_BIN`. It never installs or
 updates anything or switches native PATH versions, and leaves mise
-settings, caches, trust and the checks above unchanged. `mise-status` prints
+settings, caches, trust and the checks above unchanged. `show-mise-status` prints
 the state, the executable and where it came from, the activation, the active
 installations with their `PATH` rank and whether mise shims run them, the
 entries and completions that dotfiles added, the settings, the last refresh,
@@ -1279,7 +1294,7 @@ Activation support is independent of these queries. The root option was
 absent in 2024.11.31 and declared in 2024.11.32. Its presence alone does
 not establish usable output. If either query fails, manual pages, Info
 files or completions may be missing. Dotfiles never retries without the
-flag. Check `mise-status`, update mise through its original manager if
+flag. Check `show-mise-status`, update mise through its original manager if
 necessary and start a fresh shell.
 
 Native activation and hooks can process removals on 2026.8.15 through
@@ -1306,7 +1321,7 @@ keeps the record of the last successful one. Deactivation or turning all
 features off clears it. The same failure is not queried again at later prompts. A
 change of `PATH`, `MISE_ENV`, a setting or the directory, or `refresh-mise`,
 queries again, and `refresh-mise --force` also registers the kept completions
-again. The state is `failed` until a query succeeds, and `mise-status` shows
+again. The state is `failed` until a query succeeds, and `show-mise-status` shows
 how many installations were kept.
 
 ### Limitations and recovery
@@ -1315,7 +1330,7 @@ how many installations were kept.
 | --- | --- |
 | mise 2025.3 or later | Activation selects the initial tools, so Python, `uv` and the optional CLI tools see them during startup |
 | mise 2024.12 or earlier | The first prompt selects the tools, and dotfiles adds the resources then |
-| Missing or ambiguous native hooks | `mise-status` reports the affected event. Correct the external registration and run `refresh-mise` if the observers were removed |
+| Missing or ambiguous native hooks | `show-mise-status` reports the affected event. Correct the external registration and run `refresh-mise` if the observers were removed |
 | Native `hook-env` fails with no output | Its Zsh wrapper can return success from an empty `eval`. Dotfiles uses observable shell state to reconcile resources and cannot reliably diagnose failures hidden by the wrapper |
 | mise activated before `.zshrc` | Dotfiles keeps the activation and uses the executable that its `mise` function runs. `DOTFILES_MISE_BIN`, when set, must name the same file. A `mise` function that names no single absolute executable leaves the supplemental features off |
 | Order of native completions unknown | No package completions; the completion for mise still works |
@@ -1327,7 +1342,7 @@ how many installations were kept.
 | The executable of an activation fails its check | Hooks still observe the activation; nothing runs and no earlier resource is kept until a new activation passes the check at a prompt, or `refresh-mise` accepts a corrected `DOTFILES_MISE_BIN` |
 | mise replaced at the same path | The next reconciliation or `refresh-mise` sees another identity, keeps no stale resources after a failed query and registers `_mise` again. A change within the same second that keeps the size can go unnoticed; use `refresh-mise --force` or a new shell |
 
-To check the state, run `mise-status`. To remove the additions from one shell,
+To check the state, run `show-mise-status`. To remove the additions from one shell,
 set the three feature settings to `false` and press Enter.
 
 ## Midnight Commander
@@ -1450,7 +1465,7 @@ using the package manager for your system.
 
 ## iTerm2 profiles
 
-Use `iterm2-apply-colors --setup` once to prepare the isolated official SDK
+Use `apply-iterm2-colors --setup` once to prepare the isolated official SDK
 with uv and an installed Python. The command can then inspect or apply Mocha
 to eligible saved profiles. [Setup, API permissions and manual import](../docs/themes.md#iterm2-saved-profiles)
 

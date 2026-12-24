@@ -92,7 +92,7 @@ class ItermSDKAcceptance(IsolatedTest):
                         patch.object(client, 'connect', socket.connect), \
                         patch.object(client, 'unix_connect', socket.connect), \
                         patch.object(sys, 'platform', 'darwin'), \
-                        patch.object(sys, 'argv', ['iterm2-apply-colors', *args]), \
+                        patch.object(sys, 'argv', ['apply-iterm2-colors', *args]), \
                         patch.object(profiles, 'sdk_environment', return_value=package_root), \
                         patch.object(profiles.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
                         patch.object(profiles, 'prepare_iterm') as download, \

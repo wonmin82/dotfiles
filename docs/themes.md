@@ -44,7 +44,7 @@ Explicit refresh and eligible iTerm2 apply prepare their respective data files.
 The first eligible pager, filter or bat invocation records capability evidence.
 Clearing only `dotfiles/capabilities/` prompts new eligible checks and preserves
 prepared themes and native selections. Clearing uv's own cache separately may
-require `iterm2-apply-colors --setup`.
+require `apply-iterm2-colors --setup`.
 
 For an earlier trial installation, install the updated Dotfiles normally, open
 a fresh Zsh, run `update-themes` and verify the new paths and theme selection.
@@ -65,7 +65,7 @@ executable on PATH or select an existing direct installation.
 
 | Command | Effect |
 | --- | --- |
-| `update-lscolors` | Generate both vivid color depths locally, without network access |
+| `refresh-ls-colors` | Generate both vivid color depths locally, without network access |
 | `update-themes` | Refresh applicable iTerm2, Atuin, delta and MC assets independently, then refresh LS_COLORS once |
 | `update-themes iterm2` | Refresh the validated preset when iTerm2 is installed in an Applications directory or running locally on macOS |
 | `update-themes atuin` | Prepare the managed TOML and select it in an eligible Atuin configuration |
@@ -100,7 +100,7 @@ A compatible older runtime may remain first after an upgrade. To use a
 new interpreter, run `update-themes` when it is active. No automatic
 reactivation, cache rebuild on a later prompt, SDK repair or profile
 reapplication follows. If the SDK loses its interpreter, run
-`iterm2-apply-colors --setup` explicitly.
+`apply-iterm2-colors --setup` explicitly.
 
 Explicit network refresh performs a full HTTPS GET from the corresponding
 official Catppuccin repo. Dotfiles checks the file format and accepted settings,
@@ -172,7 +172,7 @@ upstream licenses for [iTerm2](https://github.com/catppuccin/iterm/blob/main/LIC
 
 ## iTerm2 saved profiles
 
-From interactive Zsh on macOS, run `iterm2-apply-colors --setup` with optional
+From interactive Zsh on macOS, run `apply-iterm2-colors --setup` with optional
 uv 0.14 or later and a compatible installed Python 3.9 or later on PATH. uv
 reads the PEP 723 dependencies from the installed script, isolates the SDK
 and its dependencies in its script cache, and uses the selected Python
@@ -184,13 +184,13 @@ For profile operations, start iTerm2, turn on **Enable Python API** under
 Review permissions there if access was denied. [iTerm2 API security](https://iterm2.com/python-api-auth.html)
 
 ```sh
-iterm2-apply-colors --help
-iterm2-apply-colors --setup
-iterm2-apply-colors --list
-iterm2-apply-colors --profile "Default" --dry-run
-iterm2-apply-colors --profile "Local" --profile "Remote"
-iterm2-apply-colors --guid "YOUR-PROFILE-GUID"
-iterm2-apply-colors --all --dry-run
+apply-iterm2-colors --help
+apply-iterm2-colors --setup
+apply-iterm2-colors --list
+apply-iterm2-colors --profile "Default" --dry-run
+apply-iterm2-colors --profile "Local" --profile "Remote"
+apply-iterm2-colors --guid "YOUR-PROFILE-GUID"
+apply-iterm2-colors --all --dry-run
 ```
 
 Selectors are exact. Use a GUID if names are ambiguous. `--all` explicitly

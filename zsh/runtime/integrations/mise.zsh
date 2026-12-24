@@ -105,7 +105,7 @@ function __dotfiles_mise_all_off()
 
 # function: __dotfiles_mise_limit
 # $1: what was skipped
-# Record a requested completion that could not be added. mise-status lists it,
+# Record a requested completion that could not be added. show-mise-status lists it,
 # and the state is degraded until a refresh no longer finds it.
 function __dotfiles_mise_limit()
 {
@@ -115,7 +115,7 @@ function __dotfiles_mise_limit()
 
 # function: __dotfiles_mise_warn
 # $1: key, $2: message
-# Print a diagnostic once per shell. mise-status keeps the details.
+# Print a diagnostic once per shell. show-mise-status keeps the details.
 function __dotfiles_mise_warn()
 {
 	(( ${_dotfiles_mise_warned[(Ie)$1]} )) && return 0
@@ -811,7 +811,7 @@ function __dotfiles_mise_scan()
 
 # function: __dotfiles_mise_event
 # $1: message
-# Record an ownership event once for mise-status.
+# Record an ownership event once for show-mise-status.
 function __dotfiles_mise_event()
 {
 	(( ${_dotfiles_mise_events[(Ie)$1]} )) || _dotfiles_mise_events+=("$1")
@@ -1400,7 +1400,7 @@ function __dotfiles_mise_state()
 }
 
 # function: __dotfiles_mise_unverified
-# $1: trigger shown by mise-status, $2: optional reason for a failed check of
+# $1: trigger shown by show-mise-status, $2: optional reason for a failed check of
 # a selected executable. Drop the selection and discovery evidence, and
 # release the resources through the usual ownership checks. Keep observing
 # the activation. Only explicit refresh or a new activation can select a file.
@@ -1426,7 +1426,7 @@ function __dotfiles_mise_unverified()
 }
 
 # function: __dotfiles_mise_refresh
-# $1: 1 to register owned completions again, $2: trigger shown by mise-status
+# $1: 1 to register owned completions again, $2: trigger shown by show-mise-status
 # Discover the active installations and reconcile the resources. The caller
 # has already removed the path entries that dotfiles owns.
 function __dotfiles_mise_refresh()
@@ -1465,7 +1465,7 @@ function __dotfiles_mise_refresh()
 	fi
 	__dotfiles_mise_scan
 	[[ $_dotfiles_mise[discovery] != failed ]] ||
-		__dotfiles_mise_warn discovery 'mise could not list the active tools, so their manual pages, Info files and completions may be missing. Run mise-status for details.'
+		__dotfiles_mise_warn discovery 'mise could not list the active tools, so their manual pages, Info files and completions may be missing. Run show-mise-status for details.'
 	__dotfiles_mise_completions "$1"
 	__dotfiles_mise_apply_paths
 	__dotfiles_mise_signature
@@ -1782,7 +1782,7 @@ function __dotfiles_mise_activate()
 	fi
 	if ! builtin eval "$code" || (( ! $+functions[_mise_hook] )); then
 		_dotfiles_mise[activation]=failed _dotfiles_mise[result]='evaluating mise activate zsh failed'
-		__dotfiles_mise_warn activation 'evaluating mise activate zsh failed, so mise may be only partly active and dotfiles adds no resources. Run mise-status for details.'
+		__dotfiles_mise_warn activation 'evaluating mise activate zsh failed, so mise may be only partly active and dotfiles adds no resources. Run show-mise-status for details.'
 		return 1
 	fi
 	if [[ $_dotfiles_mise[initial] == unconfirmed && -n ${__MISE_DIFF-} ]]; then
@@ -1878,19 +1878,19 @@ else
 	__dotfiles_mise_event 'refresh-mise already exists and was left unchanged'
 fi
 
-if (( ! $+functions[mise-status] && ! $+aliases[mise-status] &&
-		! $+builtins[mise-status] && ! $+commands[mise-status] )); then
-	# function: mise-status
+if (( ! $+functions[show-mise-status] && ! $+aliases[show-mise-status] &&
+		! $+builtins[show-mise-status] && ! $+commands[show-mise-status] )); then
+	# function: show-mise-status
 	# Report the current hook layout and last reconciliation without running
 	# external commands or changing the integration.
-	function mise-status()
+	function show-mise-status()
 	{
 		emulate -L zsh
 		local REPLY boundary record name value
 		local -a reply fields
 		local -A _dotfiles_mise_layout
 		if (( $# )); then
-			print -ru2 -- 'Usage: mise-status'
+			print -ru2 -- 'Usage: show-mise-status'
 			return 2
 		fi
 		if [[ $_dotfiles_mise[activation] == (dotfiles|existing) ]]; then
@@ -1954,7 +1954,7 @@ if (( ! $+functions[mise-status] && ! $+aliases[mise-status] &&
 		fi
 	}
 else
-	__dotfiles_mise_event 'mise-status already exists and was left unchanged'
+	__dotfiles_mise_event 'show-mise-status already exists and was left unchanged'
 fi
 
 # Entries from a parent shell go first, before mise restores the parent's

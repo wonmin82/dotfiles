@@ -1,5 +1,5 @@
 if (( $+commands[docker] )); then
-	docker-clean-unused()
+	function clean-docker-unused()
 	{
 		print "Starting procedure for cleaning all unused docker environment,"
 		local answer=""
@@ -11,7 +11,7 @@ if (( $+commands[docker] )); then
 		docker system prune --force --all --volumes
 	}
 
-	docker-clean-all()
+	function clean-docker-all()
 	{
 		print "Starting procedure for removing all docker environment,"
 		local answer=""
@@ -30,7 +30,7 @@ if (( $+commands[docker] )); then
 fi
 
 if (( $+commands[btrfs] )); then
-	btrfs-optimize()
+	function optimize-btrfs()
 	{
 		print "Starting btrfs defragmentation..."
 		sudo btrfs filesystem defragment -r -f / 2> /dev/null
@@ -41,7 +41,7 @@ if (( $+commands[btrfs] )); then
 fi
 
 if [[ -f /usr/bin/vmware-config-tools.pl ]]; then
-	function vmware-tools-reconfigure()
+	function reconfigure-vmware-tools()
 	{
 		sudo vmware-config-tools.pl --clobber-kernel-modules=vmblock,vmhgfs,vmmemctl,vmxnet,vmci,vsock,vmsync,pvscsi,vmxnet3,vmwsvga --default
 	}
