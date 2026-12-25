@@ -511,7 +511,6 @@ update-system --greedy && exec zsh  # macOS
 | `docker-clean-all` | `clean-docker-all` | When Docker is available |
 | `mise-status` | `show-mise-status` | When the mise integration loads and the name is available |
 | `iterm2-apply-colors` | `apply-iterm2-colors` | macOS |
-| `system-clean` | `clean-system` | macOS, Ubuntu |
 | `package-cleanup` | `clean-packages` | macOS, Ubuntu |
 | | `install-plugins` | All supported Zsh platforms |
 | | `update-plugins` | All supported Zsh platforms |
@@ -540,9 +539,9 @@ GNOME Terminal `TERM` fix and the Ubuntu MC wrapper. `ID_LIKE` and Debian
 ancestry do not count. Debian, Ubuntu derivatives that set their own `ID`,
 Raspberry Pi OS and other distributions use the generic Linux behavior:
 `update-user`, plugin maintenance, completion, mise and Kervlo as usual, but
-no package, system cleanup or aggregate update commands. Dotfiles no longer
+no package or aggregate update commands. Dotfiles no longer
 supports Raspbian specifically. It ignores `/etc/rpi-issue`, and Raspbian lost
-`clean-packages`, `update-packages`, `clean-system`, `update-system` and the
+`clean-packages`, `update-packages`, `update-system` and the
 distribution MC wrapper. Run `apt` or `aptitude` directly there. Your own
 functions and aliases are unaffected.
 
@@ -552,6 +551,8 @@ arguments, kernel deletion and Docker pruning (including volumes) still apply.
 
 Remove calls to retired `optimize-btrfs` and `reconfigure-vmware-tools`
 (also formerly `btrfs-optimize` and `vmware-tools-reconfigure`) from scripts.
+Remove `clean-system` (formerly `system-clean`) calls too. Startup and updates
+leave `~/.wget-hsts` and `~/.xsession-errors.old` alone.
 Existing sessions can retain these functions until you start a new shell.
 
 `_SYSENV_OS` and `_SYSENV_DIST` keep their values and are read-only. To
@@ -563,15 +564,14 @@ the misspelled read-only `SYSENV_PSEUDONAME`. Local configuration that read
 them now sees them unset; use `$OSTYPE`, `uname -r` or `uname -m` instead.
 
 `update-user` updates Antidote and its plugins (including LS_COLORS), updates Vim
-plugins, updates standard global mise requests, calls `update-themes` once,
-and runs local cleanup where supported.
-Theme refresh failures are reported and cleanup continues unless the command
-was interrupted. [Theme commands and lifecycle](../docs/themes.md)
+plugins, updates standard global mise requests and finally calls `update-themes`.
+Required failures stop the sequence. Theme statuses 1–127 warn and return success.
+Statuses 128 and higher propagate. [Theme commands and lifecycle](../docs/themes.md)
 
 If Antidote has never been installed, it prints installation guidance and continues. Plugin management
 checks the configuration files and parses its maintenance script with clean Zsh
 before any update. A failed check stops `update-system` before package updates
-and `update-user` before the plugin check, Vim updates or cleanup. With valid
+and `update-user` before the plugin check, Vim or mise updates. With valid
 configuration, `update-system` runs the supported package update before the
 user updates. DSM runs only the user updates.
 
@@ -649,8 +649,8 @@ and proxy settings are not copied. Review native warnings even on status 0.
   Changing directories alone may leave an export in place.
 - Absence returns 1 directly and skips only the aggregate step. After
   installing mise, start a fresh session. Verification failures return 1.
-  Native failures and interruptions stop the aggregate before themes
-  and cleanup. Completed steps are not rolled back.
+  Native failures and interruptions stop the aggregate before themes.
+  Completed steps are not rolled back.
 - During explicit updates the verified Homebrew repository Cellar takes
   precedence over the prefix Cellar, including on Intel Macs. After replacement, a shell pinned to the old Cellar file needs
   a new session even if that file still exists. A verified replacement can

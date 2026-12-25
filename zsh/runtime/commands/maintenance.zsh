@@ -98,19 +98,6 @@ if [[ ${_SYSENV_OS} == "macos" ]]; then
 	}
 fi
 
-if [[ $_SYSENV_OS == macos || $_SYSENV_DIST == ubuntu ]]; then
-	function clean-system()
-	{
-		if (( $# )); then
-			print -ru2 -- 'Usage: clean-system'
-			return 2
-		fi
-		local -a files=("$HOME/.wget-hsts")
-		[[ $_SYSENV_OS == macos ]] || files+=("$HOME/.xsession-errors.old")
-		command rm -f -- "${files[@]}"
-	}
-fi
-
 function __dotfiles_refresh_theme()
 {
 	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true
@@ -331,11 +318,9 @@ function update-user()
 	update-themes >&2 || theme_status=$?
 	(( theme_status < 128 )) || return "$theme_status"
 	if (( theme_status )); then
-		print -ru2 -- 'update-user: optional theme refresh failed. Continuing with cleanup.'
+		print -ru2 -- 'update-user: optional theme refresh failed.'
 	fi
-	if (( $+functions[clean-system] )); then
-		clean-system || return $?
-	fi
+	return 0
 }
 
 if [[ $_SYSENV_OS == macos || $_SYSENV_DIST == (ubuntu|synologydsm) ]]; then

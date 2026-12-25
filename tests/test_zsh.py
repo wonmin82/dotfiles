@@ -400,12 +400,11 @@ function update-plugins() {
     if [[ $TEST_FAIL_STEP == update-plugins ]]; then return "$TEST_FAIL_STATUS"; fi
 }
 function command_not_found_handler() { print -ru2 -- "Unexpected command: $1"; return 127; }
-print -r -- fixture >| "$HOME/.wget-hsts"
+function clean-system() { print unexpected-cleanup; return 81; }
 exec 3>&1
 ''' + setup + '''
 "$@"
 call_status=$?
-[[ -e $HOME/.wget-hsts ]] || print -r -- 'clean-system'
 print -r -- "status $call_status"
 '''
         self.env.setdefault('TEST_FAIL_STEP', '')
@@ -500,7 +499,7 @@ attempt_command() {
                     calls = ['brew <update>', f'brew <outdated>{flag}', 'outdated-package',
                              f'brew <upgrade>{flag}', 'brew <cleanup>']
                     if command == 'update-system':
-                        calls += (*USER_UPDATE_CALLS, 'clean-system')
+                        calls += USER_UPDATE_CALLS
                     self.run_maintenance(command, *args, calls=calls)
 
     def test_macos_refresh_returns_brew_failure_and_stops(self):
@@ -524,7 +523,7 @@ attempt_command() {
             with self.subTest(command=command):
                 calls = ()
                 if command == 'update-system':
-                    calls = (*USER_UPDATE_CALLS, 'clean-system')
+                    calls = USER_UPDATE_CALLS
                 stderr = self.run_maintenance(command, calls=calls)
                 self.assertIn('Homebrew is unavailable', stderr)
         self.mock_brew().chmod(0o644)
@@ -557,8 +556,6 @@ attempt_command() {
                     calls = APT_REFRESH_CALLS if has_package_refresh else ()
                     if command == 'update-system':
                         calls += USER_UPDATE_CALLS
-                        if has_package_refresh:
-                            calls += ('clean-system',)
                     self.run_maintenance(command, platform=platform, calls=calls)
 
     def test_destructive_arguments(self):
@@ -579,9 +576,33 @@ vared() { print prompt >> "$HOME/calls"; }
                 self.assertEqual(result.stdout, '')
                 self.assertFalse((self.home / 'calls').exists())
 
+    def test_updates_preserve_data_and_optional_theme_status(self):
+        self.isolate_maintenance()
+        files = [self.home / name for name in ('.wget-hsts', '.xsession-errors.old')]
+        for item in files:
+            target = self.fixtures / item.name
+            target.write_text('keep')
+            item.symlink_to(target)
+        for flags in ('-dfic', '-dflic'):
+            self.startup_shell("""
+source "$HOME/.zshenv"
+readonly _SYSENV_OS=linux _SYSENV_DIST=ubuntu
+source "$ZDOTDIR/.zshrc"
+""", flags=flags)
+        for command in ('update-user', 'update-system'):
+            for rc in (0, 1, 37, 127, 128, 130, 143):
+                stderr = self.run_maintenance(
+                    command, platform=('linux', 'ubuntu'), code=rc if rc >= 128 else 0,
+                    setup=f'function update-themes() {{ return {rc}; }}',
+                    calls=(APT_REFRESH_CALLS if command == 'update-system' else ()) + USER_UPDATE_CALLS)
+                self.assertEqual(stderr.count('optional theme refresh failed'), int(0 < rc < 128))
+                for item in files:
+                    self.assertEqual(item.readlink(), self.fixtures / item.name)
+                    self.assertEqual(item.read_text(), 'keep')
+
     def test_retired_names_preserve_user_commands(self):
         names = ('btrfs-optimize', 'optimize-btrfs', 'vmware-tools-reconfigure',
-                 'reconfigure-vmware-tools')
+                 'reconfigure-vmware-tools', 'system-clean', 'clean-system')
         for available in (False, True):
             if available:
                 for name in (*names, 'btrfs'):
@@ -591,6 +612,7 @@ path=("$1")
 shift
 readonly _SYSENV_OS=linux _SYSENV_DIST=ubuntu
 load_commands() {
+    source "$HOME/.zsh/runtime/commands/maintenance.zsh"
     source "$HOME/.zsh/runtime/commands/tools.zsh"
 }
 load_commands
@@ -649,7 +671,7 @@ print -r -- "$_SYSENV_OS|$_SYSENV_DIST|${(t)_SYSENV_OS}|${(t)_SYSENV_DIST}"
 print -r -- "${+_SYSENV_KERNEL}${+_SYSENV_MACH}${+_SYSENV_OSSTR}${+_SYSENV_DISTROBASEDON}${+_SYSENV_PSEUDONAME}${+SYSENV_PSEUDONAME}${+_SYSENV_REV}"
 print -r -- "${+functions[clean-packages]}${+functions[update-packages]}${+functions[clean-system]}${+functions[update-system]}${+functions[update-user]}${+functions[clean-kernels]}"
 '''
-        ubuntu, dsm, macos, generic = '111111', '000110', '111110', '000010'
+        ubuntu, dsm, macos, generic = '110111', '000110', '110110', '000010'
         # name, OSTYPE, os-release, DSM marker, Raspberry Pi marker, setup, OS, distribution, functions
         cases = (
             ('macOS', 'darwin26.0', 'ID=ubuntu', False, False, '', 'macos', '', macos),
@@ -708,7 +730,7 @@ print -r -- "${+functions[clean-packages]}${+functions[update-packages]}${+funct
         os_release.chmod(0o644)
 
         # Generic Linux, including Raspbian, keeps the user maintenance without
-        # aptitude or clean-system.
+        # aptitude.
         for dist in ('raspbian', 'debian', ''):
             with self.subTest(dist=dist):
                 self.run_maintenance('update-user', platform=('linux', dist), calls=USER_UPDATE_CALLS)
@@ -735,13 +757,10 @@ print -r -- "${+functions[clean-packages]}${+functions[update-packages]}${+funct
                          ('linux', 'synologydsm')):
             with self.subTest(platform=platform):
                 calls = USER_UPDATE_CALLS[1:]
-                # Generic Linux, including Raspbian, has no clean-system.
-                if platform[0] == 'macos' or platform[1] == 'ubuntu':
-                    calls += ('clean-system',)
                 stderr = self.run_maintenance('update-user', platform=platform, calls=calls)
                 self.assertIn('Run install-plugins', stderr)
         for command in ('install-plugins', 'update-user',
-                        'clean-system', 'clean-packages'):
+                        'clean-packages'):
             self.run_maintenance(command, '--invalid', code=2)
 
     def test_aptitude_upgrade_failures_propagate(self):
@@ -841,7 +860,7 @@ print -r -- "${+functions[clean-packages]}${+functions[update-packages]}${+funct
                 finally:
                     config.write_text(original)
         self.add_command('zsh')
-        diagnostic = self.run_maintenance('update-user', calls=(*USER_UPDATE_CALLS[1:], 'clean-system'))
+        diagnostic = self.run_maintenance('update-user', calls=USER_UPDATE_CALLS[1:])
         self.assertIn('Skipping plugins. Run install-plugins', diagnostic)
 
     def test_required_modules_preflight_and_fatal_source_failure(self):
@@ -2530,7 +2549,7 @@ function __dotfiles_refresh_theme() {
         self.assertIn('Usage: refresh-ls-colors', self.run_maintenance('refresh-ls-colors', 'extra', code=2))
         self.run_maintenance('update-themes', 'lscolors', setup=setup, code=2)
         diagnostics = self.run_maintenance('update-user', setup=setup,
-                                            calls=(*USER_UPDATE_CALLS, *targets, 'clean-system'))
+                                            calls=(*USER_UPDATE_CALLS, *targets))
         self.assertIn('optional theme refresh failed', diagnostics)
         for status in ('130', '143'):
             with self.subTest(status=status):
@@ -2538,8 +2557,6 @@ function __dotfiles_refresh_theme() {
                 self.run_maintenance('update-user', setup=setup, code=int(status),
                                      calls=(*USER_UPDATE_CALLS, 'iterm2', 'atuin'))
         self.env['TEST_THEME_STATUS'] = '73'
-        self.run_maintenance('update-user', setup=setup + '\nfunction clean-system() { return 81; }\n',
-                             code=81, calls=(*USER_UPDATE_CALLS, *targets))
 
     def test_mc_refresh_uses_identical_helper_arguments_for_both_commands(self):
         self.isolate_maintenance()
@@ -4095,7 +4112,7 @@ update-mise() { exit 99; }
         brew = ('brew <update>', 'brew <outdated> <--greedy>', 'outdated-package',
                 'brew <upgrade> <--greedy>', 'brew <cleanup>')
         stages = (*USER_UPDATE_CALLS, 'step')
-        success = (*stages, 'upgrade <upgrade --global>', 'themes', 'clean-system')
+        success = (*stages, 'upgrade <upgrade --global>', 'themes')
         self.run_maintenance('update-system', '--greedy', setup=setup, calls=(*brew, *success))
         for dist in ('ubuntu', 'debian', 'synologydsm'):
             self.run_maintenance('update-user', setup=setup, platform=('linux', dist),
@@ -4301,7 +4318,7 @@ update-themes() { [[ $before == "$functions[mise]$functions[_mise_hook]" ]] || e
                     link.unlink(missing_ok=True)
                     link.symlink_to(old)
                     self.env.update(PIN=pin, REMOVE=remove, PACKAGE_STATUS=str(status))
-                    calls = () if status else (*USER_UPDATE_CALLS, 'new <upgrade --global>', 'clean-system')
+                    calls = () if status else (*USER_UPDATE_CALLS, 'new <upgrade --global>')
                     diagnostic = self.run_maintenance('update-system', setup=setup, calls=calls, code=status)
                     self.assertEqual(diagnostic.count('Homebrew replaced mise'), int(pin != 'stable'), diagnostic)
         self.assertEqual([x for x in self.mise_calls() if x.startswith('native')],
@@ -4323,7 +4340,7 @@ update-themes() { [[ $before == "$functions[mise]$functions[_mise_hook]" ]] || e
             link.symlink_to(old)
             self.env.update(OLD_FILE=str(old), NEW_FILE=str(new), REMOVE='no')
             diagnostic = self.run_maintenance('update-system', setup=setup,
-                                              calls=(*USER_UPDATE_CALLS, 'upgrade <upgrade --global>', 'clean-system'))
+                                              calls=(*USER_UPDATE_CALLS, 'upgrade <upgrade --global>'))
             self.assertEqual(diagnostic.count('Homebrew replaced mise'), 1)
         expected = ['native <--version>', 'native <upgrade> <--global>']
         unsafe = self.mise_copy(repo / "Cellar/mise/4/bin/mise")
@@ -4341,14 +4358,12 @@ update-themes() { [[ $before == "$functions[mise]$functions[_mise_hook]" ]] || e
         self.env['NEW_FILE'] = str(new)
         interrupted = setup + r'''
 update-themes() { print themes >&3; [[ $TEST_FAIL_STEP != themes ]] || return "$TEST_FAIL_STATUS"; }
-clean-system() { print cleanup; [[ $TEST_FAIL_STEP != cleanup ]] || return "$TEST_FAIL_STATUS"; }
 '''
         for rc in (37, 130, 143):
             for stage, calls in (
                 ('package', ()), ('update-plugins', USER_UPDATE_CALLS[:1]), ('vim', USER_UPDATE_CALLS),
                 ('upgrade', (*USER_UPDATE_CALLS, 'upgrade <upgrade --global>')),
                 ('themes', (*USER_UPDATE_CALLS, 'upgrade <upgrade --global>', 'themes')),
-                ('cleanup', (*USER_UPDATE_CALLS, 'upgrade <upgrade --global>', 'themes', 'cleanup')),
             ):
                 with self.subTest(stage=stage, rc=rc):
                     link.unlink()
@@ -4358,14 +4373,12 @@ clean-system() { print cleanup; [[ $TEST_FAIL_STEP != cleanup ]] || return "$TES
                     (self.home / 'result').write_text(str(rc if stage == 'upgrade' else 0))
                     offset = len(self.mise_calls())
                     optional = stage == 'themes' and rc == 37
-                    if optional:
-                        calls += ('cleanup',)
                     diagnostic = self.run_maintenance('update-system', setup=interrupted, calls=calls,
                                                       code=0 if optional else rc)
                     self.assertEqual(diagnostic.count('optional theme refresh failed'), int(optional))
                     self.assertEqual(diagnostic.count('Homebrew replaced mise'), 1, diagnostic)
                     self.assertEqual([x for x in self.mise_calls()[offset:] if x.startswith('native')],
-                                     expected if stage in ('upgrade', 'themes', 'cleanup') else [])
+                                     expected if stage in ('upgrade', 'themes') else [])
 
 
     def test_clean_mise_preserves_hook_state_and_native_status(self):
@@ -8756,7 +8769,7 @@ exit "$rc"
                     self.assertEqual((home / 'sourced').exists(), not setting, result.stdout)
                     steps = []
                     if command == 'update-user':
-                        steps = ['plugins'] if setting else ['plugins', 'themes', 'cleanup']
+                        steps = ['plugins'] if setting else ['plugins', 'themes']
                     self.assertEqual((home / 'steps').read_text().splitlines(), steps, result.stdout)
                     if setting:
                         self.assertNotIn(f'execve("{mise}"', after)
