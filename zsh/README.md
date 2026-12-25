@@ -850,6 +850,17 @@ Bash variable `HISTCONTROL`, which Zsh ignores, and keeps a value that you
 inherit. The existing history file, Atuin's database and hstr are unchanged.
 Non-interactive shells do not read `.zshrc` and keep Zsh's defaults.
 
+## Manual pages and grep colors
+
+After mise initialization and before uv, interactive startup sets
+`MANPAGER="vim --not-a-term -M +MANPAGER -"` only if unset and Vim is on
+PATH. An empty or custom value is preserved. When man starts Vim, its PATH
+can select a different executable after Kervlo activation or a mise project
+change. Global and project installs, shims, Homebrew and system Vim follow
+the same PATH order. Use trusted directories or set an explicit path. A shim
+can fail or an older Vim may lack the options. Later PATH changes neither
+set nor clear MANPAGER. Inherited GREP_COLOR and GREP_COLORS are preserved.
+
 ## Startup directory check
 
 The installer warns if the current `ZDOTDIR` points away from the managed

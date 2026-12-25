@@ -560,6 +560,68 @@ attempt_command() {
                         calls += USER_UPDATE_CALLS
                     self.run_maintenance(command, platform=platform, calls=calls)
 
+    def test_manpager_path_and_inherited_colors(self):
+        self.isolate_startup()
+        providers = ('Kervlo', 'global', 'project', 'shims', 'Homebrew', 'system')
+        for provider in providers:
+            directory = self.work / provider
+            directory.mkdir()
+            vim = directory / 'vim'
+            vim.write_text(f'#!/bin/sh\necho {provider} >> "$HOME/vim-log"\n')
+            vim.chmod(0o755)
+        self.env['PROVIDERS'] = str(self.work)
+        script = """
+fixture=$PATH
+source "$HOME/.zshenv"
+path=("$fixture")
+[[ -z $1 ]] || path=("$PROVIDERS/$1" $path)
+source "$ZDOTDIR/.zshrc"
+[[ ! -e $HOME/vim-log ]] || exit 10
+print -r -- "${MANPAGER-missing}|${GREP_COLOR-missing}|${GREP_COLORS-missing}"
+if [[ -n $1 && $2 == auto ]]; then
+    [[ ${(t)MANPAGER} == *export* ]] || exit 11
+    ${=MANPAGER}
+    path=("$PROVIDERS/$3" $path)
+    rehash
+    ${=MANPAGER}
+    path=("$fixture")
+    [[ -n $MANPAGER ]] || exit 12
+elif [[ $2 == auto ]]; then
+    path=("$PROVIDERS/global" $path)
+    (( ! ${+MANPAGER} )) || exit 13
+fi
+"""
+        for i, provider in enumerate(providers):
+            other = providers[i - 1]
+            run = self.startup_shell(script, provider, 'auto', other, flags='-dfic')
+            self.assertEqual(run.stdout.strip(), 'vim --not-a-term -M +MANPAGER -|missing|missing')
+            log = self.home / 'vim-log'
+            self.assertEqual(log.read_text().splitlines(), [provider, other])
+            log.unlink()
+        self.assertEqual(self.startup_shell(script, '', 'auto', flags='-dfic').stdout.strip(),
+                         'missing|missing|missing')
+        for pager in ('', '/custom/pager'):
+            self.env.update(MANPAGER=pager, GREP_COLOR='31', GREP_COLORS='ms=32')
+            for provider in ('', 'system'):
+                result = self.startup_shell(script, provider, 'explicit', flags='-dfic')
+                self.assertEqual(result.stdout.strip(), f'{pager}|31|ms=32')
+
+    def test_manpager_after_mise_before_uv(self):
+        self.isolate_startup()
+        self.mock_command('vim', 'exit 99')
+        self.mock_command('mise', 'exit 99')
+        variables = self.shell_dir / 'runtime/environment/variables.zsh'
+        variables.write_text(variables.read_text().replace('if (( ! ${+MANPAGER}',
+                             'print pager; if (( ! ${+MANPAGER}'))
+        integrations = self.shell_dir / 'runtime/integrations'
+        (integrations / 'uv.zsh').write_text('print "uv:$MANPAGER"\n')
+        for setup, expected in (('return 1', 'vim --not-a-term -M +MANPAGER -'),
+                                ('return 0', 'vim --not-a-term -M +MANPAGER -'),
+                                ('export MANPAGER=custom', 'custom')):
+            (integrations / 'mise.zsh').write_text('print mise\n' + setup + '\n')
+            run = self.run_command([self.zsh, '-dic', ':'])
+            self.assertEqual(run.stdout.splitlines(), ['mise', 'pager', 'uv:' + expected])
+
     def test_destructive_arguments(self):
         for name in ('docker', 'uname', 'sudo', 'dpkg'):
             self.mock_command(name, 'echo "$0" >> "$HOME/calls"')

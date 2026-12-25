@@ -114,6 +114,7 @@ if (( _dotfiles_mise_wanted )); then
 	fi
 fi
 unset _dotfiles_mise_wanted
+__dotfiles_configure_manpager
 
 _dotfiles_stage=integrations/uv.zsh
 builtin source "$_dotfiles_runtime/$_dotfiles_stage"

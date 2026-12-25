@@ -3,21 +3,18 @@ ZLE_REMOVE_SUFFIX_CHARS=$' \t\n;&'
 LOGCHECK=60
 WATCHFMT="[%B%t%b] %B%n%b has %a %B%l%b from %B%M%b"
 
-# grep color setting
-export GREP_COLOR='1;31'
-
 # Use vim to browse man pages. One can use Ctrl-] and Ctrl-t
 # to browse and return from referenced man pages. ZZ or q to quit.
 # Note initially within vim, one can goto the man page for the
 # word under the cursor by using [section_number]K.
-# Note we use bash explicitly here to support process substitution
-# which in turn suppresses the "Vim: Reading from stdin..." warning.
-#export MANPAGER='/bin/bash -c "vim -MRn -c \"set ft=man\" </dev/tty <(col -b)"'
+function __dotfiles_configure_manpager()
+{
+	if (( ! ${+MANPAGER} && $+commands[vim] )); then
+		export MANPAGER="vim --not-a-term -M +MANPAGER -"
+	fi
 
-# MANPAGER configuration for newer version of vim.
-export MANPAGER="vim --not-a-term -M +MANPAGER -"
-# If your vim doesn't support --not-a-term option.
-#export MANPAGER="vim -M +MANPAGER -"
+	return 0
+}
 
 # less configuration
 export LESS="-FRXK"
