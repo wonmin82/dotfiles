@@ -15,7 +15,7 @@ function __dotfiles_validate_caches()
 			(( ++errors ))
 		fi
 	done
-	if (( $#candidates )) && [[ ! -w $ZSHDATADIR ]]; then
+	if [[ ${1-} != verify ]] && (( $#candidates )) && [[ ! -w $ZSHDATADIR ]]; then
 		print -ru2 -- "Cannot delete caches in ${(q)ZSHDATADIR}."
 		return 1
 	fi
@@ -46,5 +46,78 @@ function __dotfiles_invalidate_completion()
 	done
 	REPLY=$removed
 }
+
+function __dotfiles_completion_status()
+{
+	local result=$1 mode=$2 dump=$3 count=$4 exists=no locked=no
+	local -a compiled=("${(@M)candidates:#*.zwc}")
+	if [[ -n $dump ]]; then
+		[[ ${dump:h} == "$ZSHDATADIR" && ${dump:t} == .zcompdump-dotfiles.<->.<-> ]] || return 1
+		if ! __dotfiles_absent "$dump"; then
+			[[ -e $dump || -L $dump ]] || return 1
+			exists=yes
+		fi
+	fi
+	__dotfiles_absent "$lock" || locked=yes
+	print -rl -- "Initialization: ${result:-unknown}" "Cache: ${mode:-unknown}" \
+		"Data: ${(q-)ZSHDATADIR}" "Startup dump: ${(q-)dump:-none}" "Dump present: $exists" \
+		"fpath entries: $count" "Managed dumps: $(( $#candidates - $#compiled )), .zwc: $#compiled" "Lock present: $locked"
+	[[ $result == (ready|failed) && ( $mode == uncached || ( $mode == managed && -n $dump ) ) ]]
+}
+
+function __dotfiles_verify_completion()
+{
+	local file
+	local -i errors=0 warnings=0
+	print -r -- "Initialization: ${1:-unknown}, cache: ${2:-unknown}"
+	if [[ $1 != ready || $2 != (managed|uncached) ]]; then
+		print -ru2 -- 'Completion initialization failed or state unavailable.'
+		(( ++errors ))
+	fi
+	__dotfiles_lock_available || (( ++errors ))
+	__dotfiles_validate_caches verify || (( ++errors ))
+	if [[ ! -w $ZSHDATADIR ]]; then
+		print -ru2 -- 'Warning: cannot save completion caches.'
+		(( ++warnings ))
+	fi
+	for file in "${candidates[@]}"; do
+		if [[ $file == *.zwc ]] && __dotfiles_absent "${file%.zwc}"; then
+			print -ru2 -- "Warning: orphaned compiled cache ${(q)file}"
+			(( ++warnings ))
+		fi
+	done
+	print -r -- "Checked: $#candidates, warnings: $warnings, errors: $errors"
+	(( ! errors ))
+}
+
+function __dotfiles_completion_main()
+{
+	local operation=$1 ZSHDATADIR=$2 root=$2/antidote lock=$2/antidote/maintenance.lock
+	local REPLY
+	local -a candidates
+	shift 2
+	if [[ $ZSHDATADIR != /* ]] || ! __dotfiles_cache_metadata ||
+			{ ! __dotfiles_absent "$ZSHDATADIR" && ! __dotfiles_cache_directory "$ZSHDATADIR"; } ||
+			{ ! __dotfiles_absent "$root" && ! __dotfiles_cache_directory "$root"; }; then
+		print -ru2 -- "Unsafe or inaccessible completion data or lock parent: ${(q)ZSHDATADIR}"
+		return 1
+	fi
+	__dotfiles_collect_caches || return 1
+	case $operation in
+		(status) __dotfiles_completion_status "$@" ;;
+		(verify) __dotfiles_verify_completion "$@" ;;
+		(*) return 2 ;;
+	esac
+}
+
+if [[ $ZSH_EVAL_CONTEXT == toplevel ]]; then
+	trap 'exit 129' HUP
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	builtin source "${0:A:h}/cache.zsh" && builtin source "${0:A:h:h}/maintenance/lock.zsh" ||
+		{ print -ru2 -- 'Restore maintenance modules with the dotfiles installer.'; exit 1; }
+	__dotfiles_completion_main "$@"
+	exit $?
+fi
 
 return 0

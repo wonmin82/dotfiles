@@ -74,6 +74,10 @@ _dotfiles_stage=completion/init.zsh
 builtin source "$_dotfiles_runtime/$_dotfiles_stage"
 (( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
 unset _dotfiles_cache_ready
+if [[ ! -s $_dotfiles_runtime/completion/commands.zsh ]] ||
+		! builtin source "$_dotfiles_runtime/completion/commands.zsh"; then
+	print -ru2 -- 'dotfiles: restore completion/commands.zsh with the dotfiles installer and start a new Zsh session.'
+fi
 _dotfiles_stage=plugins/load.zsh
 builtin source "$_dotfiles_runtime/$_dotfiles_stage"
 (( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }

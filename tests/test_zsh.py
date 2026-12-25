@@ -198,7 +198,7 @@ calls() { local -a lines=("${(@f)$(<$TEST_MISE_LOG)}"); print -r -- ${#${(M)line
 '''
 
 
-class ZshRegression(IsolatedTest):
+class ZshFixture(IsolatedTest):
     def setUp(self):
         super().setUp()
         self.zsh = self.require_command('zsh')
@@ -211,6 +211,75 @@ class ZshRegression(IsolatedTest):
         self.run_installer('zsh')
         self.shell_dir = self.home / '.zsh'
 
+    def isolate_startup(self, on_plugins='', *, loader=True):
+        self.plugin_root = self.home / '.zsh_data/antidote'
+        self.plugin_loader = self.plugin_root / 'loader.zsh'
+        if loader:
+            self.plugin_root.mkdir(parents=True)
+            omz = self.fixtures / 'omz'
+            (omz / 'lib').mkdir(parents=True)
+            self.env['TEST_OMZ_ROOT'] = str(omz)
+            fixture = self.fixtures / 'ordinary.zsh'
+            fixture.write_text('''
+(( $+functions[compdef] )) || return 90
+print -r -- plugins >> "$HOME/startup-trace"
+if __dotfiles_liquidprompt; then
+    print -r -- liquidprompt >> "$HOME/startup-trace"
+''' + on_plugins + '\nfi\n')
+            self.env['TEST_ORDINARY_PLUGIN'] = str(fixture)
+            result = self.run_command([self.zsh, '-dfc', '''
+source "$HOME/.zshenv"
+source "$ZDOTDIR/runtime/plugins/state.zsh"
+__dotfiles_plugins_metadata "$(<"$ZDOTDIR/runtime/plugins/bundles.zsh")"
+print -r -- "$REPLY"
+cat <<'LOADER'
+typeset -g _dotfiles_omz_root="$TEST_OMZ_ROOT"
+typeset -g _dotfiles_bundle_completion='fpath+=("$TEST_OMZ_ROOT/lib"); print -r -- paths >> "$HOME/startup-trace"'
+typeset -g _dotfiles_bundle_plugins='source "$TEST_ORDINARY_PLUGIN"'
+typeset -g _dotfiles_bundle_editor='print -rl -- autosuggestions highlighting >> "$HOME/startup-trace"'
+LOADER
+'''])
+            self.plugin_loader.write_text(result.stdout)
+        self.env['DISPLAY'] = ':fixture/ubuntu-linux-gnu'
+        # Keep the installed startup path but pin probes to disposable commands.
+        brew = self.shell_dir / 'runtime/integrations/homebrew.zsh'
+        brew.write_text(brew.read_text()
+                        .replace('/opt/homebrew', str(self.work / 'arm'))
+                        .replace('/usr/local', str(self.work / 'intel'))
+                        .replace('/usr/bin/uname -m', 'uname -m'))
+        # Detect the platform from TEST_SYSENV_OSTYPE, simulated macOS by
+        # default, and from fixture files instead of the host's /etc.
+        self.etc = self.fixtures / 'etc'
+        self.etc.mkdir(exist_ok=True)
+        self.env.setdefault('TEST_SYSENV_OSTYPE', 'darwin26.0')
+        self.redirect_fixture_paths('runtime/environment/platform.zsh', (
+            ('${OSTYPE:-$(uname -s 2>/dev/null)}', '${TEST_SYSENV_OSTYPE:-$OSTYPE}'),
+            ('/etc/os-release', f'{self.etc}/os-release'),
+            ('/etc/synoinfo.conf', f'{self.etc}/synoinfo.conf'),
+        ))
+        self.redirect_fixture_paths('runtime/completion/styles.zsh',
+                                    (('/etc/X11/rgb.txt', f'{self.etc}/X11/rgb.txt'),))
+
+    def redirect_fixture_paths(self, module, replacements):
+        path = self.shell_dir / module
+        text = path.read_text()
+        for old, new in replacements:
+            self.assertIn(old, text)
+            self.assertNotIn(' ', new)
+            text = text.replace(old, new)
+            self.assertIn(new, text)
+            self.assertNotIn(old, text.replace(new, ''))
+        path.write_text(text)
+
+    def completion_dumps(self):
+        return {dump.name: dump.read_bytes() for dump in self.plugin_root.parent.glob('.zcompdump-dotfiles.*')}
+
+    def startup_shell(self, script, *args, flags='-dfc', code=0):
+        # With -f, only the test script sources the installed startup files.
+        return self.run_command([self.zsh, flags, script, 'startup', *args], code=code)
+
+
+class ZshRegression(ZshFixture):
     def test_iterm2_apply_probes_python_before_the_helper(self):
         script = '''
 source "$HOME/.zsh/runtime/terminal/colors.zsh"
@@ -290,69 +359,6 @@ printf 'helper %s\n' "$3" >> "$HOME/python-calls"
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertEqual(result.stderr, '')
 
-    def isolate_startup(self, on_plugins='', *, loader=True):
-        self.plugin_root = self.home / '.zsh_data/antidote'
-        self.plugin_loader = self.plugin_root / 'loader.zsh'
-        if loader:
-            self.plugin_root.mkdir(parents=True)
-            omz = self.fixtures / 'omz'
-            (omz / 'lib').mkdir(parents=True)
-            self.env['TEST_OMZ_ROOT'] = str(omz)
-            fixture = self.fixtures / 'ordinary.zsh'
-            fixture.write_text('''
-(( $+functions[compdef] )) || return 90
-print -r -- plugins >> "$HOME/startup-trace"
-if __dotfiles_liquidprompt; then
-    print -r -- liquidprompt >> "$HOME/startup-trace"
-''' + on_plugins + '\nfi\n')
-            self.env['TEST_ORDINARY_PLUGIN'] = str(fixture)
-            result = self.run_command([self.zsh, '-dfc', '''
-source "$HOME/.zshenv"
-source "$ZDOTDIR/runtime/plugins/state.zsh"
-__dotfiles_plugins_metadata "$(<"$ZDOTDIR/runtime/plugins/bundles.zsh")"
-print -r -- "$REPLY"
-cat <<'LOADER'
-typeset -g _dotfiles_omz_root="$TEST_OMZ_ROOT"
-typeset -g _dotfiles_bundle_completion='fpath+=("$TEST_OMZ_ROOT/lib"); print -r -- paths >> "$HOME/startup-trace"'
-typeset -g _dotfiles_bundle_plugins='source "$TEST_ORDINARY_PLUGIN"'
-typeset -g _dotfiles_bundle_editor='print -rl -- autosuggestions highlighting >> "$HOME/startup-trace"'
-LOADER
-'''])
-            self.plugin_loader.write_text(result.stdout)
-        self.env['DISPLAY'] = ':fixture/ubuntu-linux-gnu'
-        # Keep the installed startup path but pin probes to disposable commands.
-        brew = self.shell_dir / 'runtime/integrations/homebrew.zsh'
-        brew.write_text(brew.read_text()
-                        .replace('/opt/homebrew', str(self.work / 'arm'))
-                        .replace('/usr/local', str(self.work / 'intel'))
-                        .replace('/usr/bin/uname -m', 'uname -m'))
-        # Detect the platform from TEST_SYSENV_OSTYPE, simulated macOS by
-        # default, and from fixture files instead of the host's /etc.
-        self.etc = self.fixtures / 'etc'
-        self.etc.mkdir(exist_ok=True)
-        self.env.setdefault('TEST_SYSENV_OSTYPE', 'darwin26.0')
-        self.redirect_fixture_paths('runtime/environment/platform.zsh', (
-            ('${OSTYPE:-$(uname -s 2>/dev/null)}', '${TEST_SYSENV_OSTYPE:-$OSTYPE}'),
-            ('/etc/os-release', f'{self.etc}/os-release'),
-            ('/etc/synoinfo.conf', f'{self.etc}/synoinfo.conf'),
-        ))
-        self.redirect_fixture_paths('runtime/completion/styles.zsh',
-                                    (('/etc/X11/rgb.txt', f'{self.etc}/X11/rgb.txt'),))
-
-    def redirect_fixture_paths(self, module, replacements):
-        path = self.shell_dir / module
-        text = path.read_text()
-        for old, new in replacements:
-            self.assertIn(old, text)
-            self.assertNotIn(' ', new)
-            text = text.replace(old, new)
-            self.assertIn(new, text)
-            self.assertNotIn(old, text.replace(new, ''))
-        path.write_text(text)
-
-    def completion_dumps(self):
-        return {dump.name: dump.read_bytes() for dump in self.plugin_root.parent.glob('.zcompdump-dotfiles.*')}
-
     def isolate_maintenance(self):
         self.isolate_startup()
         self.add_command('zsh')
@@ -415,10 +421,6 @@ print -r -- "status $call_status"
         self.assertNotIn('Unexpected command:', run.stderr)
         self.assertEqual(run.stdout.splitlines(), [*calls, f'status {code}'], run.stderr)
         return run.stderr
-
-    def startup_shell(self, script, *args, flags='-dfc', code=0):
-        # With -f, only the test script sources the installed startup files.
-        return self.run_command([self.zsh, flags, script, 'startup', *args], code=code)
 
     def user_paths(self):
         return [f'{self.home}/.local/bin', f'{self.home}/.local/go/bin']
@@ -564,6 +566,7 @@ attempt_command() {
         for command in ('clean-kernels', 'clean-docker-unused', 'clean-docker-all'):
             for args in (('--help',), ('--dry-run',), ('--',), ('x',), ('',), ('x', 'y')):
                 result = self.startup_shell("""
+source "$HOME/.zshenv"
 path=("$1")
 shift
 _SYSENV_DIST=ubuntu
@@ -608,6 +611,7 @@ source "$ZDOTDIR/.zshrc"
                 for name in (*names, 'btrfs'):
                     self.mock_command(name, 'exit 99')
             self.startup_shell("""
+source "$HOME/.zshenv"
 path=("$1")
 shift
 readonly _SYSENV_OS=linux _SYSENV_DIST=ubuntu

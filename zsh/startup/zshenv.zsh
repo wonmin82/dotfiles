@@ -34,6 +34,12 @@ export GCC_COLORS="error=01;31:warning=01;35:note=01;36:caret=01;32:locus=01:quo
 #}}}
 
 # Functions for internal use {{{
+function __dotfiles_name_available()
+{
+	(( ! $+functions[$1] && ! $+aliases[$1] && ! $+galiases[$1] &&
+	   ! $+builtins[$1] && ! $+commands[$1] ))
+}
+
 # function: __ensure_dir_exists
 # $1: directory name to make if doesn't exist
 function __ensure_dir_exists()

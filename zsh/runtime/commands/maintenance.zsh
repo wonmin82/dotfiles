@@ -206,9 +206,8 @@ function update-themes()
 	(( failed == 0 ))
 }
 
-if (( ! $+functions[clean-mise] && ! $+aliases[clean-mise] && ! $+galiases[clean-mise] &&
-		! $+builtins[clean-mise] && ! $+commands[clean-mise] )); then
-	function clean-mise()
+if __dotfiles_name_available 'clean-mise'; then
+	function 'clean-mise'()
 	{
 		local usage=$'Usage: clean-mise [--dry-run]\n       clean-mise --help'
 		case $#:${1-} in
@@ -263,9 +262,8 @@ function __dotfiles_update_mise()
 	__dotfiles_mise_upgrade "$@"
 }
 
-if (( ! $+functions[update-mise] && ! $+aliases[update-mise] && ! $+galiases[update-mise] &&
-		! $+builtins[update-mise] && ! $+commands[update-mise] )); then
-	function update-mise()
+if __dotfiles_name_available 'update-mise'; then
+	function 'update-mise'()
 	{
 		emulate -L zsh
 		local usage=$'Usage: update-mise [--dry-run] [TOOL ...]\n       update-mise --help'
