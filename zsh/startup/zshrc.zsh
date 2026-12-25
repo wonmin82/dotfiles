@@ -63,9 +63,17 @@ builtin source "$_dotfiles_runtime/$_dotfiles_stage"
 _dotfiles_stage=plugins/prepare.zsh
 builtin source "$_dotfiles_runtime/$_dotfiles_stage"
 (( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+typeset -i _dotfiles_cache_ready=0
+if [[ -s $_dotfiles_runtime/completion/cache.zsh ]] &&
+		builtin source "$_dotfiles_runtime/completion/cache.zsh"; then
+	_dotfiles_cache_ready=1
+else
+	print -ru2 -- 'dotfiles: restore completion/cache.zsh with the dotfiles installer. Using uncached completion.'
+fi
 _dotfiles_stage=completion/init.zsh
 builtin source "$_dotfiles_runtime/$_dotfiles_stage"
 (( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+unset _dotfiles_cache_ready
 _dotfiles_stage=plugins/load.zsh
 builtin source "$_dotfiles_runtime/$_dotfiles_stage"
 (( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }

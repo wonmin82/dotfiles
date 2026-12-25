@@ -10,6 +10,8 @@ file zsh/runtime/plugins/load.zsh .zsh/runtime/plugins/load.zsh
 file zsh/runtime/plugins/maintenance.zsh .zsh/runtime/plugins/maintenance.zsh
 file zsh/runtime/plugins/prepare.zsh .zsh/runtime/plugins/prepare.zsh
 file zsh/runtime/plugins/state.zsh .zsh/runtime/plugins/state.zsh
+file zsh/runtime/completion/cache.zsh .zsh/runtime/completion/cache.zsh
+file zsh/runtime/maintenance/lock.zsh .zsh/runtime/maintenance/lock.zsh
 file zsh/runtime/completion/init.zsh .zsh/runtime/completion/init.zsh
 file zsh/runtime/completion/styles.zsh .zsh/runtime/completion/styles.zsh
 file zsh/runtime/terminal/prompt.zsh .zsh/runtime/terminal/prompt.zsh
