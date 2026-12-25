@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 import time
 import unittest
@@ -12,6 +13,7 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import run_suite
 import support
 from run_suite import main, run, verdict
 from support import IsolatedTest, ROOT
@@ -353,6 +355,155 @@ fi''', invoked=1)
             self.assertEqual(collect(f'cmd={other}; {variable} --dry-run {args}', mise=true), changed)
 
 
+class Timing(unittest.TestCase):
+    def test_serial_segments_and_fixture_order(self):
+        events = []
+        class A(unittest.TestCase):
+            __module__ = 'test_a'
+
+            @classmethod
+            def setUpClass(cls):
+                events.append(cls.__module__)
+
+            def setUp(self):
+                events.append('setup')
+                self.addCleanup(events.append, 'cleanup')
+
+            def tearDown(self):
+                events.append('teardown')
+
+            def test_one(self):
+                events.append('body')
+
+            test_two = test_three = test_one
+
+        class B(A):
+            __module__ = 'test_b'
+
+        suite = unittest.TestSuite([A('test_one'), A('test_two'), B('test_one'), A('test_three')])
+        output = io.StringIO()
+        with patch.object(run_suite, 'clock', side_effect=[1, 2, 3, 5, 8, 9, 12, 15]), redirect_stderr(output):
+            result, _ = run_suite.execute(suite, 1, io.StringIO(), detailed=True)
+        sequence = ['setup', 'body', 'teardown', 'cleanup']
+        self.assertEqual(events, ['test_a', *sequence, *sequence, 'test_b', *sequence, 'test_a', *sequence])
+        self.assertEqual(output.getvalue().count('[START] test_a'), 2)
+        span, samples, partial = result.stats['test_a']
+        self.assertEqual((span, sum(samples.values()), partial), (7, 6, False))
+        self.assertEqual(result.stats['test_b'][0], 1)
+
+    def test_only_paired_tests_are_timed(self):
+        class Cases(unittest.TestCase):
+            def setUp(self):
+                if self._testMethodName == 'test_setup':
+                    raise RuntimeError
+                if self._testMethodName == 'test_cleanup':
+                    self.addCleanup(int, 'bad')
+
+            def test_pass(self):
+                pass
+
+            test_setup = test_cleanup = test_pass
+            test_skip = unittest.skip('skip')(test_pass)
+            test_unexpected = unittest.expectedFailure(lambda self: None)
+
+            def test_failure(self):
+                self.fail()
+
+            @unittest.expectedFailure
+            def test_expected(self):
+                self.fail()
+
+            def test_sub(self):
+                with self.subTest():
+                    self.fail()
+
+        class Blocked(unittest.TestCase):
+            @classmethod
+            def setUpClass(cls):
+                raise RuntimeError
+
+            def test_blocked(self):
+                pass
+
+        suite = unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromTestCase(Cases), Blocked('test_blocked')])
+        with patch.object(run_suite, 'clock', side_effect=range(16)):
+            result, _ = run_suite.execute(suite, 1, io.StringIO())
+        self.assertEqual(result.timing, dict.fromkeys(result.started, 1))
+        self.assertEqual(len(result.timing), 8)
+        self.assertEqual(len(result.errors), 3)
+        result.startTest(Blocked('test_blocked'))
+        self.assertEqual(len(result.timing), 8)
+
+    def test_optional_timing_is_independent(self):
+        bad = [True, '1', -1, float('nan'), float('inf'), 10 ** 400]
+        mixed = dict(zip(map(str, range(len(bad))), bad), zero=0, valid=1.5)
+        errors = []
+        with patch.object(support, 'cleanup_errors', errors), redirect_stderr(io.StringIO()) as output:
+            for payload in ({}, {'timing': []}, {'timing': None}, {'timing': {}}):
+                self.assertEqual(run_suite.worker_samples(payload, {'case'}, 'test_x'), ({}, True))
+            self.assertEqual(run_suite.worker_samples({'timing': dict(mixed, unexpected=1)}, set(mixed), 'test_x'),
+                             ({'zero': 0, 'valid': 1.5}, True))
+        self.assertEqual(output.getvalue().count('test_x timing incomplete'), 5)
+        self.assertFalse(errors)
+
+    def test_rank_raw_samples_across_workers(self):
+        for count in (0, 1, 10, 11, 15):
+            stats = {name: (3, {}, False) for name in ('b', 'a')}
+            for index in reversed(range(count)):
+                stats['ab'[index % 2]][1][f'case{index:02}'] = 0 if index != 10 else 0.0001
+            with redirect_stderr(io.StringIO()) as output:
+                run_suite.report_times(stats, 4, True)
+            table, ranking = output.getvalue().split('Slowest tests (top 10)')
+            self.assertLess(table.index('\na '), table.index('\nb '))
+            expected = (['case10'] if count > 10 else []) + [f'case{i:02}' for i in range(count)]
+            self.assertEqual(re.findall(r'case\d+', ranking), expected[:10])
+            self.assertIn('0.000s' if count else 'N/A', ranking)
+            self.assertIn('Suite wall time: 4.000s', ranking)
+
+    def test_worker_collection_and_progress(self):
+        case = 'mod.C.test'
+        payload = dict(ids=[case], exit_code=0, cleanup_confirmed=True, outcome='COMPLETE',
+                       counts={key: [case] if key in ('started', 'passed') else [] for key in run_suite.OUTCOMES})
+        def launch(args, **kwargs):
+            kwargs['stdout'].write(b'only once\n')
+            Path(args[-1]).with_suffix('.result').write_text(json.dumps(payload))
+            def poll():
+                self.assertIn('[START] mod', output.getvalue())
+                return 0
+            return Mock(poll=poll)
+
+        with tempfile.TemporaryDirectory() as root:
+            for broken in (False, True):
+                if broken:
+                    payload['ids'] = []
+                stats, errors = {}, []
+                output = io.StringIO()
+                output.buffer = io.BytesIO()
+                with patch.object(run_suite, 'clock', side_effect=[2, 8]), redirect_stderr(output), \
+                        patch.object(subprocess, 'Popen', side_effect=launch), patch.object(support, 'wait_group_exit'), \
+                        patch.object(support, 'cleanup_errors', errors), patch.object(tempfile, 'tempdir', root):
+                    counts = run_suite.parallel({'mod': [case]}, 2, 2, stats)
+                self.assertEqual(bool(errors), broken)
+                self.assertEqual(bool(counts['passed']), not broken)
+                self.assertEqual(stats, {'mod': (6, {}, True)})
+                self.assertEqual(output.buffer.getvalue(), b'only once\n')
+                self.assertIn('[END] mod  6.000s', output.getvalue())
+
+    def test_log_tail_bounds_and_budget(self):
+        with tempfile.TemporaryDirectory() as root, redirect_stderr(io.StringIO()) as output:
+            output.buffer = io.BytesIO()
+            path = Path(root) / 'worker.log'
+            deadline = time.monotonic() + 60
+            run_suite.log_tail(path, deadline)
+            path.write_bytes(b'old\n' * 100 + b'last\n' * 10)
+            run_suite.log_tail(path, 0)
+            run_suite.log_tail(path, deadline)
+            self.assertEqual(output.buffer.getvalue(), b'last\n' * 10)
+            path.write_bytes(b'x' * 5000)
+            run_suite.log_tail(path, deadline)
+            self.assertEqual(len(output.buffer.getvalue()), 4146)
+
+
 class ParallelRunner(IsolatedTest):
     def setUp(self):
         super().setUp()
@@ -385,7 +536,11 @@ class ParallelRunner(IsolatedTest):
                     pass
                 test_native_macos_upgrade = test_native_upgrade
         """)
-        self.assertIn('Mandatory CI coverage: passed', self.suite('--mise-global'))
+        ordinary = self.suite('--mise-global')
+        self.assertIn('Mandatory CI coverage: passed', ordinary)
+        self.assertIn('Suite wall time:', ordinary)
+        self.assertNotIn('Slowest tests', ordinary)
+        self.assertNotIn('[START]', ordinary)
         self.fixture('zsh', """
             import unittest
             class MiseGlobal(unittest.TestCase):
@@ -432,7 +587,13 @@ class ParallelRunner(IsolatedTest):
         ''')
         summaries = []
         for workers in (1, 4):
-            stderr = self.suite('--parallel', str(workers), code=1)
+            stderr = self.suite('--parallel', str(workers), '--verbose', code=1)
+            self.assertEqual(stderr.count('Slowest tests (top 10)'), 1)
+            self.assertLess(stderr.index('Suite wall time:'), stderr.index('Discovered:'))
+            ranking = stderr.split('Slowest tests (top 10)')[1]
+            self.assertNotIn('ModuleSkipped', ranking)
+            self.assertNotIn('test_unreachable', ranking)
+            self.assertEqual(ranking.count('test_subtest'), 1)
             summaries.extend(line for line in stderr.splitlines() if line.startswith('Discovered:'))
         self.assertEqual(len(summaries), 2)
         self.assertEqual(*summaries)
