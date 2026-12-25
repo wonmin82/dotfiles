@@ -112,6 +112,65 @@ Set `--timeout SECONDS` on `local`, `ci` or `wait` for the associated limit.
 Cancellation and job timeout allow a bounded cleanup period. A lookup can take
 up to its command timeout before the watcher observes cancellation.
 
+## Hosted runner diagnostics
+
+Read `output.log` for changes and a final observation per platform. Each line
+identifies the UTC observation, run, attempt, full SHA, job ID and link when
+known, evidence and remote job conclusion. Match step numbers to the job page.
+The workflow can fail while a single job is cancelled. These lines do not
+change stdout, result JSON, exit codes, stale checks or the workflow verdict.
+A watcher deadline says nothing about remote completion.
+
+Only the CI observation loop reads attempt jobs after checking run identity
+and any requested PR association. Workflow polling stays at 15 seconds.
+One read covers both checks on first observation, each observed workflow
+status change and completion. While awaiting assignment, periodic reads
+are at least 60 seconds apart from the last attempt. Overlapping reads
+coalesce. Optional requests have a three-second budget and stop near the
+deadline. HTTP 429 defers them until allowed, or for the rest of the watch
+without a retry boundary. No diagnostic retries run in the background.
+
+| State | Evidence |
+| --- | --- |
+| QUEUED | Queued job with numeric runner ID zero, empty name and empty steps array |
+| ASSIGNED | Positive runner ID and nonempty name, no started step yet |
+| RUNNING | Assigned with a real step start, including completed execution with a separate conclusion |
+| UNASSIGNED_CANCELLED | Completed and cancelled with all three explicit empty runner fields as above and no previous assignment |
+| EXECUTION_TIMEOUT | Assigned, started execution and job conclusion `timed_out` |
+| EXECUTION_CANCELLED | Assigned, started execution and cancelled without timeout proof |
+| UNKNOWN | Missing, malformed, contradictory or unavailable evidence, including cancellation after assignment before a step starts |
+
+Skipped steps can have timestamps. They do not prove execution. A lookup
+failure, incomplete page, duplicate name, wrong label, mismatched identity,
+copied prior attempt or active job after workflow completion cannot establish
+a cancellation before assignment. Use `unassigned_s` for elapsed observation
+without assignment, `wait_s` for estimated creation-to-start delay and
+`execution_s` for start-to-completion time. Neither elapsed time near a limit
+nor `assignment=UNASSIGNED conclusion=cancelled cause=UNKNOWN` establishes
+an outage, scheduler policy, intentional stop or permission to rerun.
+
+### Manual review only
+
+1. For a verified macOS UNASSIGNED_CANCELLED only, refresh GitHub. Exclude
+   intentional stops, policy blocks, closed PRs, duplicates, superseded runs
+   and newer valid runs. Stop if the target, cause or impact remains unclear.
+2. Check repository, workflow path, event, run ID, latest attempt, job ID,
+   `Tests (macOS ARM64)` and `macos-26`. Match the exact current main tip
+   for pushes. For PRs check source repository, current full PR HEAD and
+   associated run SHA separately from any synthetic merge checkout.
+3. Immediately before acting, recheck all of the above, including dependent
+   jobs that a [job rerun](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+   may start. State may still race. Select only the individual macOS job
+   on its page. Stop if unavailable. Never rerun Ubuntu, all failed jobs or
+   the entire workflow. The watcher makes no writes.
+4. Record the new attempt and job ID, recheck the SHA and explicitly start
+   a new watch pinned to that attempt. Do not recount carried-over results.
+
+For repeated nonassignment check [GitHub Status](https://www.githubstatus.com/history),
+account concurrency limits and overlapping macOS jobs across repositories.
+Collect UTC times, run and job links, attempts, labels, runner fields, step
+counts, Ubuntu comparisons, cancellation evidence and gaps for operator review.
+
 ## Input validity and recovery
 
 A local fingerprint covers HEAD, checkout identity and the contents, types,

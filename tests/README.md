@@ -18,8 +18,9 @@ ShellCheck run separately in CI.
 
 Apple Silicon macOS uses up to four module workers by default with native
 Python. Other hosts default to one worker. Each CI job sets an explicit limit
-of four workers and has a 15-minute timeout. Intel macOS can run the same
-direct tests with a sequential default. Intel compatibility is best-effort.
+of four workers. Ubuntu has a 20-minute job limit and macOS ARM64 has a
+25-minute limit. Intel macOS can run the same direct tests with a sequential
+default. Intel compatibility is best-effort.
 Use the runner's `Worker slots` line to see the limit applied after discovery.
 
 The CI check names stay the same across OS version upgrades on each platform.
@@ -286,6 +287,102 @@ discovered test IDs, including partial modules under `--native`. Fixture and
 subtest outcomes feed the same coverage checks in both modes. Expected failures
 have their own count and cannot supply passing coverage. Use the verification
 watcher for longer runs. [Usage and recovery](../docs/codex-watch.md)
+
+## Reading test timings
+
+Job limits cover setup and subsequent checks. They cannot ensure faster
+runner assignment. See [watcher diagnostics](../docs/codex-watch.md#hosted-runner-diagnostics)
+for queue evidence and manual response.
+
+Ordinary runs, including `--quick`, `--native` and `--mise-global`, add only
+a line such as `Suite wall time: 42.125s` before `Discovered:`. Either `--ci`
+or `--verbose` adds flushed progress and details on stderr. A parallel run
+with one short test might print the following lines.
+
+```text
+[START] test_example
+[END] test_example  3.100s
+Module durations (parallel)
+Module                            Worker wall     Test sum
+test_example                           3.100s       2.000s
+Slowest tests (top 10)
+   2.000s  test_example.Example.test_install
+Suite wall time: 3.120s
+```
+
+- Suite wall time runs from after selection through result collection for
+  one invocation. Separate serial checks have independent totals.
+- Parallel worker wall runs from launch to observed exit. END indicates exit
+  only. Worker times overlap. The gap versus test sum can include Python
+  startup, imports, shared fixtures, result writes and exit detection.
+  Use separate evidence to attribute any gap to the installer.
+- Serial span covers first test start through last stop in a contiguous
+  module segment. A switch reveals the previous end. Recurring spans add
+  together. Fixtures outside the span are excluded.
+- Test sum includes valid individual start-to-stop durations including
+  setup, subtests, teardown and cleanup. Per-test installer setup is already
+  counted. Class and module setup and discovery skips are excluded from
+  individual rankings. Discovery skips still count toward the verdict.
+- Each process measures monotonic elapsed seconds. Rankings use unrounded
+  durations and ascending names or full IDs for ties across all workers.
+  `N/A` means no measurement. `incomplete` flags partial results.
+  Timing warnings leave verdicts unchanged. Cleanup takes priority on
+  cancellation. Unfinished workers may show up to ten unprinted lines from
+  the last 4 KiB each. Buffering or a forced stop may hide the last test or
+  summary. Treat the last visible test as a clue only.
+
+### Post-merge evaluation
+
+After merge, verify main CI and record the merge SHA, checks and limitations
+on the implementation issue. Check for automatic closure before closing it.
+Then open a separate linked validation issue for the following work.
+Sampling and targets never gate implementation or trigger retries. Close
+validation after documenting evidence, limitations, decisions and any
+follow-ups for missed targets.
+
+Freeze the latest 20 distinct post-merge Installer tests run IDs by creation
+time at cutoff with completed first attempts. Use both platforms from that
+cohort, including distinct runs at one SHA. Exclude probes and carried-over
+jobs. Keep pending first attempts separate and retries as recovery history.
+Report cutoff, PR/main mix, UNKNOWN count and rate per platform, reasons and
+valid denominators. Never backfill exclusions. Smaller cohorts are provisional.
+
+- Assignment target ≥95%. Divide confirmed assignments (including failures)
+  by assignments plus confirmed unassigned cancellations. Exclude intentional
+  and superseded stops and unknowns from affected metrics. With 18 assigned,
+  one unassigned and one unknown, report 18/19 (94.7%), valid 19/20, UNKNOWN
+  1/20. Avoid target claims with insufficient data.
+- Target median wait ≤60 seconds for confirmed assignments with valid ordered
+  creation and start times. Exclude missing starts and false zero waits.
+  Report unassigned time to completion separately.
+- Aim for zero confirmed execution timeouts. Report count and rate among
+  assigned jobs with execution evidence, main tests separately. Track ambiguous
+  cancellations, first-attempt success, retry burden, successful job duration,
+  suite wall and top ten from Actions history and logs.
+
+Phase 1C requires separate approval. Use a temporary independent manual
+`workflow_dispatch` check with minimum read permissions, no checkout and
+identical short OS, ARM64 and step-start probes. Verify eligibility. Match
+account, repo, SHA, trigger, steps and 25-minute limit. Compare macos-26 and
+macos-15 in ten sequential pairs across at least two dates and multiple time
+windows. Start 26 first on odd pairs and 15 first on even pairs. Keep a
+fixed gap after completion and flag shifted windows. Before and after each
+attempt record incidents, concurrency and overlapping macOS work across
+account repositories, marking unavailable data unknown. Report all outcomes
+and the no-overlap subset, assignment rates, wait medians and ranges,
+unassigned cancellations, execution failures, unknowns and paired differences.
+Keep unsuccessful samples and label replacements. Remove the temporary
+workflow afterwards. Ten attempts each are exploratory. Retain macos-26 for
+small or confounded differences. Require separate approval and same-SHA full
+installer, native mise, Homebrew, Python, SDK, platform and skip-policy
+validation before changing the required image.
+
+For Phase 2, investigate ZR06 splitting if a module repeatedly consumes ≥60%
+of suite wall or finishes ≥2 minutes after all others. Consider ZR15 fixture
+reuse only after separately measuring shared preparation at ≥50% of duration
+across multiple tests and checking isolation. Investigate repeated top-ten
+tests, large worker gaps and recurring interruption points individually.
+Defer optimization for consistently short runs. Use separate issues and PRs.
 
 ## Theme checks
 
