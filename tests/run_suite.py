@@ -2,6 +2,7 @@
 
 import argparse
 from collections import defaultdict
+from contextlib import suppress
 import json
 import math
 import os
@@ -62,7 +63,8 @@ DISCOVERY_SKIP = 'unittest.loader.ModuleSkipped.'
 def progress(event, module, duration=None, incomplete=False):
     elapsed = '' if duration is None else f'  {duration:.3f}s'
     suffix = ' incomplete' if incomplete else ''
-    print(f'[{event}] {module}{elapsed}{suffix}', file=sys.stderr, flush=True)
+    with suppress(OSError, ValueError, AttributeError):
+        print(f'[{event}] {module}{elapsed}{suffix}', file=sys.stderr, flush=True)
 
 
 def worker_samples(payload, started, module):
@@ -75,7 +77,8 @@ def worker_samples(payload, started, module):
                 valid[case] = float(value)
     incomplete = not isinstance(raw, dict) or valid.keys() != started or len(valid) != len(raw)
     if incomplete:
-        print(f'Warning: {module} timing incomplete', file=sys.stderr)
+        with suppress(OSError, ValueError, AttributeError):
+            print(f'Warning: {module} timing incomplete', file=sys.stderr)
     return valid, incomplete
 
 
@@ -103,14 +106,15 @@ def report_times(stats, elapsed, parallel):
 def log_tail(log, deadline):
     if deadline - time.monotonic() <= support.COMPLETION_MARGIN:
         return
-    try:
+    with suppress(OSError, ValueError, AttributeError):
+        stream = getattr(sys.stderr, 'buffer', None)
+        if stream is None or stream.closed:
+            return
         with log.open('rb') as output:
             output.seek(max(0, os.fstat(output.fileno()).st_size - 4096))
             tail = output.read(4096).splitlines(keepends=True)[-10:]
-        sys.stderr.buffer.writelines(tail)
-        sys.stderr.buffer.flush()
-    except OSError:
-        pass
+        stream.writelines(tail)
+        stream.flush()
 
 
 class SuiteResult(unittest.TextTestResult):
@@ -518,7 +522,8 @@ def main():
                 discovered, _ = execute(unittest.TestSuite(discovery_skips), verbosity)
                 for key, values in discovered.counts().items():
                     counts[key].update(values)
-        report_times(stats, clock() - start, args.parallel != 1)
+        with suppress(OSError, ValueError, AttributeError):
+            report_times(stats, clock() - start, args.parallel != 1)
         code = verdict(counts, len(selected), required, allowed, sys.stderr, required_tests=required_tests)
     except (OSError, RuntimeError, ValueError) as failure:
         print(f'Runner error: {failure}', file=sys.stderr)

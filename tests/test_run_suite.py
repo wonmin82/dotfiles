@@ -503,6 +503,39 @@ class Timing(unittest.TestCase):
             run_suite.log_tail(path, deadline)
             self.assertEqual(len(output.buffer.getvalue()), 4146)
 
+    def test_cancellation_diagnostics_do_not_block_cleanup(self):
+        closed = io.BytesIO()
+        closed.close()
+        broken = Mock()
+        broken.buffer.closed = False
+        broken.write.side_effect = broken.buffer.writelines.side_effect = OSError('unavailable')
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root) / 'worker.log'
+            log.write_bytes(b'tail')
+            for stream in (io.StringIO(), Mock(buffer=closed), broken):
+                with self.subTest(stream=stream), redirect_stderr(stream):
+                    run_suite.log_tail(log, time.monotonic() + 60)
+            with redirect_stderr(Mock(buffer=io.BytesIO())), patch.object(Path, 'open', side_effect=PermissionError):
+                run_suite.log_tail(log, time.monotonic() + 60)
+
+        proc = Mock()
+        proc.poll.side_effect = [None, 143]
+
+        def launch(args, **kwargs):
+            support.cancel_signal = 15
+            run_suite.write_json(Path(args[-1]).with_suffix('.result'), dict(
+                ids=['mod.C.test'], counts={key: [] for key in run_suite.OUTCOMES},
+                outcome='CANCELLED', exit_code=143, cleanup_confirmed=True, timing={}))
+            return proc
+
+        with patch.multiple(support, cancel_signal=0, cancel_path=None, cancel_deadline=None, cleanup_errors=[]), \
+                patch.object(subprocess, 'Popen', side_effect=launch), redirect_stderr(broken), \
+                patch.object(support, 'wait_group_exit') as cleanup, patch.object(time, 'sleep'):
+            run_suite.parallel({'mod': ['mod.C.test']}, 2, 2, {})
+            cleanup.assert_called_once()
+            self.assertEqual(support.cleanup_errors, [])
+            self.assertEqual(run_suite.completion(0), dict(outcome='CANCELLED', exit_code=143, cleanup_confirmed=True))
+
 
 class ParallelRunner(IsolatedTest):
     def setUp(self):
