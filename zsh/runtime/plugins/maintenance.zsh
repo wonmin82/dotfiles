@@ -54,7 +54,7 @@ function __dotfiles_make_loader()
 	(( $#libraries )) || { __dotfiles_plugin_error 'Oh My Zsh lib has no library files.'; return 1; }
 	print -r -- "typeset -g _dotfiles_omz_root=${(qqqq)checkouts[$omz]}" >> "$lock/loader.zsh" || return $?
 	command zsh -dfn "$lock/loader.zsh" || return $?
-	command mv -f -- "$lock/loader.zsh" "$root/loader.zsh"
+	__dotfiles_owns_lock && command mv -f -- "$lock/loader.zsh" "$root/loader.zsh"
 }
 
 if (( $# != 4 )) || [[ $1 != (install|update) || $2 != /* || $2 == / ]]; then
@@ -70,11 +70,12 @@ root=$ZSHDATADIR/antidote
 manager=$root/manager
 lock=$root/maintenance.lock
 
-function __dotfiles_invalidate_completion()
-{
-	local prefix=$ZSHDATADIR/.zcompdump-dotfiles
-	command rm -f -- "$prefix".<->.<->(N) "$prefix".<->.<->.zwc(N)
-}
+builtin source "$config/../completion/cache.zsh" &&
+	builtin source "$config/../maintenance/lock.zsh" &&
+	builtin source "$config/../completion/maintenance.zsh" ||
+	{ __dotfiles_plugin_error 'Restore maintenance modules with the dotfiles installer.'; exit 1; }
+__dotfiles_cache_metadata && __dotfiles_cache_directory "$ZSHDATADIR" ||
+	{ __dotfiles_plugin_error "Unsafe data directory: ${(q)ZSHDATADIR}"; exit 1; }
 
 [[ -f $config/state.zsh && -r $config/state.zsh && -s $config/state.zsh ]] &&
 	builtin source "$config/state.zsh" &&
@@ -96,27 +97,48 @@ git_version=$(command git --version) &&
 	is-at-least 5.4.2 && is-at-least 2.29 "${${(z)git_version}[3]}" ||
 	{ __dotfiles_plugin_error 'Plugin maintenance requires Zsh 5.4.2+ and Git 2.29+ on PATH.'; exit 1; }
 
-umask 077
-[[ ! -L $root ]] && command mkdir -p -- "$root" && [[ -O $root ]] ||
-	{ __dotfiles_plugin_error "Cannot create plugin data directory: $root"; exit 1; }
-if ! command mkdir -- "$lock"; then
-	__dotfiles_plugin_error "Cannot acquire $lock. Check for an active plugin maintenance operation."
-	exit 1
-fi
-
-# Use the lock directory for staging so the final rename stays on one filesystem.
-invalidate_dump=0
-trap '
-	exit_status=$?
-	if (( invalidate_dump )); then
-		__dotfiles_invalidate_completion || exit_status=1
+function __dotfiles_finish_plugins()
+{
+	local -i primary=$1 cleanup=0
+	trap - EXIT
+	trap '' HUP INT TERM
+	if (( invalidate_dump )) && ! __dotfiles_invalidate_completion; then
+		print -ru2 -- 'Final completion cache invalidation failed.'
+		cleanup=1
 	fi
-	command rm -rf -- "$lock" || exit_status=1
-	exit "$exit_status"
-' EXIT
+	if __dotfiles_owns_lock; then
+		if ! command rm -f -- "$lock/loader.zsh" "$lock/bundle.zsh" ||
+				! command rm -rf -- "$lock/manager"; then
+			print -ru2 -- "Cannot clean plugin staging in ${(q)lock}."
+			cleanup=1
+		fi
+	fi
+	__dotfiles_release_lock || cleanup=1
+	if (( primary || cleanup )); then
+		if (( published )); then
+			print -ru2 -- 'The new plugin loader is already published.'
+		else
+			print -ru2 -- "Plugin maintenance failed during $phase before loader publication. Manager setup or plugin changes may remain."
+		fi
+		print -ru2 -- 'After resolving any lock conflict, run refresh-completions if needed.'
+		(( primary )) && exit "$primary"
+		exit 1
+	fi
+	print -r -- 'Plugin loader is ready. Start a new Zsh session to apply it.'
+	exit 0
+}
+
+typeset -a candidates
+lock_id=''
+invalidate_dump=0 published=0
+phase='cache preflight'
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+__dotfiles_acquire_lock || exit 1
+trap '__dotfiles_finish_plugins $?' EXIT
+__dotfiles_check_caches || exit 1
+phase='Antidote preparation'
 if [[ -e $root/loader.zsh || -L $root/loader.zsh ]]; then
 	[[ -f $root/loader.zsh && ! -L $root/loader.zsh ]] ||
 		{ __dotfiles_plugin_error "Invalid loader destination: $root/loader.zsh"; exit 1; }
@@ -144,7 +166,9 @@ zstyle ':antidote:snapshot:automatic' enabled no
 builtin source "$manager/antidote.zsh" && antidote --version >/dev/null ||
 	{ __dotfiles_plugin_error "Cannot initialize Antidote at $manager. See the Zsh guide for recovery."; exit 1; }
 
-__dotfiles_invalidate_completion || exit $?
+phase='initial cache invalidation'
+__dotfiles_invalidate_completion || exit 1
+phase='plugin update'
 invalidate_dump=1
 if [[ $operation == update ]]; then
 	antidote update || exit $?
@@ -152,5 +176,6 @@ if [[ $operation == update ]]; then
 	# command does not reload the parent's Antidote functions itself.
 	builtin source "$manager/antidote.zsh" || exit $?
 fi
+phase='bundle generation and loader publication'
 __dotfiles_make_loader || exit $?
-print -r -- 'Plugin loader is ready. Start a new Zsh session to apply it.'
+published=1

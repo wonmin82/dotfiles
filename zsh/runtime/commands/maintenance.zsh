@@ -294,18 +294,57 @@ if (( ! $+functions[update-mise] && ! $+aliases[update-mise] && ! $+galiases[upd
 	}
 fi
 
+# Keep interactive autoload paths out of both syntax checks and execution.
+function __dotfiles_check_maintenance()
+(
+	local runtime=${ZDOTDIR:-$HOME}/runtime script
+	local -a scripts=("$runtime/completion/maintenance.zsh" "$runtime/completion/cache.zsh"
+		"$runtime/maintenance/lock.zsh")
+	[[ $1 != plugins ]] || scripts=("$runtime/plugins/maintenance.zsh" "${scripts[@]}")
+	builtin typeset +x FPATH
+	for script in "${scripts[@]}"; do
+		if [[ ! -f $script || ! -r $script || ! -s $script ]]; then
+			print -ru2 -- "dotfiles: ${(q-)script} is missing, unreadable or empty. Restore it with the dotfiles installer."
+			return 1
+		fi
+		if ! \command \zsh -dfn "$script"; then
+			print -ru2 -- "dotfiles: could not validate syntax of ${(q-)script}. Restore it with the dotfiles installer."
+			return 1
+		fi
+	done
+)
+
+function __dotfiles_run_maintenance()
+(
+	local script=${ZDOTDIR:-$HOME}/runtime/$1/maintenance.zsh
+	shift
+	builtin typeset +x FPATH
+	\command \zsh -df "$script" "$@"
+)
+
+function __dotfiles_same_data()
+{
+	[[ -n ${_dotfiles_completion_data-} && $_dotfiles_completion_data == "${ZSHDATADIR-}" ]] && return 0
+	print -ru2 -- 'ZSHDATADIR changed or startup path unknown. Start a new Zsh session.'
+	return 1
+}
+
+function __dotfiles_plugin_preflight()
+{
+	__dotfiles_require_plugin_config && __dotfiles_same_data && __dotfiles_check_maintenance plugins
+}
+
 function update-user()
 {
 	if (( $# )); then
 		print -ru2 -- 'Usage: update-user'
 		return 2
 	fi
-	__dotfiles_require_plugin_config &&
-		__dotfiles_check_plugin_maintenance "${ZDOTDIR:-$HOME}/runtime/plugins/maintenance.zsh" || return $?
+	__dotfiles_plugin_preflight || return $?
 	if __dotfiles_manager_missing; then
 		print -ru2 -- 'update-user: Skipping plugins. Run install-plugins to set up Antidote.'
 	else
-		update-plugins || return $?
+		__dotfiles_plugin_command update || return $?
 	fi
 	if [[ -d $HOME/.vim_data/bundle ]] && (( $+commands[vim] )); then
 		command vim "+try | call DeinUpdate() | catch | echomsg v:exception | cquit | endtry" "+qall" || return $?
@@ -332,8 +371,7 @@ if [[ $_SYSENV_OS == macos || $_SYSENV_DIST == (ubuntu|synologydsm) ]]; then
 			print -ru2 -- 'Usage: update-system (no arguments). --greedy is macOS-only.'
 			return 2
 		fi
-		__dotfiles_require_plugin_config &&
-			__dotfiles_check_plugin_maintenance "${ZDOTDIR:-$HOME}/runtime/plugins/maintenance.zsh" || return $?
+		__dotfiles_plugin_preflight || return $?
 		# Only this invocation can establish continuity across a brew upgrade.
 		local -A mise_brew=()
 		if [[ $_SYSENV_OS == macos ]] && (( $+functions[__dotfiles_mise_before_brew] )); then

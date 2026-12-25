@@ -319,6 +319,7 @@ exec /bin/bash /src/tests/ubuntu-system.sh
         self.mock_command('cksum', "printf '%s\\n' '123 456'")
         script = '''
 ZSHDATADIR=$1
+builtin source "${2:h}/cache.zsh" && _dotfiles_cache_ready=1
 compinit() { print -r -- "$@"; compdef() { :; }; }
 builtin source "$2"
 '''

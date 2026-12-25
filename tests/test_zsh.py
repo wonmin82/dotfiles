@@ -395,7 +395,7 @@ path=("$fixture_path")
 readonly _SYSENV_OS=$1 _SYSENV_DIST=$2
 shift 2
 source "$ZDOTDIR/.zshrc"
-function update-plugins() {
+function __dotfiles_plugin_command() {
     print -r -- update-plugins
     if [[ $TEST_FAIL_STEP == update-plugins ]]; then return "$TEST_FAIL_STATUS"; fi
 }
@@ -2663,6 +2663,47 @@ __dotfiles_refresh_theme() {
         self.plugin_shell('install-plugins')
         self.assertTrue(target.is_file())
 
+    def test_plugin_cache_failure_boundaries(self):
+        self.mock_antidote()
+        cache = self.plugin_root.parent / '.zcompdump-dotfiles.4.5'
+        cache.parent.mkdir(exist_ok=True)
+        cache.write_text('keep')
+        unsafe = cache.with_suffix('.6')
+        unsafe.symlink_to(cache)
+        self.plugin_shell('install-plugins', 1)
+        manager = self.plugin_root / 'manager/antidote.zsh'
+        self.assertFalse(manager.exists())
+        unsafe.unlink()
+        fixture = Path(self.env['TEST_ANTIDOTE'])
+        original = fixture.read_text()
+        fixture.write_text('return 1\n')
+        self.plugin_shell('install-plugins', 1)
+        self.assertEqual(cache.read_text(), 'keep')
+        manager.write_text(original + '\ncommand ln -s "$HOME" "$ZSHDATADIR/.zcompdump-dotfiles.4.6"\n')
+        self.assertIn('initial cache invalidation', self.plugin_shell('install-plugins', 1).stderr)
+        self.assertEqual(cache.read_text(), 'keep')
+        self.assertFalse(self.plugin_loader.exists())
+        unsafe.unlink()
+        manager.write_text(original)
+        self.mock_command('rmdir', 'exit 1')
+        lock = self.plugin_root / 'maintenance.lock'
+        result = self.plugin_shell('install-plugins', 1)
+        self.assertIn('already published', result.stderr)
+        self.assertTrue(self.plugin_loader.is_file())
+        self.assertNotIn('loader is ready', result.stdout)
+        lock.rmdir()
+        for rc in (37, 130, 143):
+            manager.write_text(original.replace('update)\n', f'''update)
+            command ln -s "$HOME" "$ZSHDATADIR/.zcompdump-dotfiles.4.6"
+            return {rc}
+'''))
+            result = self.plugin_shell('update-plugins', rc)
+            self.assertIn('before loader publication', result.stderr)
+            self.assertIn('invalidation failed', result.stderr)
+            self.assertIn('Cannot release lock', result.stderr)
+            unsafe.unlink()
+            lock.rmdir()
+
     def test_plugin_maintenance_publication_activation_and_recovery(self):
         self.mock_antidote()
         shell = self.plugin_shell
@@ -4280,9 +4321,9 @@ unset MISE_DATA_DIR CARGO_HOME
 account_home=$HOME
 export TEST_FAIL_STEP=
 __dotfiles_require_plugin_config() { :; }
-__dotfiles_check_plugin_maintenance() { :; }
+__dotfiles_plugin_preflight() { :; }
 __dotfiles_manager_missing() { return 1; }
-update-plugins() { :; }
+__dotfiles_plugin_command() { :; }
 update-themes() { exit 67; }
 clean-system() { exit 68; }
 check() {
@@ -8771,9 +8812,9 @@ cp /bin/true "$ASDF_INSTALL_PATH/bin/{name}"''',
         config.write_text(f'[env]\n_.source = "{script}"\n[settings]\nminimum_release_age = "0d"\n')
         check = startup + r'''
 __dotfiles_require_plugin_config() { return 0; }
-__dotfiles_check_plugin_maintenance() { return 0; }
+__dotfiles_plugin_preflight() { return 0; }
 __dotfiles_manager_missing() { return 1; }
-update-plugins() { print plugins >> "$HOME/steps"; }
+__dotfiles_plugin_command() { print plugins >> "$HOME/steps"; }
 update-themes() { print themes >> "$HOME/steps"; }
 clean-system() { print cleanup >> "$HOME/steps"; }
 : >| "$HOME/steps"

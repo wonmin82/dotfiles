@@ -453,8 +453,8 @@ To restore the option suggestions for a command, run for example
   work. With maintenance stopped, move the damaged checkout to a unique
   backup location and run `install-plugins && exec zsh`. For an update error,
   inspect the reported checkout and fix the cause before retrying.
-- The `maintenance.lock` directory means a plugin maintenance command holds
-  the lock. If the command terminated abnormally, check that it and any
+- The `maintenance.lock` directory blocks plugin changes and cache refresh.
+  Its presence alone does not prove a process is active. If the command terminated abnormally, check that it and any
   Antidote or Git child processes have stopped. Move that directory to a
   unique backup location, then retry. A new shell can start while maintenance
   is running.
@@ -464,7 +464,14 @@ To restore the option suggestions for a command, run for example
   dumps and any matching `.zwc` files, then open a new interactive shell.
   Leave the old Antigen `.zcompdump` in place for rollback.
 
-A failed operation keeps the last published loader. The compatibility check
+Plugin maintenance validates caches under the lock before bootstrap. It
+preserves them if Antidote initialization fails, then rechecks and clears
+them immediately before plugin changes and again on exit. A failure before
+publication leaves the old loader in place. Manager installation, cache
+deletion or checkout changes can remain. A cleanup failure after publication
+leaves the new loader in place and reports failure.
+
+The compatibility check
 compares its format and declarations. Generation checks Antidote's result,
 Zsh syntax, and declared paths before publication. It also checks the tracked
 Ollama completion file and the tmux metrics source checkout when applicable.
