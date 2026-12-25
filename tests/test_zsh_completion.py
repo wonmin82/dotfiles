@@ -141,19 +141,24 @@ fi
         mapping = directory / '_example72'
         setup = 'fpath=("$1" $fpath)'
         mapping.write_text('#compdef old72\n')
-        self.shell('[[ $_comps[old72] == _example72 ]]', directory, before=setup)
-        self.assertTrue(self.completion_dumps())
-        mapping.write_text('#compdef new72\n')
+        # A second compinit may rebuild for host-specific audit reasons.
+        # Change the declaration while the original shell and dump are live.
         self.shell("""
-[[ $_comps[old72] == _example72 ]] || exit 10
+[[ $_comps[old72] == _example72 && -s $_dotfiles_completion_dump ]] || exit 10
+dump=$(<"$_dotfiles_completion_dump")
+[[ $dump == *old72* && $dump != *new72* ]] || exit 13
+print -r -- '#compdef new72' >| "$1/_example72" || exit 14
 compdef _files local72
 before=$(typeset -p fpath _comps widgets)
-verify-completions && refresh-completions --dry-run && refresh-completions || exit 11
+verify-completions && refresh-completions --dry-run || exit 11
+[[ $(<"$_dotfiles_completion_dump") == "$dump" && $_comps[old72] == _example72 ]] || exit 15
+refresh-completions || exit 16
 [[ $(typeset -p fpath _comps widgets) == "$before" ]] || exit 12
 refresh-completions
 """, directory, before=setup)
         self.assertFalse(self.completion_dumps())
         self.shell('[[ $_comps[new72] == _example72 && -z $_comps[old72] ]]', directory, before=setup)
+        self.assertTrue(self.completion_dumps())
 
     def refresh(self, script='refresh-completions', code=0):
         return self.shell(script, before='compinit() { compdef() { :; }; }', code=code)
