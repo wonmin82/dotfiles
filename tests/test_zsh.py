@@ -198,7 +198,7 @@ calls() { local -a lines=("${(@f)$(<$TEST_MISE_LOG)}"); print -r -- ${#${(M)line
 '''
 
 
-class ZshRegression(IsolatedTest):
+class ZshFixture(IsolatedTest):
     def setUp(self):
         super().setUp()
         self.zsh = self.require_command('zsh')
@@ -211,6 +211,83 @@ class ZshRegression(IsolatedTest):
         self.run_installer('zsh')
         self.shell_dir = self.home / '.zsh'
 
+    def isolate_startup(self, on_plugins='', *, loader=True):
+        self.plugin_root = self.home / '.zsh_data/antidote'
+        self.plugin_loader = self.plugin_root / 'loader.zsh'
+        if loader:
+            self.plugin_root.mkdir(parents=True)
+            omz = self.fixtures / 'omz'
+            (omz / 'lib').mkdir(parents=True)
+            self.env['TEST_OMZ_ROOT'] = str(omz)
+            fixture = self.fixtures / 'ordinary.zsh'
+            fixture.write_text('''
+(( $+functions[compdef] )) || return 90
+print -r -- plugins >> "$HOME/startup-trace"
+if __dotfiles_liquidprompt; then
+    print -r -- liquidprompt >> "$HOME/startup-trace"
+''' + on_plugins + '\nfi\n')
+            self.env['TEST_ORDINARY_PLUGIN'] = str(fixture)
+            result = self.run_command([self.zsh, '-dfc', '''
+source "$HOME/.zshenv"
+source "$ZDOTDIR/runtime/plugins/state.zsh"
+__dotfiles_plugins_metadata "$(<"$ZDOTDIR/runtime/plugins/bundles.zsh")"
+print -r -- "$REPLY"
+cat <<'LOADER'
+typeset -g _dotfiles_omz_root="$TEST_OMZ_ROOT"
+typeset -g _dotfiles_bundle_completion='fpath+=("$TEST_OMZ_ROOT/lib"); print -r -- paths >> "$HOME/startup-trace"'
+typeset -g _dotfiles_bundle_plugins='source "$TEST_ORDINARY_PLUGIN"'
+typeset -g _dotfiles_bundle_editor='print -rl -- autosuggestions highlighting >> "$HOME/startup-trace"'
+LOADER
+'''])
+            self.plugin_loader.write_text(result.stdout)
+        self.env['DISPLAY'] = ':fixture/ubuntu-linux-gnu'
+        # Keep the installed startup path but pin probes to disposable commands.
+        brew = self.shell_dir / 'runtime/integrations/homebrew.zsh'
+        brew.write_text(brew.read_text()
+                        .replace('/opt/homebrew', str(self.work / 'arm'))
+                        .replace('/usr/local', str(self.work / 'intel'))
+                        .replace('/usr/bin/uname -m', 'uname -m'))
+        # Detect the platform from TEST_SYSENV_OSTYPE, simulated macOS by
+        # default, and from fixture files instead of the host's /etc.
+        self.etc = self.fixtures / 'etc'
+        self.etc.mkdir(exist_ok=True)
+        self.env.setdefault('TEST_SYSENV_OSTYPE', 'darwin26.0')
+        self.redirect_fixture_paths('runtime/environment/platform.zsh', (
+            ('${OSTYPE:-$(uname -s 2>/dev/null)}', '${TEST_SYSENV_OSTYPE:-$OSTYPE}'),
+            ('/etc/os-release', f'{self.etc}/os-release'),
+            ('/etc/synoinfo.conf', f'{self.etc}/synoinfo.conf'),
+        ))
+        self.redirect_fixture_paths('runtime/completion/styles.zsh',
+                                    (('/etc/X11/rgb.txt', f'{self.etc}/X11/rgb.txt'),))
+
+    def redirect_fixture_paths(self, module, replacements):
+        path = self.shell_dir / module
+        text = path.read_text()
+        for old, new in replacements:
+            self.assertIn(old, text)
+            self.assertNotIn(' ', new)
+            text = text.replace(old, new)
+            self.assertIn(new, text)
+            self.assertNotIn(old, text.replace(new, ''))
+        path.write_text(text)
+
+    def interrupt_lock_creation(self):
+        self.mock_command('mkdir', """
+/bin/mkdir "$@"
+if [[ ${2-} == "$HOME/.zsh_data/antidote/maintenance.lock" ]]; then
+    kill -"$TEST_SIGNAL" "$PPID"
+fi
+""")
+
+    def completion_dumps(self):
+        return {dump.name: dump.read_bytes() for dump in self.plugin_root.parent.glob('.zcompdump-dotfiles.*')}
+
+    def startup_shell(self, script, *args, flags='-dfc', code=0):
+        # With -f, only the test script sources the installed startup files.
+        return self.run_command([self.zsh, flags, script, 'startup', *args], code=code)
+
+
+class ZshRegression(ZshFixture):
     def test_iterm2_apply_probes_python_before_the_helper(self):
         script = '''
 source "$HOME/.zsh/runtime/terminal/colors.zsh"
@@ -290,69 +367,6 @@ printf 'helper %s\n' "$3" >> "$HOME/python-calls"
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertEqual(result.stderr, '')
 
-    def isolate_startup(self, on_plugins='', *, loader=True):
-        self.plugin_root = self.home / '.zsh_data/antidote'
-        self.plugin_loader = self.plugin_root / 'loader.zsh'
-        if loader:
-            self.plugin_root.mkdir(parents=True)
-            omz = self.fixtures / 'omz'
-            (omz / 'lib').mkdir(parents=True)
-            self.env['TEST_OMZ_ROOT'] = str(omz)
-            fixture = self.fixtures / 'ordinary.zsh'
-            fixture.write_text('''
-(( $+functions[compdef] )) || return 90
-print -r -- plugins >> "$HOME/startup-trace"
-if __dotfiles_liquidprompt; then
-    print -r -- liquidprompt >> "$HOME/startup-trace"
-''' + on_plugins + '\nfi\n')
-            self.env['TEST_ORDINARY_PLUGIN'] = str(fixture)
-            result = self.run_command([self.zsh, '-dfc', '''
-source "$HOME/.zshenv"
-source "$ZDOTDIR/runtime/plugins/state.zsh"
-__dotfiles_plugins_metadata "$(<"$ZDOTDIR/runtime/plugins/bundles.zsh")"
-print -r -- "$REPLY"
-cat <<'LOADER'
-typeset -g _dotfiles_omz_root="$TEST_OMZ_ROOT"
-typeset -g _dotfiles_bundle_completion='fpath+=("$TEST_OMZ_ROOT/lib"); print -r -- paths >> "$HOME/startup-trace"'
-typeset -g _dotfiles_bundle_plugins='source "$TEST_ORDINARY_PLUGIN"'
-typeset -g _dotfiles_bundle_editor='print -rl -- autosuggestions highlighting >> "$HOME/startup-trace"'
-LOADER
-'''])
-            self.plugin_loader.write_text(result.stdout)
-        self.env['DISPLAY'] = ':fixture/ubuntu-linux-gnu'
-        # Keep the installed startup path but pin probes to disposable commands.
-        brew = self.shell_dir / 'runtime/integrations/homebrew.zsh'
-        brew.write_text(brew.read_text()
-                        .replace('/opt/homebrew', str(self.work / 'arm'))
-                        .replace('/usr/local', str(self.work / 'intel'))
-                        .replace('/usr/bin/uname -m', 'uname -m'))
-        # Detect the platform from TEST_SYSENV_OSTYPE, simulated macOS by
-        # default, and from fixture files instead of the host's /etc.
-        self.etc = self.fixtures / 'etc'
-        self.etc.mkdir(exist_ok=True)
-        self.env.setdefault('TEST_SYSENV_OSTYPE', 'darwin26.0')
-        self.redirect_fixture_paths('runtime/environment/platform.zsh', (
-            ('${OSTYPE:-$(uname -s 2>/dev/null)}', '${TEST_SYSENV_OSTYPE:-$OSTYPE}'),
-            ('/etc/os-release', f'{self.etc}/os-release'),
-            ('/etc/synoinfo.conf', f'{self.etc}/synoinfo.conf'),
-        ))
-        self.redirect_fixture_paths('runtime/completion/styles.zsh',
-                                    (('/etc/X11/rgb.txt', f'{self.etc}/X11/rgb.txt'),))
-
-    def redirect_fixture_paths(self, module, replacements):
-        path = self.shell_dir / module
-        text = path.read_text()
-        for old, new in replacements:
-            self.assertIn(old, text)
-            self.assertNotIn(' ', new)
-            text = text.replace(old, new)
-            self.assertIn(new, text)
-            self.assertNotIn(old, text.replace(new, ''))
-        path.write_text(text)
-
-    def completion_dumps(self):
-        return {dump.name: dump.read_bytes() for dump in self.plugin_root.parent.glob('.zcompdump-dotfiles.*')}
-
     def isolate_maintenance(self):
         self.isolate_startup()
         self.add_command('zsh')
@@ -395,17 +409,16 @@ path=("$fixture_path")
 readonly _SYSENV_OS=$1 _SYSENV_DIST=$2
 shift 2
 source "$ZDOTDIR/.zshrc"
-function update-plugins() {
+function __dotfiles_plugin_command() {
     print -r -- update-plugins
     if [[ $TEST_FAIL_STEP == update-plugins ]]; then return "$TEST_FAIL_STATUS"; fi
 }
 function command_not_found_handler() { print -ru2 -- "Unexpected command: $1"; return 127; }
-print -r -- fixture >| "$HOME/.wget-hsts"
+function clean-system() { print unexpected-cleanup; return 81; }
 exec 3>&1
 ''' + setup + '''
 "$@"
 call_status=$?
-[[ -e $HOME/.wget-hsts ]] || print -r -- 'clean-system'
 print -r -- "status $call_status"
 '''
         self.env.setdefault('TEST_FAIL_STEP', '')
@@ -416,10 +429,6 @@ print -r -- "status $call_status"
         self.assertNotIn('Unexpected command:', run.stderr)
         self.assertEqual(run.stdout.splitlines(), [*calls, f'status {code}'], run.stderr)
         return run.stderr
-
-    def startup_shell(self, script, *args, flags='-dfc', code=0):
-        # With -f, only the test script sources the installed startup files.
-        return self.run_command([self.zsh, flags, script, 'startup', *args], code=code)
 
     def user_paths(self):
         return [f'{self.home}/.local/bin', f'{self.home}/.local/go/bin']
@@ -500,7 +509,7 @@ attempt_command() {
                     calls = ['brew <update>', f'brew <outdated>{flag}', 'outdated-package',
                              f'brew <upgrade>{flag}', 'brew <cleanup>']
                     if command == 'update-system':
-                        calls += (*USER_UPDATE_CALLS, 'clean-system')
+                        calls += USER_UPDATE_CALLS
                     self.run_maintenance(command, *args, calls=calls)
 
     def test_macos_refresh_returns_brew_failure_and_stops(self):
@@ -524,7 +533,7 @@ attempt_command() {
             with self.subTest(command=command):
                 calls = ()
                 if command == 'update-system':
-                    calls = (*USER_UPDATE_CALLS, 'clean-system')
+                    calls = USER_UPDATE_CALLS
                 stderr = self.run_maintenance(command, calls=calls)
                 self.assertIn('Homebrew is unavailable', stderr)
         self.mock_brew().chmod(0o644)
@@ -557,27 +566,196 @@ attempt_command() {
                     calls = APT_REFRESH_CALLS if has_package_refresh else ()
                     if command == 'update-system':
                         calls += USER_UPDATE_CALLS
-                        if has_package_refresh:
-                            calls += ('clean-system',)
                     self.run_maintenance(command, platform=platform, calls=calls)
+
+    def test_aliases_and_removal_confirmation(self):
+        self.isolate_startup()
+        (self.home / "run-glances").write_text("glances\n")
+        self.mock_command('glances', 'echo "$*" >&2; exit 37')
+        for gls, expected in ((False, 'ls -hF -G'), (True, 'gls -hF --color=auto')):
+            if gls:
+                self.mock_command('gls', 'exit 99')
+            result = self.startup_shell("""
+fixture=$PATH
+source "$HOME/.zshenv"
+path=("$fixture")
+setopt rm_star_silent
+source "$ZDOTDIR/.zshrc"
+[[ ! -o rm_star_silent && $aliases[rm] == 'rm -i' ]] || exit 10
+print -rl -- "$aliases[ls]" "$aliases[l]" "$aliases[la]" "$aliases[ll]" "$aliases[lsa]" "$aliases[astyle]"
+source "$HOME/run-glances"
+""", flags='-dfic', code=37)
+            self.assertIn('--process-short-name --disable-plugins gpu', result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [
+                expected, 'ls -lah', 'ls -lAh', 'ls -lh', 'ls -lah',
+                'astyle --style=break --indent=force-tab=4 --unpad-paren --pad-header --pad-oper '
+                '--align-pointer=name --align-reference=name'])
+
+    def test_manpager_path_and_inherited_colors(self):
+        self.isolate_startup()
+        providers = ('Kervlo', 'global', 'project', 'shims', 'Homebrew', 'system')
+        for provider in providers:
+            directory = self.work / provider
+            directory.mkdir()
+            vim = directory / 'vim'
+            vim.write_text(f'#!/bin/sh\necho {provider} >> "$HOME/vim-log"\n')
+            vim.chmod(0o755)
+        self.env['PROVIDERS'] = str(self.work)
+        script = """
+fixture=$PATH
+source "$HOME/.zshenv"
+path=("$fixture")
+[[ -z $1 ]] || path=("$PROVIDERS/$1" $path)
+source "$ZDOTDIR/.zshrc"
+[[ ! -e $HOME/vim-log ]] || exit 10
+print -r -- "${MANPAGER-missing}|${GREP_COLOR-missing}|${GREP_COLORS-missing}"
+if [[ -n $1 && $2 == auto ]]; then
+    [[ ${(t)MANPAGER} == *export* ]] || exit 11
+    ${=MANPAGER}
+    path=("$PROVIDERS/$3" $path)
+    rehash
+    ${=MANPAGER}
+    path=("$fixture")
+    [[ -n $MANPAGER ]] || exit 12
+elif [[ $2 == auto ]]; then
+    path=("$PROVIDERS/global" $path)
+    (( ! ${+MANPAGER} )) || exit 13
+fi
+"""
+        for i, provider in enumerate(providers):
+            other = providers[i - 1]
+            run = self.startup_shell(script, provider, 'auto', other, flags='-dfic')
+            self.assertEqual(run.stdout.strip(), 'vim --not-a-term -M +MANPAGER -|missing|missing')
+            log = self.home / 'vim-log'
+            self.assertEqual(log.read_text().splitlines(), [provider, other])
+            log.unlink()
+        self.assertEqual(self.startup_shell(script, '', 'auto', flags='-dfic').stdout.strip(),
+                         'missing|missing|missing')
+        for pager in ('', '/custom/pager'):
+            self.env.update(MANPAGER=pager, GREP_COLOR='31', GREP_COLORS='ms=32')
+            for provider in ('', 'system'):
+                result = self.startup_shell(script, provider, 'explicit', flags='-dfic')
+                self.assertEqual(result.stdout.strip(), f'{pager}|31|ms=32')
+
+    def test_manpager_after_mise_before_uv(self):
+        self.isolate_startup()
+        self.mock_command('vim', 'exit 99')
+        self.mock_command('mise', 'exit 99')
+        variables = self.shell_dir / 'runtime/environment/variables.zsh'
+        variables.write_text(variables.read_text().replace('if (( ! ${+MANPAGER}',
+                             'print pager; if (( ! ${+MANPAGER}'))
+        integrations = self.shell_dir / 'runtime/integrations'
+        (integrations / 'uv.zsh').write_text('print "uv:$MANPAGER"\n')
+        for setup, expected in (('return 1', 'vim --not-a-term -M +MANPAGER -'),
+                                ('return 0', 'vim --not-a-term -M +MANPAGER -'),
+                                ('export MANPAGER=custom', 'custom')):
+            (integrations / 'mise.zsh').write_text('print mise\n' + setup + '\n')
+            run = self.run_command([self.zsh, '-dic', ':'])
+            self.assertEqual(run.stdout.splitlines(), ['mise', 'pager', 'uv:' + expected])
+
+    def test_destructive_arguments(self):
+        for name in ('docker', 'uname', 'sudo', 'dpkg'):
+            self.mock_command(name, 'echo "$0" >> "$HOME/calls"')
+        for command in ('clean-kernels', 'clean-docker-unused', 'clean-docker-all'):
+            for args in (('--help',), ('--dry-run',), ('--',), ('x',), ('',), ('x', 'y')):
+                result = self.startup_shell("""
+source "$HOME/.zshenv"
+path=("$1")
+shift
+_SYSENV_DIST=ubuntu
+source "$HOME/.zsh/runtime/commands/maintenance.zsh"
+source "$HOME/.zsh/runtime/commands/tools.zsh"
+vared() { print prompt >> "$HOME/calls"; }
+"$@"
+""", str(self.bin), command, *args, code=2)
+                self.assertEqual(result.stderr.splitlines(), [f'Usage: {command}'])
+                self.assertEqual(result.stdout, '')
+                self.assertFalse((self.home / 'calls').exists())
+
+        self.startup_shell("""
+source "$HOME/.zshenv"
+path=("$1")
+_SYSENV_DIST=ubuntu
+source "$HOME/.zsh/runtime/commands/maintenance.zsh"
+source "$HOME/.zsh/runtime/commands/tools.zsh"
+vared() { answer=y; }
+clean-kernels && clean-docker-unused && clean-docker-all
+""", str(self.bin))
+        calls = [Path(line).name for line in (self.home / 'calls').read_text().splitlines()]
+        self.assertEqual(calls.count('uname'), 1)
+        self.assertEqual(calls.count('dpkg'), 2)
+        self.assertEqual(calls.count('docker'), 3)
+        self.assertNotIn('sudo', calls)
+
+    def test_updates_preserve_data_and_optional_theme_status(self):
+        self.isolate_maintenance()
+        files = [self.home / name for name in ('.wget-hsts', '.xsession-errors.old')]
+        for item in files:
+            target = self.fixtures / item.name
+            target.write_text('keep')
+            item.symlink_to(target)
+        for flags in ('-dfic', '-dflic'):
+            self.startup_shell("""
+source "$HOME/.zshenv"
+readonly _SYSENV_OS=linux _SYSENV_DIST=ubuntu
+source "$ZDOTDIR/.zshrc"
+""", flags=flags)
+        for command in ('update-user', 'update-system'):
+            for rc in (0, 1, 37, 127, 128, 130, 143):
+                stderr = self.run_maintenance(
+                    command, platform=('linux', 'ubuntu'), code=rc if rc >= 128 else 0,
+                    setup=f'function update-themes() {{ return {rc}; }}',
+                    calls=(APT_REFRESH_CALLS if command == 'update-system' else ()) + USER_UPDATE_CALLS)
+                self.assertEqual(stderr.count('optional theme refresh failed'), int(0 < rc < 128))
+                for item in files:
+                    self.assertEqual(item.readlink(), self.fixtures / item.name)
+                    self.assertEqual(item.read_text(), 'keep')
+
+    def test_retired_names_preserve_user_commands(self):
+        names = ('btrfs-optimize', 'optimize-btrfs', 'vmware-tools-reconfigure',
+                 'reconfigure-vmware-tools', 'system-clean', 'clean-system')
+        for available in (False, True):
+            if available:
+                for name in (*names, 'btrfs'):
+                    self.mock_command(name, 'exit 99')
+            self.startup_shell("""
+source "$HOME/.zshenv"
+path=("$1")
+shift
+readonly _SYSENV_OS=linux _SYSENV_DIST=ubuntu
+load_commands() {
+    source "$HOME/.zsh/runtime/commands/maintenance.zsh"
+    source "$HOME/.zsh/runtime/commands/tools.zsh"
+}
+load_commands
+for name; do
+    (( ! $+functions[$name] && ! $+aliases[$name] )) || exit 10
+    functions[$name]='return 81'
+    alias "$name=user"
+done
+load_commands
+for name; do
+    [[ $aliases[$name] == user && $functions[$name] == *'return 81'* ]] || exit 11
+    [[ ! -x $path[1]/$name || $commands[$name] == $path[1]/$name ]] || exit 12
+done
+""", str(self.bin), *names)
 
     def test_optional_tool_names_and_user_aliases(self):
         script = """
 path=("$1")
-alias clean-docker-unused=user-unused clean-docker-all=user-all optimize-btrfs=user-btrfs
+alias clean-docker-unused=user-unused clean-docker-all=user-all
 source "$HOME/.zsh/runtime/commands/tools.zsh" || exit 1
-for name in clean-docker-unused clean-docker-all optimize-btrfs; do
+for name in clean-docker-unused clean-docker-all; do
     print -r -- "${+functions[$name]} ${aliases[$name]}"
 done
 """
         for available in (False, True):
             with self.subTest(available=available):
                 if available:
-                    for name in ('docker', 'btrfs'):
-                        self.mock_command(name, 'exit 99')
+                    self.mock_command('docker', 'exit 99')
                 result = self.run_command([self.zsh, '-dfc', script, 'tools', str(self.bin)])
                 self.assertEqual(result.stdout.splitlines(), [
-                    f'{int(available)} user-{name}' for name in ('unused', 'all', 'btrfs')])
+                    f'{int(available)} user-{name}' for name in ('unused', 'all')])
 
     def test_platform_detection_reads_ostype_and_os_release_only(self):
         self.isolate_maintenance()
@@ -605,7 +783,7 @@ print -r -- "$_SYSENV_OS|$_SYSENV_DIST|${(t)_SYSENV_OS}|${(t)_SYSENV_DIST}"
 print -r -- "${+_SYSENV_KERNEL}${+_SYSENV_MACH}${+_SYSENV_OSSTR}${+_SYSENV_DISTROBASEDON}${+_SYSENV_PSEUDONAME}${+SYSENV_PSEUDONAME}${+_SYSENV_REV}"
 print -r -- "${+functions[clean-packages]}${+functions[update-packages]}${+functions[clean-system]}${+functions[update-system]}${+functions[update-user]}${+functions[clean-kernels]}"
 '''
-        ubuntu, dsm, macos, generic = '111111', '000110', '111110', '000010'
+        ubuntu, dsm, macos, generic = '110111', '000110', '110110', '000010'
         # name, OSTYPE, os-release, DSM marker, Raspberry Pi marker, setup, OS, distribution, functions
         cases = (
             ('macOS', 'darwin26.0', 'ID=ubuntu', False, False, '', 'macos', '', macos),
@@ -664,7 +842,7 @@ print -r -- "${+functions[clean-packages]}${+functions[update-packages]}${+funct
         os_release.chmod(0o644)
 
         # Generic Linux, including Raspbian, keeps the user maintenance without
-        # aptitude or clean-system.
+        # aptitude.
         for dist in ('raspbian', 'debian', ''):
             with self.subTest(dist=dist):
                 self.run_maintenance('update-user', platform=('linux', dist), calls=USER_UPDATE_CALLS)
@@ -691,13 +869,10 @@ print -r -- "${+functions[clean-packages]}${+functions[update-packages]}${+funct
                          ('linux', 'synologydsm')):
             with self.subTest(platform=platform):
                 calls = USER_UPDATE_CALLS[1:]
-                # Generic Linux, including Raspbian, has no clean-system.
-                if platform[0] == 'macos' or platform[1] == 'ubuntu':
-                    calls += ('clean-system',)
                 stderr = self.run_maintenance('update-user', platform=platform, calls=calls)
                 self.assertIn('Run install-plugins', stderr)
         for command in ('install-plugins', 'update-user',
-                        'clean-system', 'clean-packages'):
+                        'clean-packages'):
             self.run_maintenance(command, '--invalid', code=2)
 
     def test_aptitude_upgrade_failures_propagate(self):
@@ -797,7 +972,7 @@ print -r -- "${+functions[clean-packages]}${+functions[update-packages]}${+funct
                 finally:
                     config.write_text(original)
         self.add_command('zsh')
-        diagnostic = self.run_maintenance('update-user', calls=(*USER_UPDATE_CALLS[1:], 'clean-system'))
+        diagnostic = self.run_maintenance('update-user', calls=USER_UPDATE_CALLS[1:])
         self.assertIn('Skipping plugins. Run install-plugins', diagnostic)
 
     def test_required_modules_preflight_and_fatal_source_failure(self):
@@ -1361,16 +1536,13 @@ done
 print
 '''
         expected = ('+append_history +share_history +extended_history -inc_append_history '
-                    '-inc_append_history_time +hist_ignore_all_dups +hist_save_no_dups {}hist_ignore_space ')
-        self.mock_command('atuin', '''
-[[ "$*" == 'init zsh' ]]
-printf '%s\\n' 'fixture_search() { :; }' 'zle -N atuin-search fixture_search'
-''')
+                    '-inc_append_history_time +hist_ignore_all_dups +hist_save_no_dups +hist_ignore_space ')
         # Dotfiles no longer sets HISTCONTROL and keeps an inherited value.
-        # A leading space is recorded unless hstr is installed.
         for name, environment, hstr, atuin in (
             ('default', {}, False, False),
             ('inherited HISTCONTROL', {'HISTCONTROL': 'ignoreboth'}, False, False),
+            ('hstr', {}, True, False),
+            ('Atuin', {}, False, True),
             ('hstr and Atuin', {}, True, True),
         ):
             with self.subTest(name=name):
@@ -1380,12 +1552,23 @@ printf '%s\\n' 'fixture_search() { :; }' 'zle -N atuin-search fixture_search'
                     self.mock_command('hstr', ':')
                 else:
                     (self.bin / 'hstr').unlink(missing_ok=True)
-                if not atuin:
+                if atuin:
+                    self.mock_command('atuin', '''
+[[ "$*" == 'init zsh' ]]
+printf '%s\\n' 'fixture_search() { :; }' 'zle -N atuin-search fixture_search'
+''')
+                else:
                     (self.bin / 'atuin').unlink(missing_ok=True)
-                result = self.run_command([self.zsh, '-dic', options])
+                result = self.run_command([self.zsh, '-dic', options + """
+bindkey '^R'
+print -r -- "${aliases[hh]-}|${HSTR_CONFIG-}|${(t)HISTFILE}"
+"""])
+                binding, settings = result.stdout.splitlines()[-2:]
+                self.assertEqual('atuin-search' in binding, atuin)
+                self.assertEqual('hstr' in binding, hstr and not atuin)
+                self.assertEqual(settings, 'hstr|hicolor,raw-history-view|scalar-export' if hstr else '||scalar')
                 control = f"{environment['HISTCONTROL']}|scalar-export" if environment else 'unset|'
-                self.assertEqual(result.stdout.splitlines(), [
-                    f'{history}|10000|10000|{control}', expected.format('+' if hstr else '-')])
+                self.assertEqual(result.stdout.splitlines()[:2], [f'{history}|10000|10000|{control}', expected])
         self.env.pop('HISTCONTROL', None)
         (self.bin / 'hstr').unlink(missing_ok=True)
         # A non-interactive shell leaves Zsh's defaults alone.
@@ -1394,7 +1577,27 @@ printf '%s\\n' 'fixture_search() { :; }' 'zle -N atuin-search fixture_search'
         self.assertEqual(result.stdout.splitlines()[1], default.stdout.splitlines()[1])
         self.assertIn('-share_history', default.stdout)
 
-        # Two interactive shells share commands through the history file.
+    def test_shared_history(self):
+        self.check_shared_history()
+
+    def test_shared_history_with_hstr(self):
+        self.mock_command('hstr', ':')
+        self.check_shared_history()
+
+    def check_shared_history(self):
+        self.isolate_startup()
+        history = self.plugin_root.parent / '.zsh_history'
+        history.write_text(': 1700000000:0;: earlier-entry\n')
+
+        def persisted():
+            lines = history.read_text().splitlines()
+            self.assertEqual(lines[0], ': 1700000000:0;: earlier-entry')
+            self.assertTrue(all(line.startswith(': ') and ';' in line for line in lines), lines)
+            self.assertEqual([line.split(';', 1)[1] for line in lines if line.endswith('-marker')],
+                             [': first-marker', ': second-marker'])
+            self.assertNotIn('space-marker', history.read_text())
+
+        self.addCleanup(persisted)  # Runs after the writers have stopped.
         writers = self.tmux_server('history', history=True)
         for session in ('first', 'second'):
             writers.start(session)
@@ -1403,19 +1606,20 @@ printf '%s\\n' 'fixture_search() { :; }' 'zle -N atuin-search fixture_search'
         def run(session, line):
             self.run_command(tmux + ['send-keys', '-t', session, 'C-u', line, 'Enter'])
 
-        run('first', ': shared-marker')
-        run('first', ' : space-marker')
-        run('first', ': shared-marker')
-        run('first', 'marker=shared; print -r -- "count-$(fc -ln 1 | grep -c "^: $marker-marker$")"')
-        self.tmux_wait(tmux, 'first', 'count-1')
-        run('second', '')
-        self.run_command(tmux + ['send-keys', '-t', 'second', 'Up'])
-        self.tmux_wait(tmux, 'second', 'marker=shared; print')
-        lines = history.read_text().splitlines()
-        self.assertEqual(lines[0], ': 1700000000:0;: earlier-entry')
-        self.assertTrue(all(line.startswith(': ') and ';' in line for line in lines), lines)
-        # Without hstr, a command with a leading space is recorded, with blanks reduced.
-        self.assertIn(': space-marker', [line.split(';', 1)[1] for line in lines])
+        for marker in ('first', 'second'):
+            if marker == 'second':
+                run('first', ' : space-marker')
+            run('first', f': {marker}-marker')
+            run('first', f'print ready-{marker}$((1+1))')
+            self.tmux_wait(tmux, 'first', f'ready-{marker}2')
+            self.assertIn(f';: {marker}-marker', history.read_text())
+            run('second', '')
+            run('second', f'm={marker}; fc -ln 1 | grep "^: $m-marker$"')
+            self.tmux_wait(tmux, 'second', f': {marker}-marker')
+        for session in ('first', 'second'):
+            run(session, 'm=space; print hidden-$(fc -ln 1 | grep -c "$m-marker")')
+            self.tmux_wait(tmux, session, 'hidden-0')
+        persisted()
 
     def test_prompt_selection_and_idle_titles(self):
         self.isolate_startup()
@@ -2486,7 +2690,7 @@ function __dotfiles_refresh_theme() {
         self.assertIn('Usage: refresh-ls-colors', self.run_maintenance('refresh-ls-colors', 'extra', code=2))
         self.run_maintenance('update-themes', 'lscolors', setup=setup, code=2)
         diagnostics = self.run_maintenance('update-user', setup=setup,
-                                            calls=(*USER_UPDATE_CALLS, *targets, 'clean-system'))
+                                            calls=(*USER_UPDATE_CALLS, *targets))
         self.assertIn('optional theme refresh failed', diagnostics)
         for status in ('130', '143'):
             with self.subTest(status=status):
@@ -2494,8 +2698,6 @@ function __dotfiles_refresh_theme() {
                 self.run_maintenance('update-user', setup=setup, code=int(status),
                                      calls=(*USER_UPDATE_CALLS, 'iterm2', 'atuin'))
         self.env['TEST_THEME_STATUS'] = '73'
-        self.run_maintenance('update-user', setup=setup + '\nfunction clean-system() { return 81; }\n',
-                             code=81, calls=(*USER_UPDATE_CALLS, *targets))
 
     def test_mc_refresh_uses_identical_helper_arguments_for_both_commands(self):
         self.isolate_maintenance()
@@ -2572,6 +2774,127 @@ __dotfiles_refresh_theme() {
         self.env['TEST_PLUGIN_FAILURE'] = ''
         self.plugin_shell('install-plugins')
         self.assertTrue(target.is_file())
+
+    def test_plugin_signal_after_lock_creation(self):
+        self.mock_antidote()
+        self.plugin_root.mkdir(parents=True)
+        self.plugin_loader.write_text('# previous loader\n')
+        cache = self.plugin_root.parent / '.zcompdump-dotfiles.4.5'
+        cache.write_text('keep')
+        self.interrupt_lock_creation()
+        lock = self.plugin_root / 'maintenance.lock'
+        for command, signal, rc in (('install-plugins', 'TERM', 143), ('update-plugins', 'INT', 130)):
+            with self.subTest(command=command):
+                if command == 'update-plugins':
+                    (self.plugin_root / 'manager').mkdir()
+                self.env['TEST_SIGNAL'] = signal
+                self.plugin_shell(command, rc)
+                self.assertFalse((self.home / 'maintenance-trace').exists())
+                self.assertEqual(self.plugin_loader.read_text(), '# previous loader\n')
+                self.assertEqual(cache.read_text(), 'keep')
+                try:
+                    self.assertFalse(lock.exists())
+                finally:
+                    if lock.is_dir():
+                        lock.rmdir()
+
+    def test_plugin_loader_publication_signals(self):
+        self.mock_antidote()
+        self.plugin_shell('install-plugins')
+        self.mock_command('mv', """
+if [[ ${1-} != -f || ${4-} != "$HOME/.zsh_data/antidote/loader.zsh" ]]; then
+    exec /bin/mv "$@"
+fi
+[[ -s $3 ]]
+if [[ $TEST_PHASE == before ]]; then
+    kill -TERM "$PPID"
+    exit 37
+fi
+/bin/mv "$@"
+case $TEST_PHASE in
+    unknown) /bin/mv "$4" "$HOME/aside"; exit 37 ;;
+    cleanup) ln -s missing "$HOME/.zsh_data/.zcompdump-dotfiles.7.8"
+             touch "$HOME/.zsh_data/antidote/maintenance.lock/user" ;;
+esac
+kill -"$TEST_SIGNAL" "$PPID"
+""")
+        self.mock_command('rmdir', """
+if [[ $TEST_PHASE == cleanup ]]; then
+    kill -HUP "$PPID"
+    echo attempted >> "$HOME/releases"
+fi
+exec /bin/rmdir "$@"
+""")
+        lock = self.plugin_root / 'maintenance.lock'
+        for phase, signal, rc in (('before', 'TERM', 143), ('after', 'HUP', 129),
+                                  ('after', 'INT', 130), ('after', 'TERM', 143),
+                                  ('unknown', '', 37), ('cleanup', 'TERM', 143)):
+            with self.subTest(phase=phase, signal=signal):
+                self.env.update(TEST_PHASE=phase, TEST_SIGNAL=signal)
+                self.plugin_loader.write_text('# previous loader\n')
+                old = self.plugin_loader.stat()
+                result = self.plugin_shell('update-plugins', rc)
+                self.assertNotIn('loader is ready', result.stdout)
+                self.assertEqual(lock.exists(), phase == 'cleanup')
+                if phase == 'before':
+                    self.assertTrue(os.path.samestat(old, self.plugin_loader.stat()))
+                    self.assertEqual(self.plugin_loader.read_text(), '# previous loader\n')
+                    self.assertIn('before loader publication', result.stderr)
+                elif phase == 'unknown':
+                    self.assertTrue((self.home / 'aside').exists())
+                    self.assertIn('Cannot confirm loader publication', result.stderr)
+                    self.assertNotIn('before loader publication', result.stderr)
+                else:
+                    self.assertFalse(os.path.samestat(old, self.plugin_loader.stat()))
+                    self.assertIn('# dotfiles loader', self.plugin_loader.read_text())
+                    self.assertIn('already published', result.stderr)
+                    self.assertNotIn('before loader publication', result.stderr)
+                    if phase == 'cleanup':
+                        self.assertIn('invalidation failed', result.stderr)
+                        self.assertIn('Cannot release lock', result.stderr)
+                        self.assertTrue((lock / 'user').exists())
+                        self.assertEqual((self.home / 'releases').read_text().splitlines(), ['attempted'])
+
+    def test_plugin_cache_failure_boundaries(self):
+        self.mock_antidote()
+        cache = self.plugin_root.parent / '.zcompdump-dotfiles.4.5'
+        cache.parent.mkdir(exist_ok=True)
+        cache.write_text('keep')
+        unsafe = cache.with_suffix('.6')
+        unsafe.symlink_to(cache)
+        self.plugin_shell('install-plugins', 1)
+        manager = self.plugin_root / 'manager/antidote.zsh'
+        self.assertFalse(manager.exists())
+        unsafe.unlink()
+        fixture = Path(self.env['TEST_ANTIDOTE'])
+        original = fixture.read_text()
+        fixture.write_text('return 1\n')
+        self.plugin_shell('install-plugins', 1)
+        self.assertEqual(cache.read_text(), 'keep')
+        manager.write_text(original + '\ncommand ln -s "$HOME" "$ZSHDATADIR/.zcompdump-dotfiles.4.6"\n')
+        self.assertIn('initial cache invalidation', self.plugin_shell('install-plugins', 1).stderr)
+        self.assertEqual(cache.read_text(), 'keep')
+        self.assertFalse(self.plugin_loader.exists())
+        unsafe.unlink()
+        manager.write_text(original)
+        self.mock_command('rmdir', 'exit 1')
+        lock = self.plugin_root / 'maintenance.lock'
+        result = self.plugin_shell('install-plugins', 1)
+        self.assertIn('already published', result.stderr)
+        self.assertTrue(self.plugin_loader.is_file())
+        self.assertNotIn('loader is ready', result.stdout)
+        lock.rmdir()
+        for rc in (37, 130, 143):
+            manager.write_text(original.replace('update)\n', f'''update)
+            command ln -s "$HOME" "$ZSHDATADIR/.zcompdump-dotfiles.4.6"
+            return {rc}
+'''))
+            result = self.plugin_shell('update-plugins', rc)
+            self.assertIn('before loader publication', result.stderr)
+            self.assertIn('invalidation failed', result.stderr)
+            self.assertIn('Cannot release lock', result.stderr)
+            unsafe.unlink()
+            lock.rmdir()
 
     def test_plugin_maintenance_publication_activation_and_recovery(self):
         self.mock_antidote()
@@ -4051,14 +4374,14 @@ update-mise() { exit 99; }
         brew = ('brew <update>', 'brew <outdated> <--greedy>', 'outdated-package',
                 'brew <upgrade> <--greedy>', 'brew <cleanup>')
         stages = (*USER_UPDATE_CALLS, 'step')
-        success = (*stages, 'upgrade <upgrade --global>', 'themes', 'clean-system')
+        success = (*stages, 'upgrade <upgrade --global>', 'themes')
         self.run_maintenance('update-system', '--greedy', setup=setup, calls=(*brew, *success))
         for dist in ('ubuntu', 'debian', 'synologydsm'):
             self.run_maintenance('update-user', setup=setup, platform=('linux', dist),
-                                 calls=success if dist == 'ubuntu' else success[:-1])
+                                 calls=success)
         for rc in (37, 130, 143):
             (self.home / 'result').write_text(str(rc))
-            self.run_maintenance('update-user', setup=setup, calls=success[:-2], code=rc)
+            self.run_maintenance('update-user', setup=setup, calls=success[:-1], code=rc)
         self.env.update(TEST_FAIL_STEP='vim', TEST_FAIL_STATUS='55')
         self.run_maintenance('update-user', setup=setup, calls=USER_UPDATE_CALLS, code=55)
         self.assertEqual(self.mise_calls('prune'), [])
@@ -4190,9 +4513,9 @@ unset MISE_DATA_DIR CARGO_HOME
 account_home=$HOME
 export TEST_FAIL_STEP=
 __dotfiles_require_plugin_config() { :; }
-__dotfiles_check_plugin_maintenance() { :; }
+__dotfiles_plugin_preflight() { :; }
 __dotfiles_manager_missing() { return 1; }
-update-plugins() { :; }
+__dotfiles_plugin_command() { :; }
 update-themes() { exit 67; }
 clean-system() { exit 68; }
 check() {
@@ -4257,7 +4580,7 @@ update-themes() { [[ $before == "$functions[mise]$functions[_mise_hook]" ]] || e
                     link.unlink(missing_ok=True)
                     link.symlink_to(old)
                     self.env.update(PIN=pin, REMOVE=remove, PACKAGE_STATUS=str(status))
-                    calls = () if status else (*USER_UPDATE_CALLS, 'new <upgrade --global>', 'clean-system')
+                    calls = () if status else (*USER_UPDATE_CALLS, 'new <upgrade --global>')
                     diagnostic = self.run_maintenance('update-system', setup=setup, calls=calls, code=status)
                     self.assertEqual(diagnostic.count('Homebrew replaced mise'), int(pin != 'stable'), diagnostic)
         self.assertEqual([x for x in self.mise_calls() if x.startswith('native')],
@@ -4279,7 +4602,7 @@ update-themes() { [[ $before == "$functions[mise]$functions[_mise_hook]" ]] || e
             link.symlink_to(old)
             self.env.update(OLD_FILE=str(old), NEW_FILE=str(new), REMOVE='no')
             diagnostic = self.run_maintenance('update-system', setup=setup,
-                                              calls=(*USER_UPDATE_CALLS, 'upgrade <upgrade --global>', 'clean-system'))
+                                              calls=(*USER_UPDATE_CALLS, 'upgrade <upgrade --global>'))
             self.assertEqual(diagnostic.count('Homebrew replaced mise'), 1)
         expected = ['native <--version>', 'native <upgrade> <--global>']
         unsafe = self.mise_copy(repo / "Cellar/mise/4/bin/mise")
@@ -4297,14 +4620,12 @@ update-themes() { [[ $before == "$functions[mise]$functions[_mise_hook]" ]] || e
         self.env['NEW_FILE'] = str(new)
         interrupted = setup + r'''
 update-themes() { print themes >&3; [[ $TEST_FAIL_STEP != themes ]] || return "$TEST_FAIL_STATUS"; }
-clean-system() { print cleanup; [[ $TEST_FAIL_STEP != cleanup ]] || return "$TEST_FAIL_STATUS"; }
 '''
         for rc in (37, 130, 143):
             for stage, calls in (
                 ('package', ()), ('update-plugins', USER_UPDATE_CALLS[:1]), ('vim', USER_UPDATE_CALLS),
                 ('upgrade', (*USER_UPDATE_CALLS, 'upgrade <upgrade --global>')),
                 ('themes', (*USER_UPDATE_CALLS, 'upgrade <upgrade --global>', 'themes')),
-                ('cleanup', (*USER_UPDATE_CALLS, 'upgrade <upgrade --global>', 'themes', 'cleanup')),
             ):
                 with self.subTest(stage=stage, rc=rc):
                     link.unlink()
@@ -4314,14 +4635,12 @@ clean-system() { print cleanup; [[ $TEST_FAIL_STEP != cleanup ]] || return "$TES
                     (self.home / 'result').write_text(str(rc if stage == 'upgrade' else 0))
                     offset = len(self.mise_calls())
                     optional = stage == 'themes' and rc == 37
-                    if optional:
-                        calls += ('cleanup',)
                     diagnostic = self.run_maintenance('update-system', setup=interrupted, calls=calls,
                                                       code=0 if optional else rc)
                     self.assertEqual(diagnostic.count('optional theme refresh failed'), int(optional))
                     self.assertEqual(diagnostic.count('Homebrew replaced mise'), 1, diagnostic)
                     self.assertEqual([x for x in self.mise_calls()[offset:] if x.startswith('native')],
-                                     expected if stage in ('upgrade', 'themes', 'cleanup') else [])
+                                     expected if stage in ('upgrade', 'themes') else [])
 
 
     def test_clean_mise_preserves_hook_state_and_native_status(self):
@@ -8685,9 +9004,9 @@ cp /bin/true "$ASDF_INSTALL_PATH/bin/{name}"''',
         config.write_text(f'[env]\n_.source = "{script}"\n[settings]\nminimum_release_age = "0d"\n')
         check = startup + r'''
 __dotfiles_require_plugin_config() { return 0; }
-__dotfiles_check_plugin_maintenance() { return 0; }
+__dotfiles_plugin_preflight() { return 0; }
 __dotfiles_manager_missing() { return 1; }
-update-plugins() { print plugins >> "$HOME/steps"; }
+__dotfiles_plugin_command() { print plugins >> "$HOME/steps"; }
 update-themes() { print themes >> "$HOME/steps"; }
 clean-system() { print cleanup >> "$HOME/steps"; }
 : >| "$HOME/steps"
@@ -8712,7 +9031,7 @@ exit "$rc"
                     self.assertEqual((home / 'sourced').exists(), not setting, result.stdout)
                     steps = []
                     if command == 'update-user':
-                        steps = ['plugins'] if setting else ['plugins', 'themes', 'cleanup']
+                        steps = ['plugins'] if setting else ['plugins', 'themes']
                     self.assertEqual((home / 'steps').read_text().splitlines(), steps, result.stdout)
                     if setting:
                         self.assertNotIn(f'execve("{mise}"', after)

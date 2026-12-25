@@ -17,7 +17,7 @@ import unittest
 import support
 
 QUICK_GROUPS = ('test_cli', 'test_install_engine', 'test_manifests', 'test_backup', 'test_safety', 'test_app_configs')
-RUNTIME_GROUPS = ('test_vim', 'test_zsh', 'test_tmux', 'test_themes')
+RUNTIME_GROUPS = ('test_vim', 'test_zsh', 'test_zsh_completion', 'test_tmux', 'test_themes')
 NATIVE = 'test_platforms.NativeInstallers.test_'
 NATIVE_MISE_CLEAN = 'test_zsh.ZshRegression.test_mise_native_clean_preview_preserves_due_removals'
 NATIVE_MISE_GLOBAL = 'test_zsh.MiseGlobal.test_native_upgrade'

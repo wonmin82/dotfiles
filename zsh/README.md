@@ -19,7 +19,8 @@ and places `~/.zshenv` last.
 | `keymaps/` | `~/.zsh/.zkbd/` outside macOS |
 
 The modules cover environment, plugins, completion, terminal, shell,
-integrations and commands. Interactive Zsh loads them in a fixed order.
+integrations, maintenance and commands. Interactive startup uses a fixed
+order and defers maintenance scripts until a command needs them.
 History, completion dumps and Antidote data remain in `~/.zsh_data/`.
 
 The installer checks Liquidprompt, Atuin and bat destinations against the
@@ -442,6 +443,42 @@ names use `/etc/X11/rgb.txt` when it exists and otherwise Zsh's own search.
 To restore the option suggestions for a command, run for example
 `compdef _gnu_generic nproc` in the shell.
 
+### Inspect and refresh completion caches
+
+```zsh
+show-completion-status
+verify-completions
+refresh-completions --dry-run
+refresh-completions
+```
+
+The first three invocations are read-only. Status distinguishes initialization,
+the startup cache choice and the selected dump's current presence. Successful
+initialization can leave no dump. The fpath count is live. Verification checks
+initialization, lock conflicts and cache safety. It accepts uncached startup
+and missing caches. Storage problems and orphaned compiled files can produce
+warnings. It does not run completions, audit fpath or check freshness. A
+changed `#compdef` can leave stale registrations even after verification passes.
+
+Preview estimates paths and counts without testing writes. Refresh checks
+again under the shared lock, then removes only direct children matching
+`.zcompdump-dotfiles.<digits>.<digits>` and their `.zwc` variants, including
+orphans and other search paths. It leaves plain `.zcompdump`, plugin caches,
+checkouts and the current shell's registrations alone. Open a **new interactive
+shell** for normal regeneration. No Git or Antidote installation is needed.
+
+Use an absolute, non-root data directory. Keep it, the lock parent and cache
+files user-owned, accessible and free of group or other write permission.
+Final symlinks, nonregular cache files and multiple hard links block deletion.
+If `ZSHDATADIR` changed, start a new shell. Deletion is not atomic across files.
+ACLs and concurrent changes can defeat a preview. Inspect reported paths and
+locks after errors, resolve the cause, then preview and retry. Restore damaged
+modules together using the installer and restart Zsh.
+
+Each command accepts `--help` alone. Status 0 means success (including warnings),
+1 means failure or an incomplete query, and 2 means invalid arguments.
+HUP, INT and TERM return 129, 130 and 143 respectively.
+
 ### Recover a loader, checkout, or completion dump
 
 - The managed area is `$ZSHDATADIR/antidote`. It contains the Git checkout
@@ -453,18 +490,20 @@ To restore the option suggestions for a command, run for example
   work. With maintenance stopped, move the damaged checkout to a unique
   backup location and run `install-plugins && exec zsh`. For an update error,
   inspect the reported checkout and fix the cause before retrying.
-- The `maintenance.lock` directory means a plugin maintenance command holds
-  the lock. If the command terminated abnormally, check that it and any
+- The `maintenance.lock` directory blocks plugin changes and cache refresh.
+  Its presence alone does not prove a process is active. If the command terminated abnormally, check that it and any
   Antidote or Git child processes have stopped. Move that directory to a
   unique backup location, then retry. A new shell can start while maintenance
   is running.
-- To rebuild completion manually, wait for plugin maintenance to finish.
-  Dotfiles names its dumps `.zcompdump-dotfiles.<checksum>.<size>` under
-  `$ZSHDATADIR`, using the active completion search path. Remove just these
-  dumps and any matching `.zwc` files, then open a new interactive shell.
-  Leave the old Antigen `.zcompdump` in place for rollback.
 
-A failed operation keeps the last published loader. The compatibility check
+Plugin maintenance validates caches under the lock before bootstrap. It
+preserves them if Antidote initialization fails, then rechecks and clears
+them immediately before plugin changes and again on exit. A failure before
+publication leaves the old loader in place. Manager installation, cache
+deletion or checkout changes can remain. A cleanup failure after publication
+leaves the new loader in place and reports failure.
+
+The compatibility check
 compares its format and declarations. Generation checks Antidote's result,
 Zsh syntax, and declared paths before publication. It also checks the tracked
 Ollama completion file and the tmux metrics source checkout when applicable.
@@ -509,11 +548,8 @@ update-system --greedy && exec zsh  # macOS
 | `kernel-cleanup` | `clean-kernels` | Ubuntu |
 | `docker-clean-unused` | `clean-docker-unused` | When Docker is available |
 | `docker-clean-all` | `clean-docker-all` | When Docker is available |
-| `btrfs-optimize` | `optimize-btrfs` | When btrfs is available |
 | `mise-status` | `show-mise-status` | When the mise integration loads and the name is available |
 | `iterm2-apply-colors` | `apply-iterm2-colors` | macOS |
-| `vmware-tools-reconfigure` | `reconfigure-vmware-tools` | When `/usr/bin/vmware-config-tools.pl` exists |
-| `system-clean` | `clean-system` | macOS, Ubuntu |
 | `package-cleanup` | `clean-packages` | macOS, Ubuntu |
 | | `install-plugins` | All supported Zsh platforms |
 | | `update-plugins` | All supported Zsh platforms |
@@ -542,11 +578,21 @@ GNOME Terminal `TERM` fix and the Ubuntu MC wrapper. `ID_LIKE` and Debian
 ancestry do not count. Debian, Ubuntu derivatives that set their own `ID`,
 Raspberry Pi OS and other distributions use the generic Linux behavior:
 `update-user`, plugin maintenance, completion, mise and Kervlo as usual, but
-no package, system cleanup or aggregate update commands. Dotfiles no longer
+no package or aggregate update commands. Dotfiles no longer
 supports Raspbian specifically. It ignores `/etc/rpi-issue`, and Raspbian lost
-`clean-packages`, `update-packages`, `clean-system`, `update-system` and the
+`clean-packages`, `update-packages`, `update-system` and the
 distribution MC wrapper. Run `apt` or `aptitude` directly there. Your own
 functions and aliases are unaffected.
+
+`clean-kernels`, `clean-docker-unused` and `clean-docker-all` accept no arguments.
+Even `--dry-run` and `--help` return 2 before queries or prompts. Without
+arguments, kernel deletion and Docker pruning (including volumes) still apply.
+
+Remove calls to retired `optimize-btrfs` and `reconfigure-vmware-tools`
+(also formerly `btrfs-optimize` and `vmware-tools-reconfigure`) from scripts.
+Remove `clean-system` (formerly `system-clean`) calls too. Startup and updates
+leave `~/.wget-hsts` and `~/.xsession-errors.old` alone.
+Existing sessions can retain these functions until you start a new shell.
 
 `_SYSENV_OS` and `_SYSENV_DIST` keep their values and are read-only. To
 override the detection, set both read-only before `.zshrc`, for example
@@ -557,15 +603,14 @@ the misspelled read-only `SYSENV_PSEUDONAME`. Local configuration that read
 them now sees them unset; use `$OSTYPE`, `uname -r` or `uname -m` instead.
 
 `update-user` updates Antidote and its plugins (including LS_COLORS), updates Vim
-plugins, updates standard global mise requests, calls `update-themes` once,
-and runs local cleanup where supported.
-Theme refresh failures are reported and cleanup continues unless the command
-was interrupted. [Theme commands and lifecycle](../docs/themes.md)
+plugins, updates standard global mise requests and finally calls `update-themes`.
+Required failures stop the sequence. Theme statuses 1–127 warn and return success.
+Statuses 128 and higher propagate. [Theme commands and lifecycle](../docs/themes.md)
 
 If Antidote has never been installed, it prints installation guidance and continues. Plugin management
 checks the configuration files and parses its maintenance script with clean Zsh
 before any update. A failed check stops `update-system` before package updates
-and `update-user` before the plugin check, Vim updates or cleanup. With valid
+and `update-user` before the plugin check, Vim or mise updates. With valid
 configuration, `update-system` runs the supported package update before the
 user updates. DSM runs only the user updates.
 
@@ -643,8 +688,8 @@ and proxy settings are not copied. Review native warnings even on status 0.
   Changing directories alone may leave an export in place.
 - Absence returns 1 directly and skips only the aggregate step. After
   installing mise, start a fresh session. Verification failures return 1.
-  Native failures and interruptions stop the aggregate before themes
-  and cleanup. Completed steps are not rolled back.
+  Native failures and interruptions stop the aggregate before themes.
+  Completed steps are not rolled back.
 - During explicit updates the verified Homebrew repository Cellar takes
   precedence over the prefix Cellar, including on Intel Macs. After replacement, a shell pinned to the old Cellar file needs
   a new session even if that file still exists. A verified replacement can
@@ -797,11 +842,25 @@ open shells read it, and `append_history` appends on exit instead of
 replacing the file. `inc_append_history` and `inc_append_history_time` are
 turned off, because `share_history` already writes each command. Duplicates
 are removed from the list and not saved, blanks are reduced, and history
-expansion is verified before it runs. Without `hstr`, a command that starts
-with a space is recorded; with `hstr`, it is not. Dotfiles no longer sets the
+expansion is verified before it runs. With or without hstr, a leading ASCII
+space excludes a command from persistent and shared Zsh history. It can
+briefly appear locally until the next command. Atuin has separate storage
+and filters. Neither store is purged. Use secure prompts for secrets.
+Dotfiles no longer sets the
 Bash variable `HISTCONTROL`, which Zsh ignores, and keeps a value that you
 inherit. The existing history file, Atuin's database and hstr are unchanged.
 Non-interactive shells do not read `.zshrc` and keep Zsh's defaults.
+
+## Manual pages and grep colors
+
+After mise initialization and before uv, interactive startup sets
+`MANPAGER="vim --not-a-term -M +MANPAGER -"` only if unset and Vim is on
+PATH. An empty or custom value is preserved. When man starts Vim, its PATH
+can select a different executable after Kervlo activation or a mise project
+change. Global and project installs, shims, Homebrew and system Vim follow
+the same PATH order. Use trusted directories or set an explicit path. A shim
+can fail or an older Vim may lack the options. Later PATH changes neither
+set nor clear MANPAGER. Inherited GREP_COLOR and GREP_COLORS are preserved.
 
 ## Startup directory check
 

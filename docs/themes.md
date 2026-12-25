@@ -75,9 +75,9 @@ executable on PATH or select an existing direct installation.
 The commands run in interactive Dotfiles Zsh. Standalone updates report updated,
 unchanged, skipped or failed targets. A failed refresh returns a nonzero status
 even when a previous copy still works. `update-user` refreshes themes after the
-Zsh plugin, Vim and global mise steps and before local cleanup. `update-system` reaches the same
+Zsh plugin, Vim and global mise steps. `update-system` reaches the same
 step through `update-user`. Optional failures are reported on stderr and
-cleanup continues. Interruptions and failures in required work retain their
+the update succeeds. Interruptions and failures in required work retain their
 failure status.
 
 Explicit refresh checks the target first, then searches the current PATH

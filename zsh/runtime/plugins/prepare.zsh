@@ -25,7 +25,6 @@ function __dotfiles_require_plugin_config()
 	done
 	if (( $+functions[install-plugins] && $+functions[update-plugins] &&
 		  $+functions[__dotfiles_manager_missing] && $+functions[__dotfiles_plugin_command] &&
-		  $+functions[__dotfiles_check_plugin_maintenance] &&
 		  $+functions[__dotfiles_bundles] && $+functions[__dotfiles_add_bundles] &&
 		  $+functions[__dotfiles_read_loader] && $+functions[__dotfiles_plugins_metadata] )); then
 		return 0
