@@ -803,8 +803,11 @@ open shells read it, and `append_history` appends on exit instead of
 replacing the file. `inc_append_history` and `inc_append_history_time` are
 turned off, because `share_history` already writes each command. Duplicates
 are removed from the list and not saved, blanks are reduced, and history
-expansion is verified before it runs. Without `hstr`, a command that starts
-with a space is recorded; with `hstr`, it is not. Dotfiles no longer sets the
+expansion is verified before it runs. With or without hstr, a leading ASCII
+space excludes a command from persistent and shared Zsh history. It can
+briefly appear locally until the next command. Atuin has separate storage
+and filters. Neither store is purged. Use secure prompts for secrets.
+Dotfiles no longer sets the
 Bash variable `HISTCONTROL`, which Zsh ignores, and keeps a value that you
 inherit. The existing history file, Atuin's database and hstr are unchanged.
 Non-interactive shells do not read `.zshrc` and keep Zsh's defaults.

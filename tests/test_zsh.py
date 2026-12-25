@@ -1424,16 +1424,13 @@ done
 print
 '''
         expected = ('+append_history +share_history +extended_history -inc_append_history '
-                    '-inc_append_history_time +hist_ignore_all_dups +hist_save_no_dups {}hist_ignore_space ')
-        self.mock_command('atuin', '''
-[[ "$*" == 'init zsh' ]]
-printf '%s\\n' 'fixture_search() { :; }' 'zle -N atuin-search fixture_search'
-''')
+                    '-inc_append_history_time +hist_ignore_all_dups +hist_save_no_dups +hist_ignore_space ')
         # Dotfiles no longer sets HISTCONTROL and keeps an inherited value.
-        # A leading space is recorded unless hstr is installed.
         for name, environment, hstr, atuin in (
             ('default', {}, False, False),
             ('inherited HISTCONTROL', {'HISTCONTROL': 'ignoreboth'}, False, False),
+            ('hstr', {}, True, False),
+            ('Atuin', {}, False, True),
             ('hstr and Atuin', {}, True, True),
         ):
             with self.subTest(name=name):
@@ -1443,12 +1440,23 @@ printf '%s\\n' 'fixture_search() { :; }' 'zle -N atuin-search fixture_search'
                     self.mock_command('hstr', ':')
                 else:
                     (self.bin / 'hstr').unlink(missing_ok=True)
-                if not atuin:
+                if atuin:
+                    self.mock_command('atuin', '''
+[[ "$*" == 'init zsh' ]]
+printf '%s\\n' 'fixture_search() { :; }' 'zle -N atuin-search fixture_search'
+''')
+                else:
                     (self.bin / 'atuin').unlink(missing_ok=True)
-                result = self.run_command([self.zsh, '-dic', options])
+                result = self.run_command([self.zsh, '-dic', options + """
+bindkey '^R'
+print -r -- "${aliases[hh]-}|${HSTR_CONFIG-}|${(t)HISTFILE}"
+"""])
+                binding, settings = result.stdout.splitlines()[-2:]
+                self.assertEqual('atuin-search' in binding, atuin)
+                self.assertEqual('hstr' in binding, hstr and not atuin)
+                self.assertEqual(settings, 'hstr|hicolor,raw-history-view|scalar-export' if hstr else '||scalar')
                 control = f"{environment['HISTCONTROL']}|scalar-export" if environment else 'unset|'
-                self.assertEqual(result.stdout.splitlines(), [
-                    f'{history}|10000|10000|{control}', expected.format('+' if hstr else '-')])
+                self.assertEqual(result.stdout.splitlines()[:2], [f'{history}|10000|10000|{control}', expected])
         self.env.pop('HISTCONTROL', None)
         (self.bin / 'hstr').unlink(missing_ok=True)
         # A non-interactive shell leaves Zsh's defaults alone.
@@ -1457,7 +1465,27 @@ printf '%s\\n' 'fixture_search() { :; }' 'zle -N atuin-search fixture_search'
         self.assertEqual(result.stdout.splitlines()[1], default.stdout.splitlines()[1])
         self.assertIn('-share_history', default.stdout)
 
-        # Two interactive shells share commands through the history file.
+    def test_shared_history(self):
+        self.check_shared_history()
+
+    def test_shared_history_with_hstr(self):
+        self.mock_command('hstr', ':')
+        self.check_shared_history()
+
+    def check_shared_history(self):
+        self.isolate_startup()
+        history = self.plugin_root.parent / '.zsh_history'
+        history.write_text(': 1700000000:0;: earlier-entry\n')
+
+        def persisted():
+            lines = history.read_text().splitlines()
+            self.assertEqual(lines[0], ': 1700000000:0;: earlier-entry')
+            self.assertTrue(all(line.startswith(': ') and ';' in line for line in lines), lines)
+            self.assertEqual([line.split(';', 1)[1] for line in lines if line.endswith('-marker')],
+                             [': first-marker', ': second-marker'])
+            self.assertNotIn('space-marker', history.read_text())
+
+        self.addCleanup(persisted)  # Runs after the writers have stopped.
         writers = self.tmux_server('history', history=True)
         for session in ('first', 'second'):
             writers.start(session)
@@ -1466,19 +1494,20 @@ printf '%s\\n' 'fixture_search() { :; }' 'zle -N atuin-search fixture_search'
         def run(session, line):
             self.run_command(tmux + ['send-keys', '-t', session, 'C-u', line, 'Enter'])
 
-        run('first', ': shared-marker')
-        run('first', ' : space-marker')
-        run('first', ': shared-marker')
-        run('first', 'marker=shared; print -r -- "count-$(fc -ln 1 | grep -c "^: $marker-marker$")"')
-        self.tmux_wait(tmux, 'first', 'count-1')
-        run('second', '')
-        self.run_command(tmux + ['send-keys', '-t', 'second', 'Up'])
-        self.tmux_wait(tmux, 'second', 'marker=shared; print')
-        lines = history.read_text().splitlines()
-        self.assertEqual(lines[0], ': 1700000000:0;: earlier-entry')
-        self.assertTrue(all(line.startswith(': ') and ';' in line for line in lines), lines)
-        # Without hstr, a command with a leading space is recorded, with blanks reduced.
-        self.assertIn(': space-marker', [line.split(';', 1)[1] for line in lines])
+        for marker in ('first', 'second'):
+            if marker == 'second':
+                run('first', ' : space-marker')
+            run('first', f': {marker}-marker')
+            run('first', f'print ready-{marker}$((1+1))')
+            self.tmux_wait(tmux, 'first', f'ready-{marker}2')
+            self.assertIn(f';: {marker}-marker', history.read_text())
+            run('second', '')
+            run('second', f'm={marker}; fc -ln 1 | grep "^: $m-marker$"')
+            self.tmux_wait(tmux, 'second', f': {marker}-marker')
+        for session in ('first', 'second'):
+            run(session, 'm=space; print hidden-$(fc -ln 1 | grep -c "$m-marker")')
+            self.tmux_wait(tmux, session, 'hidden-0')
+        persisted()
 
     def test_prompt_selection_and_idle_titles(self):
         self.isolate_startup()
