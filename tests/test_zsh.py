@@ -561,6 +561,24 @@ attempt_command() {
                             calls += ('clean-system',)
                     self.run_maintenance(command, platform=platform, calls=calls)
 
+    def test_destructive_arguments(self):
+        for name in ('docker', 'uname', 'sudo', 'dpkg'):
+            self.mock_command(name, 'echo "$0" >> "$HOME/calls"')
+        for command in ('clean-kernels', 'clean-docker-unused', 'clean-docker-all'):
+            for args in (('--help',), ('--dry-run',), ('--',), ('x',), ('',), ('x', 'y')):
+                result = self.startup_shell("""
+path=("$1")
+shift
+_SYSENV_DIST=ubuntu
+source "$HOME/.zsh/runtime/commands/maintenance.zsh"
+source "$HOME/.zsh/runtime/commands/tools.zsh"
+vared() { print prompt >> "$HOME/calls"; }
+"$@"
+""", str(self.bin), command, *args, code=2)
+                self.assertEqual(result.stderr.splitlines(), [f'Usage: {command}'])
+                self.assertEqual(result.stdout, '')
+                self.assertFalse((self.home / 'calls').exists())
+
     def test_retired_names_preserve_user_commands(self):
         names = ('btrfs-optimize', 'optimize-btrfs', 'vmware-tools-reconfigure',
                  'reconfigure-vmware-tools')

@@ -48,6 +48,10 @@ fi
 if [[ ${_SYSENV_DIST} == "ubuntu" ]]; then
 	function clean-kernels()
 	{
+		if (( $# )); then
+			print -ru2 -- 'Usage: clean-kernels'
+			return 2
+		fi
 		local cur_kernel=$(uname -r|sed 's/-*[a-z]//g'|sed 's/-386//g')
 		local kernel_pkg="linux-(image-unsigned|signed-image|image|image-extra|headers|ubuntu-modules|restricted-modules|modules)"
 		local meta_pkg="${kernel_pkg}-(generic|lowlatency|i386|virtual|server|common|rt|xen|ec2|amd64)"

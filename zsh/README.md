@@ -546,6 +546,10 @@ supports Raspbian specifically. It ignores `/etc/rpi-issue`, and Raspbian lost
 distribution MC wrapper. Run `apt` or `aptitude` directly there. Your own
 functions and aliases are unaffected.
 
+`clean-kernels`, `clean-docker-unused` and `clean-docker-all` accept no arguments.
+Even `--dry-run` and `--help` return 2 before queries or prompts. Without
+arguments, kernel deletion and Docker pruning (including volumes) still apply.
+
 Remove calls to retired `optimize-btrfs` and `reconfigure-vmware-tools`
 (also formerly `btrfs-optimize` and `vmware-tools-reconfigure`) from scripts.
 Existing sessions can retain these functions until you start a new shell.
