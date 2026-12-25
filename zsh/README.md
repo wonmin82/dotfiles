@@ -509,10 +509,8 @@ update-system --greedy && exec zsh  # macOS
 | `kernel-cleanup` | `clean-kernels` | Ubuntu |
 | `docker-clean-unused` | `clean-docker-unused` | When Docker is available |
 | `docker-clean-all` | `clean-docker-all` | When Docker is available |
-| `btrfs-optimize` | `optimize-btrfs` | When btrfs is available |
 | `mise-status` | `show-mise-status` | When the mise integration loads and the name is available |
 | `iterm2-apply-colors` | `apply-iterm2-colors` | macOS |
-| `vmware-tools-reconfigure` | `reconfigure-vmware-tools` | When `/usr/bin/vmware-config-tools.pl` exists |
 | `system-clean` | `clean-system` | macOS, Ubuntu |
 | `package-cleanup` | `clean-packages` | macOS, Ubuntu |
 | | `install-plugins` | All supported Zsh platforms |
@@ -547,6 +545,10 @@ supports Raspbian specifically. It ignores `/etc/rpi-issue`, and Raspbian lost
 `clean-packages`, `update-packages`, `clean-system`, `update-system` and the
 distribution MC wrapper. Run `apt` or `aptitude` directly there. Your own
 functions and aliases are unaffected.
+
+Remove calls to retired `optimize-btrfs` and `reconfigure-vmware-tools`
+(also formerly `btrfs-optimize` and `vmware-tools-reconfigure`) from scripts.
+Existing sessions can retain these functions until you start a new shell.
 
 `_SYSENV_OS` and `_SYSENV_DIST` keep their values and are read-only. To
 override the detection, set both read-only before `.zshrc`, for example

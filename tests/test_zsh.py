@@ -561,23 +561,49 @@ attempt_command() {
                             calls += ('clean-system',)
                     self.run_maintenance(command, platform=platform, calls=calls)
 
+    def test_retired_names_preserve_user_commands(self):
+        names = ('btrfs-optimize', 'optimize-btrfs', 'vmware-tools-reconfigure',
+                 'reconfigure-vmware-tools')
+        for available in (False, True):
+            if available:
+                for name in (*names, 'btrfs'):
+                    self.mock_command(name, 'exit 99')
+            self.startup_shell("""
+path=("$1")
+shift
+readonly _SYSENV_OS=linux _SYSENV_DIST=ubuntu
+load_commands() {
+    source "$HOME/.zsh/runtime/commands/tools.zsh"
+}
+load_commands
+for name; do
+    (( ! $+functions[$name] && ! $+aliases[$name] )) || exit 10
+    functions[$name]='return 81'
+    alias "$name=user"
+done
+load_commands
+for name; do
+    [[ $aliases[$name] == user && $functions[$name] == *'return 81'* ]] || exit 11
+    [[ ! -x $path[1]/$name || $commands[$name] == $path[1]/$name ]] || exit 12
+done
+""", str(self.bin), *names)
+
     def test_optional_tool_names_and_user_aliases(self):
         script = """
 path=("$1")
-alias clean-docker-unused=user-unused clean-docker-all=user-all optimize-btrfs=user-btrfs
+alias clean-docker-unused=user-unused clean-docker-all=user-all
 source "$HOME/.zsh/runtime/commands/tools.zsh" || exit 1
-for name in clean-docker-unused clean-docker-all optimize-btrfs; do
+for name in clean-docker-unused clean-docker-all; do
     print -r -- "${+functions[$name]} ${aliases[$name]}"
 done
 """
         for available in (False, True):
             with self.subTest(available=available):
                 if available:
-                    for name in ('docker', 'btrfs'):
-                        self.mock_command(name, 'exit 99')
+                    self.mock_command('docker', 'exit 99')
                 result = self.run_command([self.zsh, '-dfc', script, 'tools', str(self.bin)])
                 self.assertEqual(result.stdout.splitlines(), [
-                    f'{int(available)} user-{name}' for name in ('unused', 'all', 'btrfs')])
+                    f'{int(available)} user-{name}' for name in ('unused', 'all')])
 
     def test_platform_detection_reads_ostype_and_os_release_only(self):
         self.isolate_maintenance()
