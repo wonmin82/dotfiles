@@ -2,7 +2,9 @@
 
 import argparse
 from collections import defaultdict
+from contextlib import suppress
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -54,11 +56,76 @@ MISE_REGRESSIONS = (
 OUTCOMES = ('started', 'passed', 'failures', 'errors', 'skips', 'expected', 'unexpected')
 
 
+clock = time.monotonic
+DISCOVERY_SKIP = 'unittest.loader.ModuleSkipped.'
+
+
+def progress(event, module, duration=None, incomplete=False):
+    elapsed = '' if duration is None else f'  {duration:.3f}s'
+    suffix = ' incomplete' if incomplete else ''
+    with suppress(OSError, ValueError, AttributeError):
+        print(f'[{event}] {module}{elapsed}{suffix}', file=sys.stderr, flush=True)
+
+
+def worker_samples(payload, started, module):
+    raw = payload.get('timing')
+    valid = {}
+    if isinstance(raw, dict):
+        for case, value in raw.items():
+            # read_counts already checked started against the selected IDs.
+            if case in started and type(value) in (float, int) and 0 <= value <= sys.float_info.max:
+                valid[case] = float(value)
+    incomplete = not isinstance(raw, dict) or valid.keys() != started or len(valid) != len(raw)
+    if incomplete:
+        with suppress(OSError, ValueError, AttributeError):
+            print(f'Warning: {module} timing incomplete', file=sys.stderr)
+    return valid, incomplete
+
+
+def report_times(stats, elapsed, parallel):
+    if stats is not None:
+        mode, label = ('parallel', 'Worker wall') if parallel else ('serial', 'Serial span')
+        print(f'\nModule durations ({mode})\n{"Module":32} {label:>12} {"Test sum":>12}', file=sys.stderr)
+        samples = []
+        for module, (duration, tests, partial) in sorted(stats.items(), key=lambda item: (-item[1][0], item[0])):
+            total = sum(tests.values())
+            seconds = f'{total:.3f}s' if tests and math.isfinite(total) else 'N/A'
+            suffix = ' incomplete' if partial or not math.isfinite(total) else ''
+            print(f'{module:32} {duration:11.3f}s {seconds:>12}{suffix}', file=sys.stderr)
+            samples.extend(tests.items())
+        if not stats:
+            print('N/A', file=sys.stderr)
+        print('\nSlowest tests (top 10)', file=sys.stderr)
+        for case, duration in sorted(samples, key=lambda item: (-item[1], item[0]))[:10]:
+            print(f'{duration:8.3f}s  {case}', file=sys.stderr)
+        if not samples:
+            print('N/A', file=sys.stderr)
+    print(f'Suite wall time: {elapsed:.3f}s', file=sys.stderr)
+
+
+def log_tail(log, deadline):
+    if deadline - time.monotonic() <= support.COMPLETION_MARGIN:
+        return
+    with suppress(OSError, ValueError, AttributeError):
+        stream = getattr(sys.stderr, 'buffer', None)
+        if stream is None or stream.closed:
+            return
+        with log.open('rb') as output:
+            output.seek(max(0, os.fstat(output.fileno()).st_size - 4096))
+            tail = output.read(4096).splitlines(keepends=True)[-10:]
+        stream.writelines(tail)
+        stream.flush()
+
+
 class SuiteResult(unittest.TextTestResult):
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, detailed=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.started = set()
         self.passed = set()
+        self.detailed = detailed
+        self.timing = {}
+        self.stats = {}
+        self.active = self.module = self.last_stop = None
 
     @property
     def shouldStop(self):
@@ -69,8 +136,40 @@ class SuiteResult(unittest.TextTestResult):
         self._stop = value
 
     def startTest(self, test):
-        self.started.add(test.id())
+        case = test.id()
+        self.started.add(case)
+        if case.startswith(DISCOVERY_SKIP):
+            self.close_span()
+        else:
+            module = type(test).__module__
+            if self.detailed and module != self.module:
+                self.close_span()
+                progress('START', module)
+                self.module = module
+            self.active = (case, clock())
+            if self.detailed and self.last_stop is None:
+                self.span_start = self.active[1]
         super().startTest(test)
+
+    def stopTest(self, test):
+        super().stopTest(test)
+        if self.active and self.active[0] == test.id():
+            case, start = self.active
+            self.last_stop = clock()
+            self.timing[case] = self.last_stop - start
+            self.active = None
+
+    def close_span(self):
+        if self.module is None:
+            return
+        duration = (self.last_stop if self.last_stop is not None else clock()) - self.span_start
+        partial = self.active is not None or bool(support.cancellation())
+        progress('END', self.module, duration, partial)
+        total, tests, missing = self.stats.get(self.module, (0, {}, False))
+        tests.update(self.timing)
+        self.timing.clear()
+        self.stats[self.module] = (total + duration, tests, partial or missing)
+        self.module = self.last_stop = self.active = None
 
     def addSuccess(self, test):
         self.passed.add(test.id())
@@ -86,9 +185,14 @@ class SuiteResult(unittest.TextTestResult):
                     unexpected={test.id() for test in self.unexpectedSuccesses})
 
 
-def execute(suite, verbosity, stream=None):
-    runner = unittest.TextTestRunner(verbosity=verbosity, resultclass=SuiteResult, stream=stream)
-    return runner.run(suite).counts(), runner.stream
+def execute(suite, verbosity, stream=None, *, detailed=False):
+    def create_result(*args, **kwargs):
+        return SuiteResult(*args, detailed=detailed, **kwargs)
+
+    runner = unittest.TextTestRunner(verbosity=verbosity, resultclass=create_result, stream=stream)
+    result = runner.run(suite)
+    result.close_span()
+    return result, runner.stream
 
 
 def verdict(counts, discovered, required_groups, allowed_skips, stream, *, required_tests=()):
@@ -120,7 +224,8 @@ def verdict(counts, discovered, required_groups, allowed_skips, stream, *, requi
 
 def run(suite, *, verbosity=1, required_groups=(), allowed_skips=(), stream=None, required_tests=()):
     discovered = suite.countTestCases()
-    counts, stream = execute(suite, verbosity, stream)
+    result, stream = execute(suite, verbosity, stream)
+    counts = result.counts()
     return verdict(counts, discovered, required_groups, allowed_skips, stream, required_tests=required_tests)
 
 
@@ -160,13 +265,14 @@ def module_worker(request):
     suite = loader.loadTestsFromNames(data['ids'])
     if loader.errors or [test.id() for test in cases(suite)] != data['ids']:
         raise ValueError(f'Worker could not load requested tests: {loader.errors}')
-    counts, _ = execute(suite, data['verbosity'])
+    worker, _ = execute(suite, data['verbosity'])
+    counts = worker.counts()
     result = completion(0)
     if result['outcome'] == 'PASSED':
         result['outcome'] = 'COMPLETE'
     write_json(request.with_suffix('.result'), {
         'ids': data['ids'], 'counts': {key: sorted(value) for key, value in counts.items()},
-        **result,
+        'timing': worker.timing, **result,
     })
     return result['exit_code']
 
@@ -206,11 +312,12 @@ def read_counts(payload, ids):
     return counts
 
 
-def parallel(groups, limit, verbosity):
+def parallel(groups, limit, verbosity, stats):
     directory = Path(tempfile.mkdtemp(prefix='dotfiles-modules-'))
     counts = {key: set() for key in OUTCOMES}
     pending = iter(enumerate(groups.items()))
     active = {}
+    tailed = set()
     exhausted = False
     deadline = None
 
@@ -235,21 +342,37 @@ def parallel(groups, limit, verbosity):
                 write_json(request, {'ids': ids, 'verbosity': verbosity})
                 log = request.with_suffix('.log')
                 with log.open('wb') as output:
+                    launched = clock()
                     proc = subprocess.Popen(
                         [sys.executable, '-B', __file__, '_module', str(request)],
                         stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
                         start_new_session=True,
                     )
-                active[proc] = (module, ids, request, log)
-            for proc, (module, ids, request, log) in list(active.items()):
+                active[proc] = (module, ids, request, log, launched)
+                if stats is not None:
+                    progress('START', module)
+            for proc, (module, ids, request, log, launched) in list(active.items()):
                 code = proc.poll()
                 if code is None:
+                    if (deadline is not None and proc not in tailed
+                            and deadline - time.monotonic() <= support.COMPLETION_MARGIN + 1):
+                        tailed.add(proc)
+                        if stats is not None:
+                            progress('INCOMPLETE', module, clock() - launched, True)
+                        log_tail(log, deadline)
                     continue
+                elapsed = clock() - launched
                 del active[proc]
-                print(f'\n=== {module} ===', file=sys.stderr, flush=True)
-                with log.open('rb') as output:
-                    shutil.copyfileobj(output, sys.stderr.buffer)
-                    sys.stderr.buffer.flush()
+                if stats is not None:
+                    progress('END', module, elapsed, deadline is not None)
+                    stats[module] = (elapsed, {}, True)
+                if deadline is None:
+                    print(f'\n=== {module} ===', file=sys.stderr, flush=True)
+                    with log.open('rb') as output:
+                        shutil.copyfileobj(output, sys.stderr.buffer)
+                        sys.stderr.buffer.flush()
+                elif proc not in tailed:
+                    log_tail(log, deadline)
                 try:
                     probe_timeout = 1 if deadline is None else max(0, min(1, deadline - time.monotonic()))
                     support.wait_group_exit(proc.pid, timeout=probe_timeout)
@@ -259,10 +382,15 @@ def parallel(groups, limit, verbosity):
                                     and payload['outcome'] == 'CANCELLED'))
                     if not expected or payload['exit_code'] != code or payload['cleanup_confirmed'] is not True:
                         raise ValueError('inconsistent completion or unconfirmed cleanup')
-                    for key, values in read_counts(payload, ids).items():
+                    validated = read_counts(payload, ids)
+                    for key, values in validated.items():
                         counts[key].update(values)
                 except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
                     support.cleanup_errors.append(f'{module}: worker exit {code}, {error}')
+                    continue
+                if stats is not None:
+                    tests, partial = worker_samples(payload, validated['started'], module)
+                    stats[module] = (elapsed, tests, partial or code != 0)
             if active:
                 if deadline is not None and time.monotonic() >= deadline:
                     raise RuntimeError('Module cleanup grace period expired')
@@ -274,9 +402,13 @@ def parallel(groups, limit, verbosity):
             except OSError:
                 deadline = time.monotonic()
         forced = []
-        for proc, (module, _, _, _) in active.items():
+        for proc, (module, _, _, log, launched) in active.items():
             try:
                 proc.wait(timeout=max(0, deadline - time.monotonic()))
+                if stats is not None and deadline - time.monotonic() > support.COMPLETION_MARGIN:
+                    progress('END', module, clock() - launched, True)
+                    if proc not in tailed:
+                        log_tail(log, deadline)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 forced.append(proc)
@@ -362,7 +494,7 @@ def main():
             if case in selected:
                 raise ValueError(f'Duplicate test ID: {case}')
             selected.add(case)
-            if case.startswith('unittest.loader.ModuleSkipped.'):
+            if case.startswith(DISCOVERY_SKIP):
                 discovery_skips.append(test)
             else:
                 groups[type(test).__module__].append(case)
@@ -377,17 +509,22 @@ def main():
         verbosity = 2 if args.verbose else 1
         slots = int(bool(selected)) if args.parallel == 1 else min(args.parallel, len(groups))
         print(f'Worker slots: {slots} (configured limit: {args.parallel})', file=sys.stderr, flush=True)
+        detailed = args.ci or args.verbose
+        start = clock()
         if args.parallel == 1:
-            code = run(suite, verbosity=verbosity, required_groups=required, allowed_skips=allowed,
-                       required_tests=required_tests)
+            serial, _ = execute(suite, verbosity, detailed=detailed)
+            counts = serial.counts()
+            stats = serial.stats if detailed else None
         else:
-            counts = parallel(groups, args.parallel, verbosity)
+            stats = {} if detailed else None
+            counts = parallel(groups, args.parallel, verbosity, stats)
             if discovery_skips and not support.cancellation():
                 discovered, _ = execute(unittest.TestSuite(discovery_skips), verbosity)
-                for key, values in discovered.items():
+                for key, values in discovered.counts().items():
                     counts[key].update(values)
-            code = verdict(counts, len(selected), required, allowed, sys.stderr,
-                           required_tests=required_tests)
+        with suppress(OSError, ValueError, AttributeError):
+            report_times(stats, clock() - start, args.parallel != 1)
+        code = verdict(counts, len(selected), required, allowed, sys.stderr, required_tests=required_tests)
     except (OSError, RuntimeError, ValueError) as failure:
         print(f'Runner error: {failure}', file=sys.stderr)
         error = True

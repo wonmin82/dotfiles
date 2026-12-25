@@ -13,15 +13,17 @@ jobs:
   test:
     name: Tests (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: Ubuntu
             os: ubuntu-26.04
+            timeout: 20
           - platform: macOS ARM64
             os: macos-26
+            timeout: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

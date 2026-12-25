@@ -737,7 +737,13 @@ class WatcherTests(unittest.TestCase):
             args = sys.argv[1:]
             data = json.loads(Path(os.environ['GH_FIXTURE']).read_text())
             assert os.environ['GH_PROMPT_DISABLED'] == '1'
-            assert len(args) == 2 and args[0] == 'api', args
+            assert args[0] == 'api', args
+            if args[2:] == ['--include']:
+                assert args[1].endswith('/jobs?per_page=100')
+                print('HTTP/2 200 OK')
+                print()
+            else:
+                assert len(args) == 2, args
             print(json.dumps(data[args[1]]))
         '''))
         fake.chmod(0o755)
@@ -746,11 +752,18 @@ class WatcherTests(unittest.TestCase):
                   base=dict(ref='main', repo=head_repo))
         run = dict(self.action_run(), pull_requests=[dict(number=7, head=pr['head'])])
         payload = {f'repos/{REPO}/actions/runs/4': run, f'repos/{REPO}/pulls/7': pr}
+        payload[f'repos/{REPO}/actions/runs/4/attempts/1/jobs?per_page=100'] = dict(
+            total_count=1, jobs=[self.runner_job(runner_id=1, runner_name='test', conclusion='success',
+                                               steps=[dict(status='completed', conclusion='success', number=1,
+                                                           started_at='2026-01-01T00:00:00Z')])])
         fixture = Path(self.env['GH_FIXTURE'])
         arguments = ('ci', '--repo', REPO, '--run-id', '4', '--sha', SHA, '--pr', '7', '--pr-head-sha', PR_SHA)
         fixture.write_text(json.dumps(payload))
         job_id = self.command(*arguments)['job_id']
-        self.assertEqual(self.command('wait', job_id)['outcome'], 'PASSED')
+        completed = self.command('wait', job_id)
+        self.assertEqual(completed['outcome'], 'PASSED')
+        self.assertNotIn('assignment', completed)
+        self.assertEqual(Path(completed['log']).read_text().count('assignment=ASSIGNED'), 1)
         run['run_attempt'] = 2
         fixture.write_text(json.dumps(payload))
         self.assertEqual(self.command('status', job_id, code=1)['outcome'], 'STALE')
@@ -791,6 +804,7 @@ class WatcherTests(unittest.TestCase):
         linked_head = dict(sha=PR_SHA, ref='topic', repo=head_repo)
         for run_fields, head_sha, expected in (({}, PR_SHA, 'PASSED'),
                                                ({'run_attempt': 2}, PR_SHA, 'STALE'),
+                                               ({'head_sha': PR_SHA}, PR_SHA, 'STALE'),
                                                ({'workflow_id': 9}, PR_SHA, 'STALE'),
                                                ({'pull_requests': [dict(number=8, head=linked_head)]}, PR_SHA, 'STALE'),
                                                ({}, SHA, 'STALE'),
@@ -835,3 +849,282 @@ class WatcherTests(unittest.TestCase):
                 run.return_value = subprocess.CompletedProcess([], 1, '', message)
                 with self.assertRaisesRegex(error, message):
                     watch.gh('run', 'view', '4')
+
+    def runner_job(self, **fields):
+        return dict(dict(id=11, name='Tests (macOS ARM64)', labels=['macos-26'], run_id=4,
+                         run_attempt=1, head_sha=SHA, runner_id=0, runner_name='', steps=[],
+                         status='completed', conclusion='cancelled'), **fields)
+
+    def diagnostic(self, jobs, assigned=(), **run):
+        output = io.StringIO()
+        run.setdefault('conclusion', 'failure')
+        with redirect_stdout(output):
+            watch.report_jobs(self.action_run(**run), jobs, {}, set(assigned), None)
+        return output.getvalue().splitlines()[1]
+
+    def test_assignment_requires_complete_consistent_evidence(self):
+        job = self.runner_job()
+        line = self.diagnostic([job], conclusion='failure')
+        self.assertIn('assignment=UNASSIGNED conclusion=cancelled cause=UNKNOWN', line)
+        self.assertIn('review=', line)
+        self.assertIn('state=UNKNOWN', self.diagnostic([job], conclusion='success'))
+        for key, invalid in dict(runner_id=[None, False, '0', -1, 1], runner_name=[None, False, 'host'],
+                                 steps=[None, {}, False, [None]], run_attempt=[True, 2], id=[True, 0],
+                                 head_sha=[PR_SHA], labels=[['macos-15']], run_id=[5]).items():
+            for value in invalid + ['missing']:
+                bad = dict(job, **{key: value})
+                if value == 'missing':
+                    del bad[key]
+                with self.subTest(key=key, value=value):
+                    line = self.diagnostic([bad])
+                    self.assertIn('state=UNKNOWN', line)
+                    self.assertNotIn('review=', line)
+        for jobs in ([], [job, job], [self.runner_job(status='queued', conclusion=None)]):
+            self.assertIn('state=UNKNOWN', self.diagnostic(jobs))
+        self.assertIn('state=UNKNOWN', self.diagnostic([job], ['macOS ARM64']))
+        self.assertIn('state=UNKNOWN', self.diagnostic([job], run_attempt=2))
+
+    def test_assignment_and_execution_are_distinct(self):
+        step = dict(number=7, status='completed', started_at='2026-01-01T00:01:00Z', conclusion='cancelled')
+        job = self.runner_job(runner_id=9, runner_name='host', created_at='2026-01-01T00:00:00Z',
+                              started_at=step['started_at'], completed_at='2026-01-01T00:26:00Z')
+        for steps in ([], [dict(step, conclusion='skipped')]):
+            self.assertIn('state=UNKNOWN assignment=ASSIGNED', self.diagnostic([dict(job, steps=steps)]))
+        for conclusion, state in [('cancelled', 'EXECUTION_CANCELLED'), ('timed_out', 'EXECUTION_TIMEOUT'),
+                                  ('success', 'RUNNING'), ('failure', 'RUNNING')]:
+            line = self.diagnostic([dict(job, steps=[dict(step, conclusion=conclusion)], conclusion=conclusion)])
+            self.assertIn('state=' + state, line)
+            self.assertIn('wait_s=60.0 execution_s=1500.0', line)
+            self.assertNotIn('review=', line)
+
+    def simulate_watch(self, transition, finish, *, error=None, deadline=2700):
+        clock = Mock()
+        now = 0
+        polls, queries = [], []
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        clock.sleep = sleep
+        clock.monotonic = lambda: now
+
+        def lookup(command, path, *args, timeout):
+            self.assertEqual(command, 'api')
+            base = f'repos/{REPO}/actions/runs/4'
+            done = now >= finish
+            status = 'queued' if now < transition else 'in_progress'
+            if path == base:
+                polls.append(now)
+                return self.action_run(status='completed' if done else status,
+                                       conclusion='success' if done else None)
+            self.assertEqual(path, base + '/attempts/1/jobs?per_page=100')
+            self.assertEqual(args, ('--include',))
+            queries.append(now)
+            if error:
+                raise error
+            job = self.runner_job(status=status, conclusion=None)
+            if now >= transition or done:
+                job.update(runner_id=8, runner_name='host')
+            if now > transition:
+                job['steps'] = [dict(number=1, status='in_progress', conclusion=None,
+                                     started_at='2026-01-01T00:01:00Z')]
+            if done:
+                job.update(status='completed', conclusion='success')
+                for step in job['steps']:
+                    step.update(status='completed', conclusion='success')
+            jobs = [job]
+            if now > transition:
+                jobs.append(dict(job, id=12, name='Tests (Ubuntu)', labels=['ubuntu-26.04']))
+            return dict(total_count=len(jobs), jobs=jobs)
+
+        request = dict(repo=REPO, run_id=4, attempt=1, sha=SHA)
+        log = io.StringIO()
+        with patch.object(watch, 'time', clock), patch.object(watch, 'gh', side_effect=lookup), redirect_stdout(log):
+            record = watch.ci_job(self.root, request, deadline)
+        self.assertEqual(record, watch.result('PASSED', remote_conclusion='success'))
+        self.assertEqual(polls, list(range(0, finish + 1, 15)))
+        return queries, log.getvalue()
+
+    def test_poll_schedule_assignment_and_terminal_exceptions(self):
+        for transition, finish in ((300, 900), (600, 1500), (315, 405)):
+            queries, log = self.simulate_watch(transition, finish)
+            self.assertEqual(queries, [*range(0, transition, 60), transition, transition + 60, finish])
+            for state in ('QUEUED', 'ASSIGNED', 'RUNNING'):
+                self.assertIn('state=' + state, log)
+        self.assertEqual(self.simulate_watch(0, 0, deadline=5)[0], [])
+        (self.root / 'cancel').touch()
+        with patch.object(watch, 'gh') as query:
+            self.assertEqual(watch.ci_job(self.root, {}, 0)['outcome'], 'CANCELLED')
+            query.assert_not_called()
+
+    def test_optional_lookup_failures_and_rate_limit(self):
+        for error in (watch.JobError('HTTP 403'), watch.JobError('HTTP 404'), watch.RetryLookup('HTTP 502'),
+                      OSError('secret'), ValueError('secret')):
+            queries, log = self.simulate_watch(90, 120, error=error)
+            self.assertEqual(queries, [0, 60, 90, 120])
+            self.assertEqual(log.count('state=UNKNOWN'), 4)
+            self.assertNotIn('secret', log)
+        response = subprocess.CompletedProcess([], 1, 'HTTP/2 429 Too Many Requests\nRetry-After: 120\n\n{}', '')
+        with patch.object(watch.subprocess, 'run', return_value=response):
+            with self.assertRaises(watch.RetryLookup) as caught:
+                watch.attempt_jobs(self.action_run())
+        self.assertEqual(self.simulate_watch(30, 150, error=caught.exception)[0], [0, 120])
+        for payload in (dict(total_count=2, jobs=[{}]), dict(total_count=True, jobs=[{}]), {}):
+            with patch.object(watch, 'gh', return_value=payload), self.assertRaises((ValueError, KeyError)):
+                watch.attempt_jobs(self.action_run())
+
+    def test_fixed_first_attempt_denominators(self):
+        from statistics import median
+        # Newest first. Ignore the retry and freeze before excluding any observations.
+        rows = [self.runner_job(id=i, run_id=i, runner_id=8, runner_name='host',
+                                steps=[dict(number=1, started_at='2026-01-01T00:00:08Z',
+                                            status='completed', conclusion='success')],
+                                conclusion='success', created_at='2026-01-01T00:00:00Z',
+                                started_at='2026-01-01T00:00:07Z') for i in range(21, 0, -1)]
+        rows[0].update(conclusion='timed_out')
+        rows[1].update(started_at='2025-12-31T23:59:00Z')
+        rows[2].update(started_at=None)
+        rows[3].update(steps=[], conclusion='cancelled', started_at=rows[3]['created_at'])
+        rows[18].update(runner_id=0, runner_name='', steps=[], conclusion='cancelled',
+                        started_at=rows[18]['created_at'])
+        rows[19].update(runner_id=None)
+        rows.insert(0, dict(rows[0], run_attempt=2))
+        cohort = [row for row in rows if row['run_attempt'] == 1][:20]
+        lines = [self.diagnostic([row], id=row['run_id']) for row in cohort]
+        assigned = [line for line in lines if 'assignment=ASSIGNED' in line]
+        valid = len(assigned) + sum('UNASSIGNED_CANCELLED' in line for line in lines)
+        self.assertEqual((len(assigned), valid, len(lines) - valid), (18, 19, 1))
+        self.assertEqual(round(100 * len(assigned) / valid, 1), 94.7)
+        waits = [float(line.split('wait_s=')[1].split()[0]) for line in lines if 'wait_s=' in line]
+        self.assertEqual((len(waits), median(waits)), (15, 7))
+        reversed_end = dict(cohort[4], completed_at='2026-01-01T00:00:02Z')
+        self.assertNotIn('wait_s=', self.diagnostic([reversed_end], id=reversed_end['run_id']))
+        self.assertEqual(sum('evidence=runner-and-step-' in line for line in lines), 17)
+        self.assertEqual(sum('EXECUTION_TIMEOUT' in line for line in lines), 1)
+        # Independently verified intentional and superseded cancellations stay excluded.
+        excluded = {cohort[3]['run_id'], cohort[18]['run_id']}
+        eligible = [line for row, line in zip(cohort, lines) if row['run_id'] not in excluded]
+        self.assertEqual(sum('assignment=ASSIGNED' in line for line in eligible), 17)
+        self.assertEqual(sum('UNASSIGNED_CANCELLED' in line for line in eligible), 0)
+
+    def test_copied_ubuntu_job_even_with_new_attempt_and_id(self):
+        run = self.action_run(run_attempt=2, run_started_at='2026-12-25T07:12:33Z')
+        job = self.runner_job(run_attempt=2, name='Tests (Ubuntu)', labels=['ubuntu-26.04'],
+                              created_at='2026-12-25T07:12:36Z', started_at='2026-12-25T06:51:43Z',
+                              completed_at='2026-12-25T07:06:13Z', conclusion='success', runner_id=7,
+                              runner_name='host', steps=[dict(number=1, status='completed', conclusion='success',
+                                                              started_at='2026-12-25T06:51:44Z')])
+        with redirect_stdout(io.StringIO()) as output:
+            watch.report_jobs(run, [job], {}, set(), None)
+        self.assertIn('state=UNKNOWN', output.getvalue().splitlines()[0])
+        self.assertNotIn('execution_s=', output.getvalue())
+
+    def test_execution_evidence_survives_lookup_errors_and_stays_job_local(self):
+        step = dict(number=7, status='in_progress', started_at='2026-01-01T00:01:00Z', conclusion=None)
+        active = self.action_run(status='in_progress', conclusion=None)
+        queued = self.runner_job(status='queued', conclusion=None)
+        running = dict(queued, status='in_progress', runner_id=1, runner_name='host', steps=[step])
+        ubuntu = dict(running, id=22, name='Tests (Ubuntu)', labels=['ubuntu-26.04'])
+        skipped = dict(step, status='completed', conclusion='skipped')
+        for fields, blocks in [
+                ({}, True), (dict(steps=[]), True), (dict(runner_name=None), True),
+                (dict(runner_id=None), True), (dict(runner_name=None, steps=[{}, step]), True),
+                (dict(id=12), False), (dict(run_attempt=2), False), (dict(head_sha=PR_SHA), False),
+                (dict(labels=['macos-15']), False), (dict(runner_name=None, steps=[skipped]), False),
+                (dict(runner_name=None, steps=[dict(step, started_at=None, status='pending')]), False),
+                (dict(runner_name=None, steps=[dict(step, started_at=None, status='queued')]), False),
+                (queued, False)]:
+            with self.subTest(fields=fields):
+                previous, assigned = {}, set()
+                with redirect_stdout(io.StringIO()):
+                    watch.report_jobs(active, [queued], previous, assigned, None)
+                    watch.report_jobs(active, [dict(running, **fields), ubuntu], previous, assigned, None)
+                    watch.report_jobs(active, [], previous, assigned, 'lookup-failed')
+                if any(fields.get(key, True) is None for key in ('runner_name', 'runner_id')):
+                    self.assertEqual(assigned, {'Ubuntu'})
+                with redirect_stdout(io.StringIO()) as output:
+                    watch.report_jobs(self.action_run(conclusion='failure'), [self.runner_job()],
+                                      previous.copy(), assigned.copy(), None)
+                line = output.getvalue().splitlines()[-1]
+                for marker in ('UNASSIGNED_CANCELLED', 'assignment=UNASSIGNED', 'review='):
+                    self.assertEqual(marker in line, not blocks, line)
+                if blocks:
+                    self.assertIn('state=UNKNOWN', line)
+                    self.assertIn('conclusion=cancelled', line)
+                with redirect_stdout(io.StringIO()) as output:
+                    watch.report_jobs(active, [running], previous, assigned, None)
+                self.assertIn('state=RUNNING assignment=ASSIGNED', output.getvalue())
+
+        # A failed workflow can contain a cancelled job with contradictory evidence.
+        snapshots = [active, dict(total_count=1, jobs=[dict(running, runner_name=None)]),
+                     self.action_run(conclusion='failure'), dict(total_count=1, jobs=[self.runner_job()])]
+        with patch.object(watch, 'gh', side_effect=snapshots), patch.object(watch, 'POLL_INTERVAL', 0), \
+                redirect_stdout(io.StringIO()) as output:
+            result = watch.ci_job(self.root, dict(repo=REPO, run_id=4, attempt=1, sha=SHA), time.monotonic() + 60)
+        self.assertEqual(result, watch.result('FAILED', remote_conclusion='failure'))
+        self.assertNotIn('review=', output.getvalue())
+        self.assertIn('conflicting-prior-evidence', output.getvalue())
+
+    def test_timeout_precedence_and_remote_results(self):
+        step = dict(number=7, name='Run tests and enforce required coverage groups',
+                    started_at='2026-01-01T00:01:00Z', status='completed', conclusion='timed_out')
+        job = self.runner_job(runner_id=9, runner_name='host')
+        for remote, source, verdict in [('timed_out', 'job', 'FAILED'), ('cancelled', 'step', 'CANCELLED'),
+                                        ('failure', 'step', 'FAILED'), ('success', 'step', 'PASSED')]:
+            with self.subTest(remote=remote):
+                steps = [dict(step, number=2, conclusion='cancelled'), step,
+                         dict(step, number=8, conclusion='success')]
+                payload = dict(total_count=1, jobs=[dict(job, conclusion=remote, steps=steps)])
+                with patch.object(watch, 'gh', side_effect=[self.action_run(conclusion=remote), payload]), \
+                        redirect_stdout(io.StringIO()) as output:
+                    result = watch.ci_job(self.root, dict(repo=REPO, run_id=4, attempt=1, sha=SHA), time.monotonic() + 60)
+                self.assertEqual(result, watch.result(verdict, remote_conclusion=remote))
+                line = output.getvalue().splitlines()[-1]
+                self.assertIn('conclusion=' + remote, line)
+                self.assertEqual(line.count('timeout_source=' + source), 1)
+                self.assertIn('runner-and-step-7 stage=main-tests', line)
+                self.assertEqual(line.count('EXECUTION_TIMEOUT'), int(remote != 'success'))
+                if remote == 'success':
+                    self.assertIn('state=RUNNING', line)
+        line = self.diagnostic([dict(job, conclusion='timed_out', steps=[dict(step, conclusion='cancelled')])])
+        self.assertIn('timeout_source=job', line)
+        for bad in [dict(step, started_at=None), dict(step, conclusion='skipped')]:
+            self.assertNotIn('timeout_source=', self.diagnostic([dict(job, steps=[bad])]))
+
+    def test_diagnostic_stages(self):
+        for name, stage in [('Set up job', 'setup'), ('Run actions/checkout@new-revision', 'checkout'),
+                            ('Prepare Ubuntu validation tools', 'setup'), ('Prepare macOS validation tools', 'setup'),
+                            ('Verify global mise maintenance in a disposable Linux account', 'mise-global'),
+                            ('Verify global mise maintenance in a disposable macOS account', 'mise-global'),
+                            ('Run tests and enforce required coverage groups', 'main-tests'),
+                            ('Verify the production installer lock on hosted macOS', 'production-lock'),
+                            ('Run verification watcher tests', 'watcher-tests'), ('private name', 'other')]:
+            step = dict(name=name, number=3, status='completed', conclusion='cancelled', started_at='2026-01-01T00:01:00Z')
+            line = self.diagnostic([self.runner_job(runner_id=1, runner_name='host', steps=[step])])
+            with self.subTest(name=name):
+                self.assertIn('stage=' + stage, line)
+                self.assertNotIn(name, line)
+
+    def test_job_times_require_ordered_boundaries(self):
+        early, middle, late = ('2026-01-01T00:' + m + ':00Z' for m in ('00', '02', '05'))
+        step = dict(number=7, status='completed', conclusion='success', started_at=middle)
+        job = self.runner_job(runner_id=1, runner_name='host', steps=[step])
+        for created, start, end, wait, duration in [
+                (early, middle, late, 120, 180), (middle, early, late, None, None),
+                (early, late, middle, None, None), (late, middle, early, None, None),
+                (early, None, late, None, None), (early, 'bad', late, None, None),
+                (early, early, late, 0, 300), (False, middle, late, None, 180),
+                (early, middle, None, 120, None)]:
+            with self.subTest(created=created, start=start, end=end):
+                row = dict(job, created_at=created, started_at=start, completed_at=end)
+                if end is None:
+                    row.update(status='in_progress', conclusion=None)
+                    line = self.diagnostic([row], status='in_progress', conclusion=None)
+                else:
+                    line = self.diagnostic([row])
+                self.assertIn('assignment=ASSIGNED', line)
+                self.assertIn('runner-and-step-7', line)
+                for key, value in [('wait_s', wait), ('execution_s', duration)]:
+                    self.assertEqual([word for word in line.split() if word.startswith(key + '=')],
+                                     [] if value is None else [f'{key}={value:.1f}'])
