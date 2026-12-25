@@ -39,4 +39,22 @@ if __dotfiles_name_available 'verify-completions'; then
 	}
 fi
 
+if __dotfiles_name_available 'refresh-completions'; then
+	function 'refresh-completions'()
+	{
+		local usage='Usage: refresh-completions [--help | --dry-run]' operation
+		case $#:${1-} in
+			(0:) operation=refresh ;;
+			(1:--dry-run) operation=preview ;;
+			(1:--help)
+				print -rl -- "$usage" 'Delete managed completion caches for all search paths.' \
+					'Preview without changes with --dry-run. Open a new interactive shell to rebuild.'
+				return 0 ;;
+			(*) print -ru2 -- "$usage"; return 2 ;;
+		esac
+		__dotfiles_same_data && __dotfiles_check_maintenance completion &&
+			__dotfiles_run_maintenance completion "$operation" "$ZSHDATADIR"
+	}
+fi
+
 return 0

@@ -442,6 +442,42 @@ names use `/etc/X11/rgb.txt` when it exists and otherwise Zsh's own search.
 To restore the option suggestions for a command, run for example
 `compdef _gnu_generic nproc` in the shell.
 
+### Inspect and refresh completion caches
+
+```zsh
+show-completion-status
+verify-completions
+refresh-completions --dry-run
+refresh-completions
+```
+
+The first three invocations are read-only. Status distinguishes initialization,
+the startup cache choice and the selected dump's current presence. Successful
+initialization can leave no dump. The fpath count is live. Verification checks
+initialization, lock conflicts and cache safety. It accepts uncached startup
+and missing caches. Storage problems and orphaned compiled files can produce
+warnings. It does not run completions, audit fpath or check freshness. A
+changed `#compdef` can leave stale registrations even after verification passes.
+
+Preview estimates paths and counts without testing writes. Refresh checks
+again under the shared lock, then removes only direct children matching
+`.zcompdump-dotfiles.<digits>.<digits>` and their `.zwc` variants, including
+orphans and other search paths. It leaves plain `.zcompdump`, plugin caches,
+checkouts and the current shell's registrations alone. Open a **new interactive
+shell** for normal regeneration. No Git or Antidote installation is needed.
+
+Use an absolute, non-root data directory. Keep it, the lock parent and cache
+files user-owned, accessible and free of group or other write permission.
+Final symlinks, nonregular cache files and multiple hard links block deletion.
+If `ZSHDATADIR` changed, start a new shell. Deletion is not atomic across files.
+ACLs and concurrent changes can defeat a preview. Inspect reported paths and
+locks after errors, resolve the cause, then preview and retry. Restore damaged
+modules together using the installer and restart Zsh.
+
+Each command accepts `--help` alone. Status 0 means success (including warnings),
+1 means failure or an incomplete query, and 2 means invalid arguments.
+HUP, INT and TERM return 129, 130 and 143 respectively.
+
 ### Recover a loader, checkout, or completion dump
 
 - The managed area is `$ZSHDATADIR/antidote`. It contains the Git checkout
@@ -458,11 +494,6 @@ To restore the option suggestions for a command, run for example
   Antidote or Git child processes have stopped. Move that directory to a
   unique backup location, then retry. A new shell can start while maintenance
   is running.
-- To rebuild completion manually, wait for plugin maintenance to finish.
-  Dotfiles names its dumps `.zcompdump-dotfiles.<checksum>.<size>` under
-  `$ZSHDATADIR`, using the active completion search path. Remove just these
-  dumps and any matching `.zwc` files, then open a new interactive shell.
-  Leave the old Antigen `.zcompdump` in place for rollback.
 
 Plugin maintenance validates caches under the lock before bootstrap. It
 preserves them if Antidote initialization fails, then rechecks and clears

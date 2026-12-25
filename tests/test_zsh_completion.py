@@ -4,7 +4,7 @@ from support import snapshot_tree
 from test_zsh import ZshFixture
 
 
-COMMANDS = ('show-completion-status', 'verify-completions')
+COMMANDS = ('show-completion-status', 'verify-completions', 'refresh-completions')
 
 
 class Completion(ZshFixture):
@@ -40,7 +40,7 @@ source "$ZDOTDIR/.zshrc"
         result = self.shell("""
 fpath+=('/unused')
 print "expected: $#fpath"
-show-completion-status && verify-completions
+show-completion-status && verify-completions && refresh-completions --dry-run
 """, before='compinit() { compdef() { :; }; }')
         self.assertIn('Initialization: ready', result.stdout)
         self.assertIn('Cache: managed', result.stdout)
@@ -126,3 +126,141 @@ fi
                     module.write_bytes(original)
         self.shell('[[ $_dotfiles_completion_mode == uncached ]]',
                    before='zmodload() { [[ $2 != zsh/stat ]] && builtin zmodload "$@"; }')
+
+    def test_rebuild_only_in_next_shell(self):
+        directory = self.work / 'functions'
+        directory.mkdir()
+        mapping = directory / '_example72'
+        setup = 'fpath=("$1" $fpath)'
+        mapping.write_text('#compdef old72\n')
+        self.shell('[[ $_comps[old72] == _example72 ]]', directory, before=setup)
+        self.assertTrue(self.completion_dumps())
+        mapping.write_text('#compdef new72\n')
+        self.shell("""
+[[ $_comps[old72] == _example72 ]] || exit 10
+compdef _files local72
+before=$(typeset -p fpath _comps widgets)
+verify-completions && refresh-completions --dry-run && refresh-completions || exit 11
+[[ $(typeset -p fpath _comps widgets) == "$before" ]] || exit 12
+refresh-completions
+""", directory, before=setup)
+        self.assertFalse(self.completion_dumps())
+        self.shell('[[ $_comps[new72] == _example72 && -z $_comps[old72] ]]', directory, before=setup)
+
+    def refresh(self, script='refresh-completions', code=0):
+        return self.shell(script, before='compinit() { compdef() { :; }; }', code=code)
+
+    def test_selection_and_revalidation(self):
+        self.refresh()
+        self.assertFalse(self.plugin_root.exists())
+        keep = ['.zcompdump', '.zcompdump-dotfiles.1.2.tmp', '.zcompdump-dotfiles.1.2.zwc.old',
+                '.zcompdump-dotfiles.1.2\n', '.zcompdump-dotfiles.-1.2', 'other']
+        for name in keep:
+            (self.data / name).touch()
+        nested = self.data / 'nested'
+        nested.mkdir()
+        (nested / self.dump.name).touch()
+        expected = snapshot_tree(self.data)
+        for name in ('1.2', '1.2.zwc', '3.4.zwc', '00.01'):
+            (self.data / ('.zcompdump-dotfiles.' + name)).touch()
+        before = snapshot_tree(self.data)
+        preview = self.refresh('refresh-completions --dry-run')
+        self.assertIn('Planned: 4. No changes made.', preview.stdout)
+        self.assertEqual(preview.stdout.count('Would remove:'), 4)
+        self.assertEqual(snapshot_tree(self.data), before)
+        self.dump.chmod(0o666)
+        self.refresh(code=1)
+        self.dump.chmod(0o644)
+        self.assertIn('Removed: 4, failed: 0', self.refresh().stdout)
+        self.plugin_root.rmdir()
+        self.assertEqual(snapshot_tree(self.data), expected)
+
+    def test_unsafe_sets_and_permissions(self):
+        self.dump.touch()
+        bad = self.data / '.zcompdump-dotfiles.2.3.zwc'
+        for create in (bad.mkdir, lambda: bad.symlink_to(self.dump), lambda: bad.symlink_to('missing'),
+                       lambda: os.link(self.dump, bad), lambda: os.mkfifo(bad)):
+            create()
+            self.refresh('''
+verify-completions
+[[ $? == 1 ]] || exit 10
+refresh-completions --dry-run
+[[ $? == 1 ]] || exit 11
+refresh-completions
+''', code=1)
+            self.assertTrue(self.dump.exists())
+            bad.rmdir() if bad.is_dir() else bad.unlink()
+        for mode in (0o777, 0o600, 0o555):
+            self.data.chmod(mode)
+            try:
+                if mode == 0o555:
+                    self.assertIn('cannot save', self.refresh('verify-completions').stderr)
+                self.refresh('refresh-completions --dry-run', 1)
+                self.refresh(code=1)
+            finally:
+                self.data.chmod(0o755)
+        self.assertTrue(self.dump.exists())
+
+    def test_data_paths(self):
+        self.dump.touch()
+        linked = self.work / 'linked'
+        linked.symlink_to(self.data)
+        for value in ('', 'relative', '/', '//', '/./', '/tmp/..', str(linked) + '/.'):
+            self.shell('ZSHDATADIR=$1; _dotfiles_completion_data=$1; refresh-completions',
+                       value, code=1)
+        other = self.work / '새 경로'
+        other.mkdir()
+        (other / self.dump.name).touch()
+        result = self.shell("""
+ZSHDATADIR=$1
+shift
+for name; do
+    "$name"
+    [[ $? == 1 ]] || exit 11
+done
+refresh-completions --dry-run
+""", other, *COMMANDS, 'install-plugins', 'update-plugins', code=1)
+        self.assertIn(str(other), result.stdout)
+        self.assertIn(str(self.data), result.stdout)
+        self.assertTrue((other / self.dump.name).exists())
+        self.assertTrue(self.dump.exists())
+        self.env['ZSHDATADIR'] = str(other)
+        self.refresh()
+        self.assertFalse((other / self.dump.name).exists())
+
+    def test_lock_changes_and_partial_deletion(self):
+        self.dump.touch()
+        self.cache_lock.mkdir(parents=True)
+        self.refresh('refresh-completions --dry-run', 1)
+        self.refresh(code=1)
+        self.cache_lock.rmdir()
+        self.mock_command('rm', '''
+if [[ $2 == *.2.3 ]]; then exit 37; fi
+/bin/rm "$@"
+''')
+        for name in ('2.3', '3.4'):
+            (self.data / ('.zcompdump-dotfiles.' + name)).touch()
+        result = self.refresh(code=1)
+        self.assertIn('Removed: 1, failed: 1, unprocessed: 1', result.stderr)
+        self.assertFalse(self.cache_lock.exists())
+        self.mock_command('rm', '''
+lock="$HOME/.zsh_data/antidote/maintenance.lock"
+mv "$lock" "$lock.old"
+mkdir "$lock"
+exit 1
+''')
+        result = self.refresh(code=1)
+        self.assertIn('Cannot release lock', result.stderr)
+        self.assertTrue(self.cache_lock.is_dir())
+
+    def test_interrupt_and_cleanup(self):
+        self.dump.touch()
+        self.mock_command('rm', 'kill -"$TEST_SIGNAL" "$PPID"; exit 1')
+        for signal, rc in (('HUP', 129), ('INT', 130), ('TERM', 143)):
+            self.env['TEST_SIGNAL'] = signal
+            self.refresh(code=rc)
+            self.assertFalse(self.cache_lock.exists())
+        self.mock_command('rm', 'touch "$HOME/.zsh_data/antidote/maintenance.lock/user"; /bin/rm "$@"')
+        result = self.refresh(code=1)
+        self.assertTrue((self.cache_lock / 'user').exists())
+        self.assertNotIn('Open a new', result.stdout)

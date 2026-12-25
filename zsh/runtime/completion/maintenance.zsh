@@ -90,9 +90,49 @@ function __dotfiles_verify_completion()
 	(( ! errors ))
 }
 
+function __dotfiles_refresh_completion()
+{
+	local file
+	__dotfiles_lock_available && __dotfiles_validate_caches || return 1
+	if (( $#candidates )) && [[ -d $root && ! -w $root ]]; then
+		print -ru2 -- "Cannot create lock in ${(q)root}."
+		return 1
+	fi
+	if [[ $1 == preview ]]; then
+		for file in "${candidates[@]}"; do
+			print -r -- "Would remove: ${(q-)file}"
+		done
+		print -r -- "Planned: $#candidates. No changes made."
+		return 0
+	fi
+	if (( ! $#candidates )); then
+		print -r -- 'Removed: 0, failed: 0. No managed caches.'
+		return 0
+	fi
+	__dotfiles_acquire_lock || return 1
+	__dotfiles_invalidate_completion || return 1
+	removed_count=$REPLY
+}
+
+function __dotfiles_finish_refresh()
+{
+	local -i primary=$1
+	trap - EXIT
+	trap '' HUP INT TERM
+	if [[ -n $lock_id ]]; then
+		if ! __dotfiles_release_lock && (( ! primary )); then
+			primary=1
+		fi
+		if (( ! primary )); then
+			print -r -- "Removed: $removed_count, failed: 0. Open a new interactive shell to rebuild completions."
+		fi
+	fi
+	exit "$primary"
+}
+
 function __dotfiles_completion_main()
 {
-	local operation=$1 ZSHDATADIR=$2 root=$2/antidote lock=$2/antidote/maintenance.lock
+	local operation=$1
 	local REPLY
 	local -a candidates
 	shift 2
@@ -104,6 +144,7 @@ function __dotfiles_completion_main()
 	fi
 	__dotfiles_collect_caches || return 1
 	case $operation in
+		(preview|refresh) __dotfiles_refresh_completion "$operation" ;;
 		(status) __dotfiles_completion_status "$@" ;;
 		(verify) __dotfiles_verify_completion "$@" ;;
 		(*) return 2 ;;
@@ -111,6 +152,9 @@ function __dotfiles_completion_main()
 }
 
 if [[ $ZSH_EVAL_CONTEXT == toplevel ]]; then
+	ZSHDATADIR=$2 root=$2/antidote lock=$2/antidote/maintenance.lock
+	lock_id='' removed_count=0
+	trap '__dotfiles_finish_refresh $?' EXIT
 	trap 'exit 129' HUP
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
