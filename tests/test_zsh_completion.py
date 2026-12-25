@@ -306,3 +306,44 @@ refresh-completions --dry-run && refresh-completions && [[ ! -e $ZSHDATADIR ]]
         result = self.refresh(code=1)
         self.assertTrue((self.cache_lock / 'user').exists())
         self.assertNotIn('Open a new', result.stdout)
+
+    def test_signal_after_lock_creation(self):
+        self.dump.write_text('keep')
+        self.interrupt_lock_creation()
+        self.mock_command('rm', 'echo unexpected >> "$HOME/deletions"; exit 98')
+        for signal, rc in (('HUP', 129), ('INT', 130), ('TERM', 143)):
+            with self.subTest(signal=signal):
+                self.env['TEST_SIGNAL'] = signal
+                self.refresh(code=rc)
+                self.assertFalse((self.home / 'deletions').exists())
+                self.assertEqual(self.dump.read_text(), 'keep')
+                try:
+                    self.assertFalse(self.cache_lock.exists())
+                    self.refresh('refresh-completions --dry-run')
+                finally:
+                    if self.cache_lock.is_dir():
+                        self.cache_lock.rmdir()
+
+    def test_unconfirmed_lock_is_preserved(self):
+        self.dump.touch()
+        self.plugin_root.mkdir()
+        self.mock_command('rmdir', 'echo unexpected >> "$HOME/releases"; exit 98')
+        for failure in ('race', 'metadata'):
+            with self.subTest(failure=failure):
+                self.env['TEST_FAILURE'] = failure
+                self.mock_command('mkdir', """
+/bin/mkdir "$@"
+echo keep > "$2/user"
+if [[ $TEST_FAILURE == metadata ]]; then chmod 777 "$2"; fi
+kill -TERM "$PPID"
+[[ $TEST_FAILURE != race ]] || exit 37
+""")
+                result = self.refresh(code=143)
+                self.assertEqual((self.cache_lock / 'user').read_text(), 'keep\n')
+                self.assertTrue(self.dump.exists())
+                self.refresh(code=1)
+                self.assertTrue((self.cache_lock / 'user').exists())
+                (self.cache_lock / 'user').unlink()
+                self.cache_lock.rmdir()
+                self.assertFalse((self.home / 'releases').exists())
+                self.assertIn('Cannot confirm lock acquisition', result.stderr)

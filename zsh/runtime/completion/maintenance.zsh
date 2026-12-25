@@ -97,6 +97,22 @@ function __dotfiles_verify_completion()
 	(( ! errors ))
 }
 
+# Only defer exit while recording the result of mkdir or the loader rename.
+# The first signal also takes precedence if the external command fails.
+function __dotfiles_maintenance_interrupt()
+{
+	[[ -n $pending_signal ]] || pending_signal=$1
+	(( defer_signal )) || exit "$pending_signal"
+}
+
+function __dotfiles_maintenance_traps()
+{
+	pending_signal='' defer_signal=0
+	trap '__dotfiles_maintenance_interrupt 129' HUP
+	trap '__dotfiles_maintenance_interrupt 130' INT
+	trap '__dotfiles_maintenance_interrupt 143' TERM
+}
+
 function __dotfiles_refresh_completion()
 {
 	local file
@@ -124,8 +140,8 @@ function __dotfiles_refresh_completion()
 function __dotfiles_finish_refresh()
 {
 	local -i primary=$1
-	trap - EXIT
 	trap '' HUP INT TERM
+	trap - EXIT
 	if [[ -n $lock_id ]]; then
 		if ! __dotfiles_release_lock && (( ! primary )); then
 			primary=1
@@ -167,10 +183,8 @@ function __dotfiles_completion_main()
 if [[ $ZSH_EVAL_CONTEXT == toplevel ]]; then
 	ZSHDATADIR=$2 root=$2/antidote lock=$2/antidote/maintenance.lock
 	lock_id='' removed_count=0
-	trap '__dotfiles_finish_refresh $?' EXIT
-	trap 'exit 129' HUP
-	trap 'exit 130' INT
-	trap 'exit 143' TERM
+	__dotfiles_maintenance_traps
+	trap '__dotfiles_finish_refresh "${pending_signal:-$?}"' EXIT
 	builtin source "${0:A:h}/cache.zsh" && builtin source "${0:A:h:h}/maintenance/lock.zsh" ||
 		{ print -ru2 -- 'Restore maintenance modules with the dotfiles installer.'; exit 1; }
 	__dotfiles_completion_main "$@"

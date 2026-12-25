@@ -100,14 +100,15 @@ git_version=$(command git --version) &&
 function __dotfiles_finish_plugins()
 {
 	local -i primary=$1 cleanup=0
-	trap - EXIT
 	trap '' HUP INT TERM
+	trap - EXIT
+	[[ -n $lock_id ]] || exit "$primary"
 	if (( invalidate_dump )) && ! __dotfiles_invalidate_completion; then
 		print -ru2 -- 'Final completion cache invalidation failed.'
 		cleanup=1
 	fi
-	if __dotfiles_owns_lock; then
-		if ! command rm -f -- "$lock/loader.zsh" "$lock/bundle.zsh" ||
+	if (( staging || cloning )) && __dotfiles_owns_lock; then
+		if { (( staging )) && ! command rm -f -- "$lock/loader.zsh" "$lock/bundle.zsh"; } ||
 				{ (( cloning )) && ! command rm -rf -- "$lock/manager"; }; then
 			print -ru2 -- "Cannot clean plugin staging in ${(q)lock}."
 			cleanup=1
@@ -130,13 +131,11 @@ function __dotfiles_finish_plugins()
 
 typeset -a candidates
 lock_id=''
-invalidate_dump=0 published=0 cloning=0
+invalidate_dump=0 published=0 cloning=0 staging=0
 phase='cache preflight'
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+__dotfiles_maintenance_traps
+trap '__dotfiles_finish_plugins "${pending_signal:-$?}"' EXIT
 __dotfiles_acquire_lock || exit 1
-trap '__dotfiles_finish_plugins $?' EXIT
 __dotfiles_check_caches || exit 1
 phase='Antidote preparation'
 if [[ -e $root/loader.zsh || -L $root/loader.zsh ]]; then
@@ -183,5 +182,6 @@ if [[ $operation == update ]]; then
 fi
 phase='bundle generation and loader publication'
 __dotfiles_owns_lock || exit 1
+staging=1
 __dotfiles_make_loader || exit $?
 published=1

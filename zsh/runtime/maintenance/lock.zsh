@@ -24,10 +24,13 @@ function __dotfiles_acquire_lock()
 	if __dotfiles_absent "$root"; then
 		command mkdir -- "$root" || return 1
 	fi
-	if __dotfiles_cache_directory "$root" && command mkdir -- "$lock" &&
-			__dotfiles_cache_directory "$lock"; then
+	__dotfiles_cache_directory "$root" || return 1
+	# A path alone cannot prove ownership after a failed or interrupted mkdir.
+	local -i defer_signal=1
+	if command mkdir -- "$lock" && __dotfiles_cache_directory "$lock"; then
 		lock_id=$REPLY
-		return 0
+		defer_signal=0
+		return "${pending_signal:-0}"
 	fi
 	print -ru2 -- "Cannot confirm lock acquisition. Inspect ${(q)lock} before retrying."
 	return 1

@@ -271,6 +271,14 @@ LOADER
             self.assertNotIn(old, text.replace(new, ''))
         path.write_text(text)
 
+    def interrupt_lock_creation(self):
+        self.mock_command('mkdir', """
+/bin/mkdir "$@"
+if [[ ${2-} == "$HOME/.zsh_data/antidote/maintenance.lock" ]]; then
+    kill -"$TEST_SIGNAL" "$PPID"
+fi
+""")
+
     def completion_dumps(self):
         return {dump.name: dump.read_bytes() for dump in self.plugin_root.parent.glob('.zcompdump-dotfiles.*')}
 
@@ -2766,6 +2774,29 @@ __dotfiles_refresh_theme() {
         self.env['TEST_PLUGIN_FAILURE'] = ''
         self.plugin_shell('install-plugins')
         self.assertTrue(target.is_file())
+
+    def test_plugin_signal_after_lock_creation(self):
+        self.mock_antidote()
+        self.plugin_root.mkdir(parents=True)
+        self.plugin_loader.write_text('# previous loader\n')
+        cache = self.plugin_root.parent / '.zcompdump-dotfiles.4.5'
+        cache.write_text('keep')
+        self.interrupt_lock_creation()
+        lock = self.plugin_root / 'maintenance.lock'
+        for command, signal, rc in (('install-plugins', 'TERM', 143), ('update-plugins', 'INT', 130)):
+            with self.subTest(command=command):
+                if command == 'update-plugins':
+                    (self.plugin_root / 'manager').mkdir()
+                self.env['TEST_SIGNAL'] = signal
+                self.plugin_shell(command, rc)
+                self.assertFalse((self.home / 'maintenance-trace').exists())
+                self.assertEqual(self.plugin_loader.read_text(), '# previous loader\n')
+                self.assertEqual(cache.read_text(), 'keep')
+                try:
+                    self.assertFalse(lock.exists())
+                finally:
+                    if lock.is_dir():
+                        lock.rmdir()
 
     def test_plugin_cache_failure_boundaries(self):
         self.mock_antidote()
