@@ -28,6 +28,8 @@ INTERVAL = 0.1
 GH_TIMEOUT = 10
 READY_TIMEOUT = 5
 POLL_INTERVAL = 15
+RUNNERS = {'Ubuntu': 'ubuntu-26.04', 'macOS ARM64': 'macos-26'}
+DIAGNOSTIC_TIMEOUT = 3
 FINGERPRINT_TIMEOUT = 10
 RUNNER_GRACE = 45
 WORKFLOW = '.github/workflows/test.yml'
@@ -274,6 +276,21 @@ def gh(*args, timeout=GH_TIMEOUT):
                                 capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as error:
         raise RetryLookup(f'GitHub lookup timed out: {args[0:2]}') from error
+    if '--include' in args:
+        headers, _, body = result.stdout.partition('\n\n')
+        if re.search(r'^HTTP/[^ ]+ 429\b', headers) or 'HTTP 429' in result.stderr:
+            delay = re.search(r'^Retry-After: (\d+)', headers, re.I | re.M)
+            reset = re.search(r'^X-RateLimit-Reset: (\d+)', headers, re.I | re.M)
+            error = RetryLookup('HTTP 429')
+            # Without a usable retry boundary, suspend optional queries for this watch.
+            error.delay = math.inf
+            if delay or reset:
+                error.delay = max(float(delay[1]) if delay else 0, float(reset[1]) - time.time() if reset else 0)
+            raise error
+        if not result.returncode:
+            if re.search(r'^Link: .*rel="next"', headers, re.I | re.M):
+                raise ValueError('Incomplete pagination')
+            return json.loads(body)
     if result.returncode:
         message = result.stderr.strip() or f'gh exited {result.returncode}'
         if re.search(r'HTTP (?:429|5\d\d)|rate limit|timeout|connection|no such host|EOF', message, re.I):
@@ -558,7 +575,150 @@ def local_job(job, request, deadline):
     return record
 
 
+def attempt_jobs(run):
+    path = f"repos/{run['repository']['full_name']}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs"
+    payload = gh('api', path + '?per_page=100', '--include', timeout=DIAGNOSTIC_TIMEOUT)
+    jobs = payload['jobs']
+    if (not isinstance(jobs, list) or type(payload['total_count']) is not int
+            or len(jobs) != payload['total_count'] or any(not isinstance(j, dict) for j in jobs)):
+        raise ValueError('Incomplete jobs response')
+    return jobs
+
+
+def timestamp(value):
+    if isinstance(value, str) and re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z', value):
+        try:
+            return datetime.fromisoformat(value[:-1] + '+00:00')
+        except ValueError:
+            pass
+    return None
+
+
+def platform_job(run, jobs, platform, label, job_id):
+    job, = [j for j in jobs if j.get('name') == f'Tests ({platform})']
+    if (type(job['id']) is not int or job['id'] < 1 or job['labels'] != [label]
+            or type(job['run_id']) is not int or job['run_id'] != run['id']
+            or type(job['run_attempt']) is not int or job['run_attempt'] != run['run_attempt']
+            or job['head_sha'] != run['head_sha']
+            or job_id not in ('UNKNOWN', job['id'])
+            or sum(j.get('id') == job['id'] for j in jobs) != 1):
+        raise ValueError
+    created, start, end = (timestamp(job.get(k)) for k in ('created_at', 'started_at', 'completed_at'))
+    # A rerun can copy a prior job with a fresh ID and attempt number.
+    attempt_start = timestamp(run.get('run_started_at'))
+    if ((created and end and end < created)
+            or (run['run_attempt'] > 1 and
+                (not created or not attempt_start or created < attempt_start
+                 or (start and start < created)
+                 or any((timestamp(step.get('started_at')) or created) < attempt_start
+                        for step in job['steps'] if isinstance(step, dict))))):
+        raise ValueError
+    if run['conclusion'] == 'success' and job['conclusion'] not in ('success', 'skipped'):
+        raise ValueError
+    return job, created, start, end
+
+
+def runner_state(job, terminal, assigned):
+    runner, name, steps = job['runner_id'], job['runner_name'], job['steps']
+    status, conclusion = job['status'], job['conclusion']
+    if (type(runner) is not int or runner < 0 or not isinstance(name, str)
+            or bool(runner) != bool(name) or (runner and not name.strip())
+            or not isinstance(steps, list) or (not runner and steps)
+            or status not in ('queued', 'in_progress', 'completed')
+            or (terminal and status != 'completed')
+            or (status == 'completed' and conclusion not in
+                ('success', 'failure', 'cancelled', 'timed_out', 'neutral', 'skipped'))
+            or (status != 'completed' and conclusion is not None)):
+        raise ValueError
+    if not runner:
+        if not assigned and status == 'queued':
+            return 'QUEUED', 'empty-runner-and-steps'
+        if not assigned and conclusion == 'cancelled':
+            return 'UNASSIGNED_CANCELLED', 'empty-runner-and-steps'
+        raise ValueError
+    started = []
+    for step in steps:
+        if not isinstance(step, dict):
+            raise ValueError
+        if step['status'] == 'completed' and step['conclusion'] not in (
+                'success', 'failure', 'cancelled', 'timed_out', 'skipped', 'neutral'):
+            raise ValueError
+        if step['status'] != 'completed' and step['conclusion'] is not None:
+            raise ValueError
+        if step['conclusion'] == 'skipped':
+            continue
+        if step['started_at'] is None and step['status'] in ('queued', 'pending'):
+            continue
+        if not timestamp(step['started_at']) or step['status'] not in ('in_progress', 'completed'):
+            raise ValueError
+        if type(step['number']) is not int or step['number'] < 1:
+            raise ValueError
+        if status == 'queued' or (status == 'completed' and step['status'] != 'completed'):
+            raise ValueError
+        started.append(step)
+    if not started:
+        return ('UNKNOWN' if conclusion else 'ASSIGNED'), 'runner-without-step'
+    interrupted = next((s for s in started if s['conclusion'] in ('cancelled', 'timed_out')), started[-1])
+    state = {'timed_out': 'EXECUTION_TIMEOUT', 'cancelled': 'EXECUTION_CANCELLED'}.get(conclusion, 'RUNNING')
+    stage = {
+        'Set up job': 'setup',
+        'Prepare Ubuntu validation tools': 'setup',
+        'Prepare macOS validation tools': 'setup',
+        'Run tests and enforce required coverage groups': 'main-tests',
+        'Verify the production installer lock on hosted macOS': 'production-lock',
+        'Run verification watcher tests': 'watcher-tests',
+    }.get(interrupted.get('name'), 'other')
+    return state, f"runner-and-step-{interrupted['number']} stage={stage}"
+
+
+def report_jobs(run, jobs, previous, assigned, error):
+    terminal = run['status'] == 'completed'
+    for platform, label in RUNNERS.items():
+        # Keep the pinned job ID across transient lookup failures.
+        job_id = previous.get(platform, ('UNKNOWN',))[0]
+        conclusion = assignment = 'UNKNOWN'
+        state, evidence = 'UNKNOWN', error or 'invalid-or-conflicting-data'
+        times = ''
+        try:
+            job, created, start, end = platform_job(run, jobs, platform, label, job_id)
+            job_id = job['id']
+            if (type(job.get('runner_id')) is int and job['runner_id'] > 0
+                    and isinstance(job.get('runner_name'), str) and job['runner_name'].strip()):
+                assigned.add(platform)
+                assignment = 'ASSIGNED'
+            state, evidence = runner_state(job, terminal, platform in assigned)
+            conclusion = job['conclusion'] or 'pending'
+            if state in ('QUEUED', 'UNASSIGNED_CANCELLED'):
+                assignment = 'UNASSIGNED'
+                until = datetime.now(timezone.utc) if state == 'QUEUED' else end
+                if created and until and until >= created:
+                    times = f' unassigned_s={(until - created).total_seconds():.1f}'
+            elif assignment == 'ASSIGNED':
+                executed = state in ('RUNNING', 'EXECUTION_CANCELLED', 'EXECUTION_TIMEOUT')
+                if start and created and (start > created or (executed and start == created)):
+                    times = f' wait_s={(start - created).total_seconds():.1f}'
+                if executed and start and end and end >= start:
+                    times += f' execution_s={(end - start).total_seconds():.1f}'
+        except (ValueError, TypeError, KeyError):
+            state = 'UNKNOWN'
+        observation = job_id, state, assignment, conclusion, evidence
+        if not terminal and previous.get(platform) == observation:
+            continue
+        previous[platform] = observation
+        url = f"{run['html_url']}/job/{job_id}" if isinstance(job_id, int) else 'UNKNOWN'
+        review = (' review=verify-manually-see-docs/codex-watch.md'
+                  if platform == 'macOS ARM64' and state == 'UNASSIGNED_CANCELLED' and terminal else '')
+        cause = 'timeout' if state == 'EXECUTION_TIMEOUT' else 'UNKNOWN'
+        print(f"{utc_now()} platform={platform} run={run['id']} attempt={run['run_attempt']} "
+              f"job={job_id} url={url} sha={run['head_sha']} workflow={run['status']} state={state} "
+              f"assignment={assignment} conclusion={conclusion} cause={cause} evidence={evidence}{times}{review}",
+              flush=True)
+
+
 def ci_job(job, request, deadline):
+    previous, assigned = {}, set()
+    last_status = None
+    next_query = blocked_until = 0
     last_error = None
     while True:
         boundary = stopped(job, deadline)
@@ -574,11 +734,34 @@ def ci_job(job, request, deadline):
         except RetryLookup as error:
             last_error = str(error)
             print(f'Transient GitHub lookup failure: {error}', flush=True)
+            poll_end = time.monotonic() + POLL_INTERVAL
         else:
             boundary = stopped(job, deadline)
             if boundary:
                 return result(boundary)
             last_error = None
+            now = time.monotonic()
+            poll_end = now + POLL_INTERVAL
+            changed = run['status'] != last_status
+            last_status = run['status']
+            due = changed or (now >= next_query and len(assigned) < len(RUNNERS))
+            if due and now >= blocked_until and deadline - now > GH_TIMEOUT:
+                next_query = now + 60
+                jobs, warning = [], None
+                try:
+                    jobs = attempt_jobs(run)
+                except (JobError, OSError, ValueError, KeyError, TypeError, RecursionError) as error:
+                    status = re.search(r'HTTP (403|404|5[0-9]{2})', str(error))
+                    warning = f'http-{status[1]}' if status else 'lookup-failed'
+                    if hasattr(error, 'delay'):
+                        blocked_until = time.monotonic() + error.delay
+                        warning = 'rate-limited'
+                boundary = stopped(job, deadline)
+                if boundary:
+                    return result(boundary)
+                report_jobs(run, jobs, previous, assigned, warning)
+            elif last_status == 'completed':
+                report_jobs(run, [], previous, assigned, 'lookup-deferred')
             if run['status'] == 'completed':
                 conclusion = run['conclusion']
                 if conclusion == 'success':
@@ -588,7 +771,7 @@ def ci_job(job, request, deadline):
                 else:
                     outcome = 'FAILED'
                 return result(outcome, remote_conclusion=conclusion)
-        end = min(deadline, time.monotonic() + POLL_INTERVAL)
+        end = min(deadline, poll_end)
         while time.monotonic() < end and not stopped(job, deadline):
             time.sleep(min(INTERVAL, max(0, end - time.monotonic())))
 
