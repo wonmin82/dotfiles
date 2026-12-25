@@ -54,7 +54,22 @@ function __dotfiles_make_loader()
 	(( $#libraries )) || { __dotfiles_plugin_error 'Oh My Zsh lib has no library files.'; return 1; }
 	print -r -- "typeset -g _dotfiles_omz_root=${(qqqq)checkouts[$omz]}" >> "$lock/loader.zsh" || return $?
 	command zsh -dfn "$lock/loader.zsh" || return $?
-	__dotfiles_owns_lock && command mv -f -- "$lock/loader.zsh" "$root/loader.zsh"
+	__dotfiles_owns_lock && __dotfiles_cache_object "$lock/loader.zsh" file || return 1
+	phase='loader rename'
+	local staged_id=$REPLY
+	local -i defer_signal=1 move_status=0
+	# A failed or interrupted mv can still have completed the rename.
+	command mv -f -- "$lock/loader.zsh" "$root/loader.zsh" || move_status=$?
+	if __dotfiles_cache_object "$root/loader.zsh" file && [[ $REPLY == "$staged_id" ]]; then
+		publication=published
+	elif ! __dotfiles_owns_lock || ! __dotfiles_cache_object "$lock/loader.zsh" file ||
+			[[ $REPLY != "$staged_id" ]]; then
+		publication=unknown
+	fi
+	defer_signal=0
+	[[ -z $pending_signal ]] || return "$pending_signal"
+	(( ! move_status )) || return "$move_status"
+	[[ $publication == published ]]
 }
 
 if (( $# != 4 )) || [[ $1 != (install|update) || $2 != /* || $2 == / ]]; then
@@ -99,7 +114,7 @@ git_version=$(command git --version) &&
 
 function __dotfiles_finish_plugins()
 {
-	local -i primary=$1 cleanup=0
+	local -i primary=$1 cleanup=0 staging_error=0
 	trap '' HUP INT TERM
 	trap - EXIT
 	[[ -n $lock_id ]] || exit "$primary"
@@ -108,18 +123,26 @@ function __dotfiles_finish_plugins()
 		cleanup=1
 	fi
 	if (( staging || cloning )) && __dotfiles_owns_lock; then
-		if { (( staging )) && ! command rm -f -- "$lock/loader.zsh" "$lock/bundle.zsh"; } ||
-				{ (( cloning )) && ! command rm -rf -- "$lock/manager"; }; then
+		if (( cloning )); then
+			command rm -rf -- "$lock/manager" || staging_error=1
+		else
+			local -a files=("$lock/bundle.zsh")
+			[[ $publication != before ]] || files+=("$lock/loader.zsh")
+			command rm -f -- "${files[@]}" || staging_error=1
+		fi
+		if (( staging_error )); then
 			print -ru2 -- "Cannot clean plugin staging in ${(q)lock}."
 			cleanup=1
 		fi
 	fi
 	__dotfiles_release_lock || cleanup=1
 	if (( primary || cleanup )); then
-		if (( published )); then
+		if [[ $publication == published ]]; then
 			print -ru2 -- 'The new plugin loader is already published.'
+		elif [[ $publication == unknown ]]; then
+			print -ru2 -- "Cannot confirm loader publication. Inspect ${(q)root}/loader.zsh before retrying."
 		else
-			print -ru2 -- "Plugin maintenance failed during $phase before loader publication. Manager setup or plugin changes may remain."
+			print -ru2 -- "Plugin maintenance failed before loader publication ($phase). Manager setup or plugin changes may remain."
 		fi
 		print -ru2 -- 'After resolving any lock conflict, run refresh-completions if needed.'
 		(( primary )) && exit "$primary"
@@ -131,7 +154,7 @@ function __dotfiles_finish_plugins()
 
 typeset -a candidates
 lock_id=''
-invalidate_dump=0 published=0 cloning=0 staging=0
+invalidate_dump=0 publication=before cloning=0 staging=0
 phase='cache preflight'
 __dotfiles_maintenance_traps
 trap '__dotfiles_finish_plugins "${pending_signal:-$?}"' EXIT
@@ -180,8 +203,7 @@ if [[ $operation == update ]]; then
 	# command does not reload the parent's Antidote functions itself.
 	builtin source "$manager/antidote.zsh" || exit $?
 fi
-phase='bundle generation and loader publication'
+phase='bundle generation'
 __dotfiles_owns_lock || exit 1
 staging=1
 __dotfiles_make_loader || exit $?
-published=1

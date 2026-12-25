@@ -2798,6 +2798,63 @@ __dotfiles_refresh_theme() {
                     if lock.is_dir():
                         lock.rmdir()
 
+    def test_plugin_loader_publication_signals(self):
+        self.mock_antidote()
+        self.plugin_shell('install-plugins')
+        self.mock_command('mv', """
+if [[ ${1-} != -f || ${4-} != "$HOME/.zsh_data/antidote/loader.zsh" ]]; then
+    exec /bin/mv "$@"
+fi
+[[ -s $3 ]]
+if [[ $TEST_PHASE == before ]]; then
+    kill -TERM "$PPID"
+    exit 37
+fi
+/bin/mv "$@"
+case $TEST_PHASE in
+    unknown) /bin/mv "$4" "$HOME/aside"; exit 37 ;;
+    cleanup) ln -s missing "$HOME/.zsh_data/.zcompdump-dotfiles.7.8"
+             touch "$HOME/.zsh_data/antidote/maintenance.lock/user" ;;
+esac
+kill -"$TEST_SIGNAL" "$PPID"
+""")
+        self.mock_command('rmdir', """
+if [[ $TEST_PHASE == cleanup ]]; then
+    kill -HUP "$PPID"
+    echo attempted >> "$HOME/releases"
+fi
+exec /bin/rmdir "$@"
+""")
+        lock = self.plugin_root / 'maintenance.lock'
+        for phase, signal, rc in (('before', 'TERM', 143), ('after', 'HUP', 129),
+                                  ('after', 'INT', 130), ('after', 'TERM', 143),
+                                  ('unknown', '', 37), ('cleanup', 'TERM', 143)):
+            with self.subTest(phase=phase, signal=signal):
+                self.env.update(TEST_PHASE=phase, TEST_SIGNAL=signal)
+                self.plugin_loader.write_text('# previous loader\n')
+                old = self.plugin_loader.stat()
+                result = self.plugin_shell('update-plugins', rc)
+                self.assertNotIn('loader is ready', result.stdout)
+                self.assertEqual(lock.exists(), phase == 'cleanup')
+                if phase == 'before':
+                    self.assertTrue(os.path.samestat(old, self.plugin_loader.stat()))
+                    self.assertEqual(self.plugin_loader.read_text(), '# previous loader\n')
+                    self.assertIn('before loader publication', result.stderr)
+                elif phase == 'unknown':
+                    self.assertTrue((self.home / 'aside').exists())
+                    self.assertIn('Cannot confirm loader publication', result.stderr)
+                    self.assertNotIn('before loader publication', result.stderr)
+                else:
+                    self.assertFalse(os.path.samestat(old, self.plugin_loader.stat()))
+                    self.assertIn('# dotfiles loader', self.plugin_loader.read_text())
+                    self.assertIn('already published', result.stderr)
+                    self.assertNotIn('before loader publication', result.stderr)
+                    if phase == 'cleanup':
+                        self.assertIn('invalidation failed', result.stderr)
+                        self.assertIn('Cannot release lock', result.stderr)
+                        self.assertTrue((lock / 'user').exists())
+                        self.assertEqual((self.home / 'releases').read_text().splitlines(), ['attempted'])
+
     def test_plugin_cache_failure_boundaries(self):
         self.mock_antidote()
         cache = self.plugin_root.parent / '.zcompdump-dotfiles.4.5'
