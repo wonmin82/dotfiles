@@ -135,17 +135,29 @@ without a retry boundary. No diagnostic retries run in the background.
 | QUEUED | Queued job with numeric runner ID zero, empty name and empty steps array |
 | ASSIGNED | Positive runner ID and nonempty name, no started step yet |
 | RUNNING | Assigned with a real step start, including completed execution with a separate conclusion |
-| UNASSIGNED_CANCELLED | Completed and cancelled with all three explicit empty runner fields as above and no previous assignment |
-| EXECUTION_TIMEOUT | Assigned, started execution and job conclusion `timed_out` |
+| UNASSIGNED_CANCELLED | Completed and cancelled with all three explicit empty runner fields as above and no previous assignment or step start |
+| EXECUTION_TIMEOUT | Assigned and executing with a job timeout or a timed-out step in a failed or cancelled job |
 | EXECUTION_CANCELLED | Assigned, started execution and cancelled without timeout proof |
 | UNKNOWN | Missing, malformed, contradictory or unavailable evidence, including cancellation after assignment before a step starts |
 
-Skipped steps can have timestamps. They do not prove execution. A lookup
-failure, incomplete page, duplicate name, wrong label, mismatched identity,
+A valid step start on the pinned job rules out later nonassignment even
+across lookup errors. A start alone cannot confirm assignment or stop periodic
+lookups. Skipped steps and pending or queued steps without a start do not count.
+
+`timeout_source=job` takes precedence over `timeout_source=step`. A step
+timeout alone cannot establish exhaustion of the job limit. A successful
+job retains success even if a step timed out. The timed-out step takes
+priority for the reported number and stage (`setup`, `checkout`, `mise-global`,
+`main-tests`, `production-lock`, `watcher-tests` or `other`).
+
+A lookup failure, incomplete page, duplicate name, wrong label, mismatched identity,
 copied prior attempt or active job after workflow completion cannot establish
 a cancellation before assignment. Use `unassigned_s` for elapsed observation
 without assignment, `wait_s` for estimated creation-to-start delay and
-`execution_s` for start-to-completion time. Neither elapsed time near a limit
+`execution_s` for start-to-completion time. Missing or invalid timestamps
+exclude the intervals that use them. A start before creation or after
+completion invalidates both intervals without erasing assignment evidence.
+Zero wait requires execution evidence. Neither elapsed time near a limit
 nor `assignment=UNASSIGNED conclusion=cancelled cause=UNKNOWN` establishes
 an outage, scheduler policy, intentional stop or permission to rerun.
 

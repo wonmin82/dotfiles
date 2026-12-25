@@ -606,19 +606,41 @@ def platform_job(run, jobs, platform, label, job_id):
     created, start, end = (timestamp(job.get(k)) for k in ('created_at', 'started_at', 'completed_at'))
     # A rerun can copy a prior job with a fresh ID and attempt number.
     attempt_start = timestamp(run.get('run_started_at'))
-    if ((created and end and end < created)
-            or (run['run_attempt'] > 1 and
-                (not created or not attempt_start or created < attempt_start
-                 or (start and start < created)
-                 or any((timestamp(step.get('started_at')) or created) < attempt_start
-                        for step in job['steps'] if isinstance(step, dict))))):
-        raise ValueError
+    if run['run_attempt'] > 1:
+        if (not created or not attempt_start or created < attempt_start
+                or (end and end < created) or (start and start < created)
+                or any((timestamp(step.get('started_at')) or created) < attempt_start
+                       for step in job['steps'] if isinstance(step, dict))):
+            raise ValueError
+    # A contradictory start invalidates both intervals, independently of assignment.
+    if start and ((created and start < created) or (end and end < start)):
+        start = None
     if run['conclusion'] == 'success' and job['conclusion'] not in ('success', 'skipped'):
         raise ValueError
     return job, created, start, end
 
 
-def runner_state(job, terminal, assigned):
+def step_started(step):
+    if not isinstance(step, dict):
+        raise ValueError
+    status, conclusion = step['status'], step['conclusion']
+    if status == 'completed':
+        if conclusion == 'skipped':
+            return False
+        if conclusion not in ('success', 'failure', 'cancelled', 'timed_out', 'neutral'):
+            raise ValueError
+    elif conclusion is not None:
+        raise ValueError
+    elif status in ('queued', 'pending') and step['started_at'] is None:
+        return False
+    elif status != 'in_progress':
+        raise ValueError
+    if not timestamp(step['started_at']) or type(step['number']) is not int or step['number'] < 1:
+        raise ValueError
+    return True
+
+
+def runner_state(job, terminal, seen_evidence, started):
     runner, name, steps = job['runner_id'], job['runner_name'], job['steps']
     status, conclusion = job['status'], job['conclusion']
     if (type(runner) is not int or runner < 0 or not isinstance(name, str)
@@ -631,51 +653,47 @@ def runner_state(job, terminal, assigned):
             or (status != 'completed' and conclusion is not None)):
         raise ValueError
     if not runner:
-        if not assigned and status == 'queued':
+        if seen_evidence:
+            return 'UNKNOWN', 'conflicting-prior-evidence'
+        if status == 'queued':
             return 'QUEUED', 'empty-runner-and-steps'
-        if not assigned and conclusion == 'cancelled':
+        if conclusion == 'cancelled':
             return 'UNASSIGNED_CANCELLED', 'empty-runner-and-steps'
         raise ValueError
-    started = []
-    for step in steps:
-        if not isinstance(step, dict):
-            raise ValueError
-        if step['status'] == 'completed' and step['conclusion'] not in (
-                'success', 'failure', 'cancelled', 'timed_out', 'skipped', 'neutral'):
-            raise ValueError
-        if step['status'] != 'completed' and step['conclusion'] is not None:
-            raise ValueError
-        if step['conclusion'] == 'skipped':
-            continue
-        if step['started_at'] is None and step['status'] in ('queued', 'pending'):
-            continue
-        if not timestamp(step['started_at']) or step['status'] not in ('in_progress', 'completed'):
-            raise ValueError
-        if type(step['number']) is not int or step['number'] < 1:
-            raise ValueError
-        if status == 'queued' or (status == 'completed' and step['status'] != 'completed'):
-            raise ValueError
-        started.append(step)
     if not started:
         return ('UNKNOWN' if conclusion else 'ASSIGNED'), 'runner-without-step'
-    interrupted = next((s for s in started if s['conclusion'] in ('cancelled', 'timed_out')), started[-1])
-    state = {'timed_out': 'EXECUTION_TIMEOUT', 'cancelled': 'EXECUTION_CANCELLED'}.get(conclusion, 'RUNNING')
+    if status == 'queued' or (status == 'completed' and any(s['status'] != 'completed' for s in started)):
+        raise ValueError
+    timeout = next((s for s in started if s['conclusion'] == 'timed_out'), None)
+    stop = 'failure' if conclusion == 'failure' else 'cancelled'
+    interrupted = timeout or next((s for s in started if s['conclusion'] == stop), started[-1])
+    source = 'job' if conclusion == 'timed_out' else ('step' if timeout else None)
+    if source and conclusion in ('timed_out', 'failure', 'cancelled'):
+        state = 'EXECUTION_TIMEOUT'
+    else:
+        state = 'EXECUTION_CANCELLED' if conclusion == 'cancelled' else 'RUNNING'
+    step_name = interrupted.get('name', '')
     stage = {
         'Set up job': 'setup',
         'Prepare Ubuntu validation tools': 'setup',
         'Prepare macOS validation tools': 'setup',
+        'Verify global mise maintenance in a disposable Linux account': 'mise-global',
+        'Verify global mise maintenance in a disposable macOS account': 'mise-global',
         'Run tests and enforce required coverage groups': 'main-tests',
         'Verify the production installer lock on hosted macOS': 'production-lock',
         'Run verification watcher tests': 'watcher-tests',
-    }.get(interrupted.get('name'), 'other')
-    return state, f"runner-and-step-{interrupted['number']} stage={stage}"
+    }.get(step_name, 'other')
+    if isinstance(step_name, str) and step_name.startswith('Run actions/checkout@'):
+        stage = 'checkout'
+    evidence = f"runner-and-step-{interrupted['number']} stage={stage}"
+    return state, evidence + (f' timeout_source={source}' if source else '')
 
 
 def report_jobs(run, jobs, previous, assigned, error):
     terminal = run['status'] == 'completed'
     for platform, label in RUNNERS.items():
-        # Keep the pinned job ID across transient lookup failures.
-        job_id = previous.get(platform, ('UNKNOWN',))[0]
+        # Keep job identity and execution evidence across transient lookup failures.
+        job_id, seen_step = previous.get(platform, ('UNKNOWN', False))[:2]
         conclusion = assignment = 'UNKNOWN'
         state, evidence = 'UNKNOWN', error or 'invalid-or-conflicting-data'
         times = ''
@@ -686,7 +704,18 @@ def report_jobs(run, jobs, previous, assigned, error):
                     and isinstance(job.get('runner_name'), str) and job['runner_name'].strip()):
                 assigned.add(platform)
                 assignment = 'ASSIGNED'
-            state, evidence = runner_state(job, terminal, platform in assigned)
+            # Preserve real starts even when other steps or runner fields are malformed.
+            started, invalid = [], False
+            for step in job['steps']:
+                try:
+                    if step_started(step):
+                        started.append(step)
+                except (KeyError, ValueError):
+                    invalid = True
+            seen_step = seen_step or bool(started)
+            if invalid:
+                raise ValueError
+            state, evidence = runner_state(job, terminal, seen_step or platform in assigned, started)
             conclusion = job['conclusion'] or 'pending'
             if state in ('QUEUED', 'UNASSIGNED_CANCELLED'):
                 assignment = 'UNASSIGNED'
@@ -701,7 +730,7 @@ def report_jobs(run, jobs, previous, assigned, error):
                     times += f' execution_s={(end - start).total_seconds():.1f}'
         except (ValueError, TypeError, KeyError):
             state = 'UNKNOWN'
-        observation = job_id, state, assignment, conclusion, evidence
+        observation = job_id, seen_step, state, assignment, conclusion, evidence
         if not terminal and previous.get(platform) == observation:
             continue
         previous[platform] = observation

@@ -978,7 +978,7 @@ class WatcherTests(unittest.TestCase):
         from statistics import median
         # Newest first. Ignore the retry and freeze before excluding any observations.
         rows = [self.runner_job(id=i, run_id=i, runner_id=8, runner_name='host',
-                                steps=[dict(number=1, started_at='2026-01-01T00:00:01Z',
+                                steps=[dict(number=1, started_at='2026-01-01T00:00:08Z',
                                             status='completed', conclusion='success')],
                                 conclusion='success', created_at='2026-01-01T00:00:00Z',
                                 started_at='2026-01-01T00:00:07Z') for i in range(21, 0, -1)]
@@ -998,6 +998,8 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(round(100 * len(assigned) / valid, 1), 94.7)
         waits = [float(line.split('wait_s=')[1].split()[0]) for line in lines if 'wait_s=' in line]
         self.assertEqual((len(waits), median(waits)), (15, 7))
+        reversed_end = dict(cohort[4], completed_at='2026-01-01T00:00:02Z')
+        self.assertNotIn('wait_s=', self.diagnostic([reversed_end], id=reversed_end['run_id']))
         self.assertEqual(sum('evidence=runner-and-step-' in line for line in lines), 17)
         self.assertEqual(sum('EXECUTION_TIMEOUT' in line for line in lines), 1)
         # Independently verified intentional and superseded cancellations stay excluded.
@@ -1017,3 +1019,112 @@ class WatcherTests(unittest.TestCase):
             watch.report_jobs(run, [job], {}, set(), None)
         self.assertIn('state=UNKNOWN', output.getvalue().splitlines()[0])
         self.assertNotIn('execution_s=', output.getvalue())
+
+    def test_execution_evidence_survives_lookup_errors_and_stays_job_local(self):
+        step = dict(number=7, status='in_progress', started_at='2026-01-01T00:01:00Z', conclusion=None)
+        active = self.action_run(status='in_progress', conclusion=None)
+        queued = self.runner_job(status='queued', conclusion=None)
+        running = dict(queued, status='in_progress', runner_id=1, runner_name='host', steps=[step])
+        ubuntu = dict(running, id=22, name='Tests (Ubuntu)', labels=['ubuntu-26.04'])
+        skipped = dict(step, status='completed', conclusion='skipped')
+        for fields, blocks in [
+                ({}, True), (dict(steps=[]), True), (dict(runner_name=None), True),
+                (dict(runner_id=None), True), (dict(runner_name=None, steps=[{}, step]), True),
+                (dict(id=12), False), (dict(run_attempt=2), False), (dict(head_sha=PR_SHA), False),
+                (dict(labels=['macos-15']), False), (dict(runner_name=None, steps=[skipped]), False),
+                (dict(runner_name=None, steps=[dict(step, started_at=None, status='pending')]), False),
+                (dict(runner_name=None, steps=[dict(step, started_at=None, status='queued')]), False),
+                (queued, False)]:
+            with self.subTest(fields=fields):
+                previous, assigned = {}, set()
+                with redirect_stdout(io.StringIO()):
+                    watch.report_jobs(active, [queued], previous, assigned, None)
+                    watch.report_jobs(active, [dict(running, **fields), ubuntu], previous, assigned, None)
+                    watch.report_jobs(active, [], previous, assigned, 'lookup-failed')
+                if any(fields.get(key, True) is None for key in ('runner_name', 'runner_id')):
+                    self.assertEqual(assigned, {'Ubuntu'})
+                with redirect_stdout(io.StringIO()) as output:
+                    watch.report_jobs(self.action_run(conclusion='failure'), [self.runner_job()],
+                                      previous.copy(), assigned.copy(), None)
+                line = output.getvalue().splitlines()[-1]
+                for marker in ('UNASSIGNED_CANCELLED', 'assignment=UNASSIGNED', 'review='):
+                    self.assertEqual(marker in line, not blocks, line)
+                if blocks:
+                    self.assertIn('state=UNKNOWN', line)
+                    self.assertIn('conclusion=cancelled', line)
+                with redirect_stdout(io.StringIO()) as output:
+                    watch.report_jobs(active, [running], previous, assigned, None)
+                self.assertIn('state=RUNNING assignment=ASSIGNED', output.getvalue())
+
+        # A failed workflow can contain a cancelled job with contradictory evidence.
+        snapshots = [active, dict(total_count=1, jobs=[dict(running, runner_name=None)]),
+                     self.action_run(conclusion='failure'), dict(total_count=1, jobs=[self.runner_job()])]
+        with patch.object(watch, 'gh', side_effect=snapshots), patch.object(watch, 'POLL_INTERVAL', 0), \
+                redirect_stdout(io.StringIO()) as output:
+            result = watch.ci_job(self.root, dict(repo=REPO, run_id=4, attempt=1, sha=SHA), time.monotonic() + 60)
+        self.assertEqual(result, watch.result('FAILED', remote_conclusion='failure'))
+        self.assertNotIn('review=', output.getvalue())
+        self.assertIn('conflicting-prior-evidence', output.getvalue())
+
+    def test_timeout_precedence_and_remote_results(self):
+        step = dict(number=7, name='Run tests and enforce required coverage groups',
+                    started_at='2026-01-01T00:01:00Z', status='completed', conclusion='timed_out')
+        job = self.runner_job(runner_id=9, runner_name='host')
+        for remote, source, verdict in [('timed_out', 'job', 'FAILED'), ('cancelled', 'step', 'CANCELLED'),
+                                        ('failure', 'step', 'FAILED'), ('success', 'step', 'PASSED')]:
+            with self.subTest(remote=remote):
+                steps = [dict(step, number=2, conclusion='cancelled'), step,
+                         dict(step, number=8, conclusion='success')]
+                payload = dict(total_count=1, jobs=[dict(job, conclusion=remote, steps=steps)])
+                with patch.object(watch, 'gh', side_effect=[self.action_run(conclusion=remote), payload]), \
+                        redirect_stdout(io.StringIO()) as output:
+                    result = watch.ci_job(self.root, dict(repo=REPO, run_id=4, attempt=1, sha=SHA), time.monotonic() + 60)
+                self.assertEqual(result, watch.result(verdict, remote_conclusion=remote))
+                line = output.getvalue().splitlines()[-1]
+                self.assertIn('conclusion=' + remote, line)
+                self.assertEqual(line.count('timeout_source=' + source), 1)
+                self.assertIn('runner-and-step-7 stage=main-tests', line)
+                self.assertEqual(line.count('EXECUTION_TIMEOUT'), int(remote != 'success'))
+                if remote == 'success':
+                    self.assertIn('state=RUNNING', line)
+        line = self.diagnostic([dict(job, conclusion='timed_out', steps=[dict(step, conclusion='cancelled')])])
+        self.assertIn('timeout_source=job', line)
+        for bad in [dict(step, started_at=None), dict(step, conclusion='skipped')]:
+            self.assertNotIn('timeout_source=', self.diagnostic([dict(job, steps=[bad])]))
+
+    def test_diagnostic_stages(self):
+        for name, stage in [('Set up job', 'setup'), ('Run actions/checkout@new-revision', 'checkout'),
+                            ('Prepare Ubuntu validation tools', 'setup'), ('Prepare macOS validation tools', 'setup'),
+                            ('Verify global mise maintenance in a disposable Linux account', 'mise-global'),
+                            ('Verify global mise maintenance in a disposable macOS account', 'mise-global'),
+                            ('Run tests and enforce required coverage groups', 'main-tests'),
+                            ('Verify the production installer lock on hosted macOS', 'production-lock'),
+                            ('Run verification watcher tests', 'watcher-tests'), ('private name', 'other')]:
+            step = dict(name=name, number=3, status='completed', conclusion='cancelled', started_at='2026-01-01T00:01:00Z')
+            line = self.diagnostic([self.runner_job(runner_id=1, runner_name='host', steps=[step])])
+            with self.subTest(name=name):
+                self.assertIn('stage=' + stage, line)
+                self.assertNotIn(name, line)
+
+    def test_job_times_require_ordered_boundaries(self):
+        early, middle, late = ('2026-01-01T00:' + m + ':00Z' for m in ('00', '02', '05'))
+        step = dict(number=7, status='completed', conclusion='success', started_at=middle)
+        job = self.runner_job(runner_id=1, runner_name='host', steps=[step])
+        for created, start, end, wait, duration in [
+                (early, middle, late, 120, 180), (middle, early, late, None, None),
+                (early, late, middle, None, None), (late, middle, early, None, None),
+                (early, None, late, None, None), (early, 'bad', late, None, None),
+                (early, early, late, 0, 300), (False, middle, late, None, 180),
+                (early, middle, None, 120, None)]:
+            with self.subTest(created=created, start=start, end=end):
+                row = dict(job, created_at=created, started_at=start, completed_at=end)
+                if end is None:
+                    row.update(status='in_progress', conclusion=None)
+                    line = self.diagnostic([row], status='in_progress', conclusion=None)
+                else:
+                    line = self.diagnostic([row])
+                self.assertIn('assignment=ASSIGNED', line)
+                self.assertIn('runner-and-step-7', line)
+                for key, value in [('wait_s', wait), ('execution_s', duration)]:
+                    self.assertEqual([word for word in line.split() if word.startswith(key + '=')],
+                                     [] if value is None else [f'{key}={value:.1f}'])
