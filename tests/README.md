@@ -140,7 +140,7 @@ itself and to change `PATH` and `fpath`. tmux uses an identified server
 with a disposable socket. Run tmux tests where Unix-domain sockets are
 available. The tests fail if they cannot create the socket.
 
-The shared-history test starts two interactive Zsh writers in the private
+Each shared-history test starts two interactive Zsh writers in the private
 tmux server. Each pane waits to start Zsh until the harness records its
 identity. Cleanup requests shell exit, shuts down the server, and separately
 checks both writer PIDs before recursive removal. An unconfirmed exit leaves
@@ -243,7 +243,10 @@ targets, stale owned functions, and mappings outside the active direct-PATH
 completion candidates.
 Process completion presses Tab in a private tmux server with `ps` fixtures in
 the BSD, procps and BusyBox formats and without `ps`. Two shells in a private
-tmux server share commands through a temporary history file.
+tmux server share ordinary commands through a temporary history file and
+exclude leading spaces with and without hstr. `test_zsh_completion.py`
+uses the same installed startup fixture for cache checks, refresh, locks,
+signals and live registration preservation.
 These tests
 are hosted regressions. They do not cover the real Kervlo CLI, its HOME
 validation, native Homebrew, `man` lookup, Intel or Rosetta macOS, or DSM.

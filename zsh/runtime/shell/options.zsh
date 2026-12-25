@@ -9,7 +9,7 @@ setopt list_types
 setopt rc_quotes
 setopt interactive_comments
 setopt no_clobber
-setopt rm_star_silent
+unsetopt rm_star_silent
 
 setopt extended_glob
 setopt numeric_glob_sort

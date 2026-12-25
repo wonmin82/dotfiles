@@ -7,19 +7,20 @@ function __dotfiles_collect_caches()
 
 function __dotfiles_validate_caches()
 {
-	local file REPLY
-	local -i errors=0
+	local file
+	local -i invalid=0
 	for file in "${candidates[@]}"; do
 		if ! __dotfiles_cache_object "$file" file; then
 			print -ru2 -- "Unsafe or inaccessible completion cache: ${(q)file}"
-			(( ++errors ))
+			(( ++invalid ))
 		fi
 	done
 	if [[ ${1-} != verify ]] && (( $#candidates )) && [[ ! -w $ZSHDATADIR ]]; then
 		print -ru2 -- "Cannot delete caches in ${(q)ZSHDATADIR}."
 		return 1
 	fi
-	(( ! errors ))
+	REPLY=$invalid
+	(( ! invalid ))
 }
 
 function __dotfiles_check_caches()
@@ -40,6 +41,9 @@ function __dotfiles_invalidate_completion()
 	for file in "${candidates[@]}"; do
 		if ! __dotfiles_owns_lock || ! command rm -- "$file"; then
 			print -ru2 -- "Failed: ${(q)file}. Removed: $removed, failed: 1, unprocessed: $(( $#candidates - removed - 1 ))."
+			for file in "${(@)candidates[removed+2,-1]}"; do
+				print -ru2 -- "Unprocessed: ${(q)file}"
+			done
 			return 1
 		fi
 		(( ++removed ))
@@ -52,9 +56,12 @@ function __dotfiles_completion_status()
 	local result=$1 mode=$2 dump=$3 count=$4 exists=no locked=no
 	local -a compiled=("${(@M)candidates:#*.zwc}")
 	if [[ -n $dump ]]; then
-		[[ ${dump:h} == "$ZSHDATADIR" && ${dump:t} == .zcompdump-dotfiles.<->.<-> ]] || return 1
+		if [[ $dump != "$ZSHDATADIR"/.zcompdump-dotfiles.<->.<-> ]]; then
+			print -ru2 -- 'Cannot confirm startup dump path.'
+			return 1
+		fi
 		if ! __dotfiles_absent "$dump"; then
-			[[ -e $dump || -L $dump ]] || return 1
+			[[ -L $dump || -e $dump ]] || return 1
 			exists=yes
 		fi
 	fi
@@ -75,7 +82,7 @@ function __dotfiles_verify_completion()
 		(( ++errors ))
 	fi
 	__dotfiles_lock_available || (( ++errors ))
-	__dotfiles_validate_caches verify || (( ++errors ))
+	__dotfiles_validate_caches verify || (( errors += REPLY ))
 	if [[ ! -w $ZSHDATADIR ]]; then
 		print -ru2 -- 'Warning: cannot save completion caches.'
 		(( ++warnings ))
@@ -136,13 +143,19 @@ function __dotfiles_completion_main()
 	local REPLY
 	local -a candidates
 	shift 2
-	if [[ $ZSHDATADIR != /* ]] || ! __dotfiles_cache_metadata ||
-			{ ! __dotfiles_absent "$ZSHDATADIR" && ! __dotfiles_cache_directory "$ZSHDATADIR"; } ||
-			{ ! __dotfiles_absent "$root" && ! __dotfiles_cache_directory "$root"; }; then
+	if [[ $ZSHDATADIR != /* ]] || ! __dotfiles_cache_metadata; then
+		print -ru2 -- "Cannot validate absolute data path: ${(q)ZSHDATADIR}"
+		return 1
+	fi
+	if __dotfiles_absent "$ZSHDATADIR"; then
+		candidates=()
+	elif __dotfiles_cache_directory "$ZSHDATADIR" &&
+			{ __dotfiles_absent "$root" || __dotfiles_cache_directory "$root"; }; then
+		__dotfiles_collect_caches || return 1
+	else
 		print -ru2 -- "Unsafe or inaccessible completion data or lock parent: ${(q)ZSHDATADIR}"
 		return 1
 	fi
-	__dotfiles_collect_caches || return 1
 	case $operation in
 		(preview|refresh) __dotfiles_refresh_completion "$operation" ;;
 		(status) __dotfiles_completion_status "$@" ;;

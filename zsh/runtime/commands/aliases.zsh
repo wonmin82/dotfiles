@@ -19,9 +19,7 @@ alias lsa='ls -lah'
 # Default to human readable figures
 alias df='df -h'
 alias du='du -h'
-if [[ ${_SYSENV_OS} == "linux" ]]; then
-	alias ls='ls -hF --color=auto'
-elif [[ ${_SYSENV_OS} == "macos" ]]; then
+if [[ ${_SYSENV_OS} == "macos" ]]; then
 	if (( $+commands[gls] )); then
 		alias ls='gls -hF --color=auto'
 	else
@@ -30,13 +28,13 @@ elif [[ ${_SYSENV_OS} == "macos" ]]; then
 fi
 
 # glances options
-alias glances='glances --process-short-name --disable-plugins gpu 2> /dev/null'
+alias glances='glances --process-short-name --disable-plugins gpu'
 
 # use vim instead of vi
 alias vi='vim'
 
 # astyle options
-alias astyle='astyle --style=break --indent=force-tab=4 --unpad-paren --pad-header --pad-oper --unpad-paren --align-pointer=name --align-reference=name'
+alias astyle='astyle --style=break --indent=force-tab=4 --unpad-paren --pad-header --pad-oper --align-pointer=name --align-reference=name'
 
 # wget options
 alias wget='wget --retry-connrefused'

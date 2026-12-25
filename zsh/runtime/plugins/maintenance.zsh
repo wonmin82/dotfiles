@@ -108,7 +108,7 @@ function __dotfiles_finish_plugins()
 	fi
 	if __dotfiles_owns_lock; then
 		if ! command rm -f -- "$lock/loader.zsh" "$lock/bundle.zsh" ||
-				! command rm -rf -- "$lock/manager"; then
+				{ (( cloning )) && ! command rm -rf -- "$lock/manager"; }; then
 			print -ru2 -- "Cannot clean plugin staging in ${(q)lock}."
 			cleanup=1
 		fi
@@ -130,7 +130,7 @@ function __dotfiles_finish_plugins()
 
 typeset -a candidates
 lock_id=''
-invalidate_dump=0 published=0
+invalidate_dump=0 published=0 cloning=0
 phase='cache preflight'
 trap 'exit 129' HUP
 trap 'exit 130' INT
@@ -152,8 +152,10 @@ export ANTIDOTE_HOME=$root/repos ANTIDOTE_CONFIG=/dev/null
 	{ __dotfiles_plugin_error "Invalid Antidote repository directory: $ANTIDOTE_HOME"; exit 1; }
 
 if [[ $operation == install && ! -e $manager && ! -L $manager ]]; then
+	cloning=1
 	command git clone --depth=1 https://github.com/mattmc3/antidote.git "$lock/manager" || exit $?
-	command mv -- "$lock/manager" "$manager" || exit $?
+	__dotfiles_owns_lock && command mv -- "$lock/manager" "$manager" || exit $?
+	cloning=0
 fi
 if [[ -L $manager || ! -O $manager || -L $manager/.git || ! -d $manager/.git || ! -r $manager/antidote.zsh ||
 	  ! -r $manager/functions/antidote-update ]] ||
@@ -163,8 +165,11 @@ if [[ -L $manager || ! -O $manager || -L $manager/.git || ! -d $manager/.git || 
 fi
 
 zstyle ':antidote:snapshot:automatic' enabled no
-builtin source "$manager/antidote.zsh" && antidote --version >/dev/null ||
-	{ __dotfiles_plugin_error "Cannot initialize Antidote at $manager. See the Zsh guide for recovery."; exit 1; }
+builtin source "$manager/antidote.zsh" && antidote --version >/dev/null || {
+	manager_status=$?
+	__dotfiles_plugin_error "Cannot initialize Antidote at ${(q)manager}. See the Zsh guide for recovery."
+	exit "$manager_status"
+}
 
 phase='initial cache invalidation'
 __dotfiles_invalidate_completion || exit 1
@@ -177,5 +182,6 @@ if [[ $operation == update ]]; then
 	builtin source "$manager/antidote.zsh" || exit $?
 fi
 phase='bundle generation and loader publication'
+__dotfiles_owns_lock || exit 1
 __dotfiles_make_loader || exit $?
 published=1

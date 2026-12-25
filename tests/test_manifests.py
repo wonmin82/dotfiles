@@ -237,7 +237,7 @@ fi
         )}
         sources = ROOT / 'zsh/runtime'
         self.assertEqual({category.name: len(list(category.glob('*.zsh'))) for category in sources.iterdir()}, {
-            'environment': 2, 'plugins': 7, 'completion': 2, 'terminal': 4,
+            'environment': 2, 'plugins': 7, 'completion': 5, 'maintenance': 1, 'terminal': 4,
             'shell': 3, 'integrations': 7, 'commands': 4,
         })
         macos_modules = {runtime / name for name in (

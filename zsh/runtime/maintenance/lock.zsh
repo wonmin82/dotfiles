@@ -19,6 +19,7 @@ function __dotfiles_acquire_lock()
 {
 	local REPLY
 	umask 077
+	__dotfiles_cache_directory "$ZSHDATADIR" || return 1
 	__dotfiles_lock_available || return 1
 	if __dotfiles_absent "$root"; then
 		command mkdir -- "$root" || return 1

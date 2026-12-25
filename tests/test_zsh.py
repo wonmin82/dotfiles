@@ -560,6 +560,29 @@ attempt_command() {
                         calls += USER_UPDATE_CALLS
                     self.run_maintenance(command, platform=platform, calls=calls)
 
+    def test_aliases_and_removal_confirmation(self):
+        self.isolate_startup()
+        (self.home / "run-glances").write_text("glances\n")
+        self.mock_command('glances', 'echo "$*" >&2; exit 37')
+        for gls, expected in ((False, 'ls -hF -G'), (True, 'gls -hF --color=auto')):
+            if gls:
+                self.mock_command('gls', 'exit 99')
+            result = self.startup_shell("""
+fixture=$PATH
+source "$HOME/.zshenv"
+path=("$fixture")
+setopt rm_star_silent
+source "$ZDOTDIR/.zshrc"
+[[ ! -o rm_star_silent && $aliases[rm] == 'rm -i' ]] || exit 10
+print -rl -- "$aliases[ls]" "$aliases[l]" "$aliases[la]" "$aliases[ll]" "$aliases[lsa]" "$aliases[astyle]"
+source "$HOME/run-glances"
+""", flags='-dfic', code=37)
+            self.assertIn('--process-short-name --disable-plugins gpu', result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [
+                expected, 'ls -lah', 'ls -lAh', 'ls -lh', 'ls -lah',
+                'astyle --style=break --indent=force-tab=4 --unpad-paren --pad-header --pad-oper '
+                '--align-pointer=name --align-reference=name'])
+
     def test_manpager_path_and_inherited_colors(self):
         self.isolate_startup()
         providers = ('Kervlo', 'global', 'project', 'shims', 'Homebrew', 'system')

@@ -19,7 +19,8 @@ and places `~/.zshenv` last.
 | `keymaps/` | `~/.zsh/.zkbd/` outside macOS |
 
 The modules cover environment, plugins, completion, terminal, shell,
-integrations and commands. Interactive Zsh loads them in a fixed order.
+integrations, maintenance and commands. Interactive startup uses a fixed
+order and defers maintenance scripts until a command needs them.
 History, completion dumps and Antidote data remain in `~/.zsh_data/`.
 
 The installer checks Liquidprompt, Atuin and bat destinations against the
