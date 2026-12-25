@@ -17,9 +17,9 @@ function __dotfiles_cache_object()
 	builtin zstat -L -H info -- "$1" 2>/dev/null &&
 		(( info[uid] == EUID && !(info[mode] & 8#22) )) || return 1
 	if [[ $2 == directory ]]; then
-		[[ -d $1 && ! -L $1 && -r $1 && -x $1 ]] || return 1
+		(( (info[mode] & 8#170000) == 8#40000 )) && [[ -r $1 && -x $1 ]] || return 1
 	else
-		[[ -f $1 && ! -L $1 && -r $1 ]] && (( info[nlink] == 1 )) || return 1
+		(( (info[mode] & 8#170000) == 8#100000 && info[nlink] == 1 )) && [[ -r $1 ]] || return 1
 	fi
 	REPLY=$info[device]:$info[inode]
 }
@@ -32,7 +32,7 @@ function __dotfiles_cache_directory()
 	while [[ $dir == (*/|*/.) ]]; do
 		dir=${dir%/*}
 	done
-	[[ $dir == /* && ! $dir -ef / ]] && __dotfiles_cache_object "$dir" directory
+	[[ $dir == /* ]] && __dotfiles_cache_object "$dir" directory && [[ ! $dir -ef / ]]
 }
 
 function __dotfiles_startup_cache_safe()

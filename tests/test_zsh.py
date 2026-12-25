@@ -664,6 +664,21 @@ vared() { print prompt >> "$HOME/calls"; }
                 self.assertEqual(result.stdout, '')
                 self.assertFalse((self.home / 'calls').exists())
 
+        self.startup_shell("""
+source "$HOME/.zshenv"
+path=("$1")
+_SYSENV_DIST=ubuntu
+source "$HOME/.zsh/runtime/commands/maintenance.zsh"
+source "$HOME/.zsh/runtime/commands/tools.zsh"
+vared() { answer=y; }
+clean-kernels && clean-docker-unused && clean-docker-all
+""", str(self.bin))
+        calls = [Path(line).name for line in (self.home / 'calls').read_text().splitlines()]
+        self.assertEqual(calls.count('uname'), 1)
+        self.assertEqual(calls.count('dpkg'), 2)
+        self.assertEqual(calls.count('docker'), 3)
+        self.assertNotIn('sudo', calls)
+
     def test_updates_preserve_data_and_optional_theme_status(self):
         self.isolate_maintenance()
         files = [self.home / name for name in ('.wget-hsts', '.xsession-errors.old')]
@@ -4275,10 +4290,10 @@ update-mise() { exit 99; }
         self.run_maintenance('update-system', '--greedy', setup=setup, calls=(*brew, *success))
         for dist in ('ubuntu', 'debian', 'synologydsm'):
             self.run_maintenance('update-user', setup=setup, platform=('linux', dist),
-                                 calls=success if dist == 'ubuntu' else success[:-1])
+                                 calls=success)
         for rc in (37, 130, 143):
             (self.home / 'result').write_text(str(rc))
-            self.run_maintenance('update-user', setup=setup, calls=success[:-2], code=rc)
+            self.run_maintenance('update-user', setup=setup, calls=success[:-1], code=rc)
         self.env.update(TEST_FAIL_STEP='vim', TEST_FAIL_STATUS='55')
         self.run_maintenance('update-user', setup=setup, calls=USER_UPDATE_CALLS, code=55)
         self.assertEqual(self.mise_calls('prune'), [])

@@ -70,10 +70,18 @@ for arg in '' -- --all --force --verbose --json; do
 done
 "$1" --help --help
 [[ $? == 2 ]] || exit 22
+"$1" --dry-run --help
+[[ $? == 2 ]] || exit 23
+if [[ $1 == refresh-completions ]]; then
+    "$1" --dry-run --dry-run
+else
+    "$1" --dry-run
+fi
+[[ $? == 2 ]] || exit 24
 "$1"
 """, name, code=1)
             self.assertEqual(result.stdout.count('Usage:'), 1)
-            self.assertEqual(result.stderr.count('Usage:'), 7)
+            self.assertEqual(result.stderr.count('Usage:'), 9)
             self.assertEqual(result.stderr.count('dotfiles installer'), 1)
 
     def test_independent_registration(self):
@@ -252,6 +260,35 @@ exit 1
         result = self.refresh(code=1)
         self.assertIn('Cannot release lock', result.stderr)
         self.assertTrue(self.cache_lock.is_dir())
+
+    def test_recheck_after_acquisition_and_missing_data(self):
+        self.dump.touch()
+        self.mock_command('mkdir', '''
+/bin/mkdir "$@"
+if [[ $2 == */maintenance.lock ]]; then
+    ln -s missing "$HOME/.zsh_data/.zcompdump-dotfiles.3.4"
+fi
+''')
+        self.refresh(code=1)
+        self.assertTrue(self.dump.exists())
+        self.assertFalse(self.cache_lock.exists())
+        self.assertTrue((self.data / '.zcompdump-dotfiles.3.4').is_symlink())
+        self.refresh('''
+command mv "$ZSHDATADIR" "$HOME/aside" || exit 10
+refresh-completions --dry-run && refresh-completions && [[ ! -e $ZSHDATADIR ]]
+''')
+
+    def test_startup_only_checks_active_pair(self):
+        other = self.data / '.zcompdump-dotfiles.7.8'
+        other.symlink_to('missing')
+        self.mock_command('cksum', 'echo 1 2')
+        self.refresh('[[ $_dotfiles_completion_mode == managed ]]')
+        self.dump.touch()
+        self.dump.chmod(0o666)
+        self.refresh('[[ $_dotfiles_completion_mode == uncached ]]')
+        self.dump.chmod(0o600)
+        os.link(self.dump, self.data / 'hardlink')
+        self.refresh('[[ $_dotfiles_completion_mode == uncached ]]')
 
     def test_interrupt_and_cleanup(self):
         self.dump.touch()
