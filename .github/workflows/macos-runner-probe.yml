@@ -1,0 +1,35 @@
+name: macOS runner availability probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS ARM64 runner image
+        required: true
+        type: choice
+        options:
+          - macos-15
+          - macos-26
+
+permissions: {}
+
+jobs:
+  probe:
+    name: Runner availability probe (${{ inputs.runner }})
+    if: ${{ inputs.runner == 'macos-15' || inputs.runner == 'macos-26' }}
+    runs-on: ${{ inputs.runner == 'macos-15' && 'macos-15' || 'macos-26' }}
+    timeout-minutes: 25
+    steps:
+      - name: Record runner environment
+        shell: bash
+        env:
+          REQUESTED_RUNNER: ${{ inputs.runner }}
+        run: |
+          set -euo pipefail
+          # Actions string comparisons ignore case. Require exact spelling before measurement.
+          [[ "$REQUESTED_RUNNER" == macos-15 || "$REQUESTED_RUNNER" == macos-26 ]] || exit 1
+          date -u '+%Y-%m-%dT%H:%M:%SZ'
+          arch=$(uname -m)
+          printf '%s\n' "$arch"
+          sw_vers
+          test "$arch" = arm64
