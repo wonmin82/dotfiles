@@ -317,12 +317,8 @@ still set names and titles explicitly. Existing per-window options override
 global defaults, and manually named windows keep their names. tmux sets the
 outer terminal title to `session:window-index:window-name`.
 
-Synology targets tmux 3.6b. The pane-border options are available from tmux
-2.3. The common configuration skips those two options on older versions and
-keeps the window naming and outer title settings. The top title border uses
-a row of pane space.
-On tmux versions with pane borders, put this setting after the existing title
-settings to reclaim that row.
+The shared top border uses one row of pane space. To reclaim that row,
+put this setting after the existing title settings.
 
 ```tmux
 set -wg pane-border-status off
@@ -739,12 +735,32 @@ usage and returns status 2.
 
 ## tmux terminal types and color
 
-The macOS and Ubuntu installers use `common/.tmux.conf`. It sets `TERM` for
-new panes to `tmux-256color` on tmux 3.2 and later when `infocmp` can find its
-terminfo entry. On macOS, `/usr/bin/infocmp` must also find it so that software
-using the system database can read it. Older tmux, a missing lookup command,
-or a failed lookup leaves `screen-256color` in use. Synology uses its own tmux
-configuration with `screen-256color`.
+The macOS, Ubuntu user and Synology DSM installers share `common/.tmux.conf`.
+Standalone Zsh and Vim and Ubuntu `--system` leave `~/.tmux.conf` untouched.
+Use tmux 3.2a or later. Each load resets the default for new panes to
+`screen-256color`, then selects `tmux-256color` if `infocmp tmux-256color`
+succeeds. macOS also requires a successful `/usr/bin/infocmp tmux-256color`
+for system applications. A missing or failed lookup keeps the fallback.
+See [navigation, verification and recovery](../README.md#tmux-navigation-and-recovery).
+
+The tmux server uses its host's bindings. The terminal must deliver distinct
+sequences for Ctrl+Alt+Arrow (pane) and Ctrl+Shift+Left/Right (window).
+SSH and outer tmux sessions can intercept input. Use Ctrl+a twice to send
+the inner prefix, then h/j/k/l for panes or p/n for windows.
+
+- On macOS use Option as Meta. The old horizontal shortcuts have switched
+  roles. Use Ctrl+Option instead of Ctrl+Shift for vertical pane movement.
+  Option+Left/Right moves by word. VoiceOver may consume Control+Option
+  before iTerm2. Use the prefix shortcuts and keep accessibility settings.
+- GNOME can take Ctrl+Alt+Arrow for workspaces. GNOME Terminal can use
+  Ctrl+Shift+Left/Right for command scrolling, with different behavior on
+  the alternate screen. Ubuntu and DSM retain Alt+Arrow, Alt+h/j/k/l and
+  Shift+Left/Right.
+- PuTTY's default arrows may collapse modifiers, including in application
+  cursor mode. Use retained keys if distinct or the prefix shortcuts.
+  KiTTY's transparency shortcuts can consume Ctrl+Alt+Up/Down even when
+  normal arrows are distinct. Use Alt+Up/Down or Alt+k/j on Ubuntu and DSM.
+  Leave plain arrows and OS and terminal settings unchanged.
 
 The Oh My Zsh plugin retains `ZSH_TMUX_FIXTERM` for its legacy compatibility
 path, including terminals with fewer than 256 colors when no config supplies a
@@ -762,7 +778,7 @@ features. An unrecognized RGB capability leaves the client's existing color
 handling in effect. [tmux RGB FAQ](https://github.com/tmux/tmux/wiki/FAQ#how-do-i-use-rgb-colour)
 
 If you have confirmed that your terminal profile supports RGB and automatic
-detection misses it, use the client flag available in tmux 3.2 and later.
+detection misses it, use the RGB client flag.
 Use `new-session` in place of `attach` when starting a session.
 
 ```sh
@@ -771,10 +787,7 @@ tmux display-message -p '#{client_termfeatures}'
 ```
 
 Check the feature list from the attached client. Applications may also need
-their own True Color setting, such as Vim's `termguicolors`. On older tmux that
-supports `Tc`, an optional `terminal-overrides` entry with `Tc` is appropriate
-when the exact outer `TERM` uniquely identifies an RGB-capable profile for
-that server. Leave shared values such as `xterm-256color` to normal detection
+their own True Color setting, such as Vim's `termguicolors`. Leave shared values such as `xterm-256color` to normal detection
 when RGB support varies. [tmux manual](https://github.com/tmux/tmux/blob/3.2a/tmux.1)
 
 ### Compatibility and rollback
@@ -790,9 +803,9 @@ set -g default-terminal screen-256color
 Run `tmux source-file ~/.tmux.conf` and open a new pane to use the selected
 type. Existing processes and shells retain the TERM they started with. Without
 a config edit, `tmux set-option -g default-terminal screen-256color` also
-selects it for new panes until the next config load or server restart. You can
-restore the previous config from your installer backup and reload it to roll
-back the full change.
+selects it for new panes until the next config load or server restart. For full rollback,
+[restore the saved bindings and options](../README.md#preview-apply-and-roll-back-tmux)
+after loading the previous file.
 
 When starting an interactive SSH connection inside tmux, the local pane's
 TERM becomes the remote terminal type if SSH allocates a PTY. A remote host
@@ -1571,8 +1584,8 @@ For tmux, reload the installed configuration from an attached client.
 tmux source-file ~/.tmux.conf
 ```
 
-The macOS tmux configuration enables `allow-passthrough on` on versions that
-support it. This also lets other terminal programs in visible panes pass
+On macOS, tmux 3.2a quietly skips `allow-passthrough`. Version 3.3 and
+later enable it. This also lets other terminal programs in visible panes pass
 sequences through tmux. `itp` matches the TTY of the client displaying its
 pane to an iTerm2 session and checks the pane's effective passthrough setting
 before requesting a resize. Keep that client attached and the pane visible

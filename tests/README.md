@@ -288,6 +288,58 @@ subtest outcomes feed the same coverage checks in both modes. Expected failures
 have their own count and cannot supply passing coverage. Use the verification
 watcher for longer runs. [Usage and recovery](../docs/codex-watch.md)
 
+## tmux regressions
+
+Use a regular account with tmux 3.2a or later, Vim, Bash, Python 3.9+,
+`infocmp`, xterm-256color terminfo, PTYs and private Unix sockets.
+`test_tmux.py` checks startup errors, TERM, options, titles, Vim RGB,
+client widths, natural redraws and monitor output. `test_tmux_input.py`
+checks PTY sequences, pane and window IDs, wheel targets and distances,
+two reloads and selective rollback. Both use `tmux_support.py` with
+disposable homes and independent server sockets. The owner file and
+tested configuration load separately. If cleanup fails, keep the recovery
+directory and verify the socket, PID and owner before taking action.
+[Watcher recovery](../docs/codex-watch.md#input-validity-and-recovery)
+
+Run `python3 -B -m unittest discover -s tests -p 'test_tmux*.py' -v`.
+Both modules run in `--native` and are required by Darwin and Linux
+`--ci`. For long runs use the [watcher](../docs/codex-watch.md).
+Check the server version printed by the installed configuration test,
+the module results and any skips. Report host runs separately from
+simulated Darwin and DSM branches, actual DSM 3.6b and physical key or
+SSH tests in iTerm2, GNOME Terminal, PuTTY and KiTTY. PTY injection
+checks only what reaches tmux. [Bindings and recovery](../README.md#tmux-navigation-and-recovery)
+
+Verify the minimum independently in Ubuntu 22.04 LTS with its official
+tmux package. From the repository root run the following block. Require
+the package revision in the log, both executable and private server at
+exactly 3.2a and both modules passing without required skips.
+
+```sh
+/bin/sh -eu <<'CHECK_TMUX'
+PATH=/usr/bin:/bin:$PATH
+export PATH
+. /etc/os-release
+test "$ID" = ubuntu
+test "$VERSION_ID" = 22.04
+test "$(id -u)" -ne 0
+tmux_bin=$(command -v tmux)
+test "$tmux_bin" = /usr/bin/tmux
+dpkg-query -L tmux | grep -Fx "$tmux_bin"
+dpkg-query -W tmux
+reported=$("$tmux_bin" -V)
+printf '%s\n' "$reported"
+test "$reported" = 'tmux 3.2a'
+python3 -B -m unittest discover -s tests -p 'test_tmux*.py' -v
+CHECK_TMUX
+```
+
+The installer regressions compare the shared file with macOS, Ubuntu user
+and DSM copies and exercise preservation, backup and replacement. Standalone
+Vim and Zsh exclude tmux. Run Ubuntu system checks only through the existing
+disposable Ubuntu 26.04 container. They check previews and forced installation
+with absent and pre-existing root configurations and a separate user file.
+
 ## Reading test timings
 
 Job limits cover setup and subsequent checks. They cannot ensure faster

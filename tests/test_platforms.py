@@ -13,13 +13,54 @@ from support import IsolatedTest, ROOT, check_cancel, snapshot_tree
 INSTALLS = {
     'mac': ('Darwin', '.gitconfig', 'common/.gitconfig'),
     'ubuntu': ('Linux', '.bash_aliases', 'ubuntu/.bash_aliases'),
-    'synology': ('Linux', '.tmux.conf', 'synology/.tmux.conf'),
+    'synology': ('Linux', '.tmux.conf', 'common/.tmux.conf'),
     'vim': ('Linux', '.vimrc', 'vim/.vimrc'),
     'zsh': ('Linux', '.zshenv', 'zsh/startup/zshenv.zsh'),
 }
 
 
 class PlatformEntryPoints(IsolatedTest):
+    def test_tmux_scope_and_replacement(self):
+        for name, (kernel, _, _) in INSTALLS.items():
+            with self.subTest(name=name):
+                self.home = self.root / f'profile {name}'
+                self.home.mkdir()
+                self.env['HOME'] = str(self.home)
+                self.simulate_platform(kernel, distro=name)
+                scope = 'macos' if name == 'mac' else name
+                target = self.home / '.tmux.conf'
+                included = scope in ('macos', 'ubuntu', 'synology')
+                catalog = self.run_command(['/bin/bash', '-c', """
+source "$1"
+installer_init "$2" 'Scope fixture'
+installer_setup
+collect_targets catalog "$2" "$2"
+printf '%s\\n' "${declared_targets[@]}"
+""", 'catalog', str(ROOT / f'install-{name}-config.sh'), scope])
+                self.assertEqual(catalog.stdout.splitlines().count(str(target)), int(included))
+                preview = self.run_installer(name, '--dry-run').stdout
+                self.assertEqual(preview.count('~/.tmux.conf'), int(included))
+                if included:
+                    first, second = ('wget', 'curl') if name == 'synology' else ('curl', 'wget')
+                    self.assertLess(preview.index(f'~/.{first}rc'), preview.index(f'~/.{second}rc'))
+                    if name == 'synology':
+                        self.assertLess(preview.index('~/.curlrc'), preview.index('~/.tmux.conf'))
+                    self.run_installer(name)
+                    self.assert_file_matches(target, 'common/.tmux.conf')
+                target.write_bytes(b'local settings')
+                self.run_installer(name)
+                self.assertEqual(target.read_bytes(), b'local settings')
+                self.run_installer(name, '--force')
+                if included:
+                    self.assert_file_matches(target, 'common/.tmux.conf')
+                    backup, = self.backup_runs()
+                    self.assertEqual((backup / 'home/.tmux.conf').read_bytes(), b'local settings')
+                else:
+                    self.assertEqual(target.read_bytes(), b'local settings')
+                before = snapshot_tree(self.home)
+                self.run_installer(name)
+                self.assertEqual(snapshot_tree(self.home), before)
+
     def test_synology_file_set(self):
         files = {
             '.local/libexec/dotfiles/theme_assets.py',
@@ -211,6 +252,7 @@ class NativeInstallers(IsolatedTest):
                 or 'ID=ubuntu' not in release.read_text() or os.geteuid() == 0):
             self.skipTest('native Ubuntu regular-user test')
         self.run_installer('ubuntu', '-f')
+        self.assert_file_matches(self.home / '.tmux.conf', 'common/.tmux.conf')
         self.assert_file_matches(self.home / '.config/fontconfig/fonts.conf', 'ubuntu/fonts.conf')
         self.assert_file_matches(self.home / '.config/python_keyring/keyringrc.cfg', 'ubuntu/keyringrc.cfg')
 
@@ -218,7 +260,7 @@ class NativeInstallers(IsolatedTest):
         if not Path('/etc/synoinfo.conf').is_file():
             self.skipTest('native Synology DSM test')
         self.run_installer('synology', '--force')
-        self.assert_file_matches(self.home / '.tmux.conf', 'synology/.tmux.conf')
+        self.assert_file_matches(self.home / '.tmux.conf', 'common/.tmux.conf')
 
     def test_ubuntu_system_in_disposable_container(self):
         image_tag = 'ubuntu:26.04'
