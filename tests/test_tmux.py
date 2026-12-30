@@ -112,8 +112,9 @@ exit 1""")
         self.assertEqual(line.count('METRIC_'), (metric or '').count('METRIC_'))
 
     def screen(self, metric=None, client=None):
+        # A queued pre-resize frame can still contain the old clock.
         line = self.until((client or self.client).read,
-                          lambda s: re.search(self.clock, s) and (metric is None or metric in s))
+                          lambda s: re.search(f'(?:{self.clock})$', s) and (metric is None or metric in s))
         self.check_line(line, metric)
         return line
 
@@ -398,9 +399,9 @@ for hour in (7, 19):
         self.client.on_status = validate
         q('set-environment', '-g', 'PATH', path)
         reload_config()
-        self.until(self.calls, lambda n: n > count)
-        self.until(self.client.read, lambda _: bool(frames))
         self.check_monitor('on', generation + 1)
+        # tmux can defer redraws and status jobs while PTY output is pending.
+        self.until(self.client.read, lambda _: bool(frames) and self.calls() > count)
         self.refreshes(frames[0])
         released = True
         hold.unlink()
