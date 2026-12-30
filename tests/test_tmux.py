@@ -491,8 +491,10 @@ class TitlesAndColor(TmuxTest):
         script = self.fixtures / 'check.vim'
         self.env['FIXTURE_REPORT'] = str(report)
         query('set-environment', '-t', 'dotfiles', 'FIXTURE_REPORT', str(report))
+        # Publish only after Vim has closed the report.
         script.write_text("call writefile([exists('+termguicolors') && &termguicolors ? 'yes' : 'no'],"
-                          " $FIXTURE_REPORT)\nqall!\n")
+                          " $FIXTURE_REPORT . '.tmp')\n"
+                          "call rename($FIXTURE_REPORT . '.tmp', $FIXTURE_REPORT)\nqall!\n")
         args = [vim, '-N', '-X', '-i', 'NONE', '-n', '-U', 'NONE', '-u', vimrc, '-S', str(script)]
 
         def verify(expected):
