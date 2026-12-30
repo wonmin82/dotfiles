@@ -85,6 +85,17 @@ class Status(TmuxTest):
     def monitor(self, body='cat "$TMPDIR/data"'):
         self.mock_command(self.tool.name, 'echo "$*" >> "$TMPDIR/calls"\n' + body).replace(self.tool)
 
+    def gated_monitor(self):
+        self.monitor("""for ((i=0; i<400; i++)); do
+    if [[ ! -e $TMPDIR/hold ]]; then
+        cat "$TMPDIR/data"
+        exit
+    fi
+    sleep .05
+done
+exit 1""")
+        return self.tmp / 'hold'
+
     def calls(self):
         lines = self.log.read_text().splitlines()
         for line in lines:
@@ -173,6 +184,70 @@ for hour in (7, 19):
                 self.client.close(self)
                 self.stop()
 
+    def test_unknown_platform(self):
+        self.monitor()
+        config = self.configure('ubuntu')
+        for body in (None, 'exit 1', 'echo Linux; exit 1', 'echo Darwin; exit 1', 'echo', 'echo FreeBSD'):
+            with self.subTest(uname=body):
+                if body is None:
+                    (self.bin / 'uname').unlink()
+                else:
+                    self.mock_command('uname', body)
+                q = self.start(config)
+                root = q('list-keys', '-T', 'root')
+                for key in ('C-M-Left', 'C-M-Right', 'C-M-Up', 'C-M-Down', 'C-S-Left', 'C-S-Right'):
+                    self.assertRegex(root, rf'root\s+{key}\s+(?:select-pane|previous-window|next-window)')
+                self.assertNotRegex(root, r'root\s+(?:M-[hjkl]|M-(?:Left|Right|Up|Down)|S-(?:Left|Right))\s')
+                self.assertNotIn('allow-passthrough on', q('show-options', '-gw'))
+                self.check_term('screen-256color')
+                self.assertNotIn(self.tool.name, q('show-options', '-gv', 'status-right'))
+                self.screen()
+                self.assertEqual(self.calls(), 0)
+                self.client.close(self)
+                self.stop()
+
+    def test_platform_recovery(self):
+        self.monitor()
+        for platform in ('synology', 'mac'):
+            with self.subTest(platform=platform):
+                config = self.configure(platform)
+                uname = self.bin / 'uname'
+                saved = self.tmp / 'saved-uname'
+                q = self.start(config, timer=True)
+                metric = 'METRIC_A' if platform == 'mac' else None
+                self.screen(metric)
+                root = q('list-keys', '-T', 'root')
+                options = q('show-options', '-gw')
+                self.check_term('tmux-256color')
+                q('bind-key', '-n', 'C-S-Up', 'display-message', 'private')
+                private_keys = q('list-keys', '-T', 'root')
+                uname.rename(saved)
+                self.reload(config)
+                self.assertEqual(q('list-keys', '-T', 'root'), private_keys)
+                self.check_term('screen-256color')
+                self.assertIn('private', q('list-keys', '-T', 'root', 'C-S-Up'))
+                self.assertNotIn(self.tool.name, q('show-options', '-gv', 'status-right'))
+                line = self.until(self.client.read, lambda s: 'METRIC_A' not in s)
+                self.check_line(line)
+                count = self.calls()
+                if platform == 'synology':
+                    self.assertTrue(self.marker.is_file())
+                    self.assertEqual(count, 0)
+                    self.refreshes(line, no_starts=0)
+                    q('unbind-key', '-n', 'C-S-Up')
+                saved.rename(uname)
+                self.reload(config)
+                self.assertEqual(q('list-keys', '-T', 'root'), root)
+                self.assertEqual(q('show-options', '-gw'), options)
+                self.check_term('tmux-256color')
+                self.screen(metric)
+                if metric:
+                    self.assertGreater(self.calls(), count)
+                else:
+                    self.assertEqual(self.calls(), 0)
+                self.client.close(self)
+                self.stop()
+
     def test_monitor_empty_and_failure(self):
         for platform in ('mac', 'ubuntu'):
             for body in ('exit 0', 'echo "   "', 'exit 1', 'echo ERROR; sleep 3; exit 1'):
@@ -195,26 +270,32 @@ for hour in (7, 19):
                     (self.tmp / 'done').unlink()
 
     def test_pending_first_result(self):
-        self.monitor('while [[ ! -f $TMPDIR/go ]]; do sleep .05; done\ncat "$TMPDIR/data"')
+        hold = self.gated_monitor()
+        hold.touch()
         self.start(self.configure('ubuntu'), timer=True)
+        self.addCleanup(hold.unlink, missing_ok=True)
         self.until(self.calls, bool)
         self.check_line(self.first_status)
         self.refreshes(self.first_status)
-        (self.tmp / 'go').touch()
+        hold.unlink()
         self.screen('METRIC_A')
         self.data.write_text('LONG' * 100 + '\n')
         line = self.until(self.client.read, lambda s: 'METRIC_A' not in s, timeout=8)
         self.check_line(line, ('LONG' * 12)[:47])
 
     def test_global_path_and_cache(self):
-        self.monitor()
+        hold = self.gated_monitor()
+        self.env['DOTFILES_TMUX_STATUS_PATH'] = 'private'
         config = self.configure('ubuntu')
         q = self.start(config, timer=True)
+        self.addCleanup(hold.unlink, missing_ok=True)
         path = self.env['PATH']
         q('set-environment', '-t', self.session, 'PATH', path)
         self.screen('METRIC_A')
         count = self.calls()
         self.assertGreater(count, 0)
+        self.assertEqual(q('show-environment', '-g', 'DOTFILES_TMUX_STATUS_PATH'),
+                         'DOTFILES_TMUX_STATUS_PATH=private')
         self.assertEqual(q('show-environment', '-g', 'PATH'), f'PATH={path}')
         q('set-environment', '-g', 'PATH', str(self.bin))
         self.reload(config)
@@ -226,12 +307,34 @@ for hour in (7, 19):
         line = self.until(self.client.read, lambda s: 'METRIC_A' not in s, timeout=1.5)
         self.check_line(line)
         self.refreshes(line, no_starts=count)
+        hold.touch()
         self.data.write_text('METRIC_B\n')
+        frames = []
+        released = False
+
+        def validate(line):
+            metric = 'METRIC_B' if released and 'METRIC_B' in line else None
+            self.check_line(line, metric)
+            frames.append(line)
+
+        self.client.on_status = validate
         q('set-environment', '-g', 'PATH', path)
         self.reload(config)
-        self.screen('METRIC_B')
-        self.assertGreater(self.calls(), count)
+        self.until(self.calls, lambda n: n > count)
+        self.until(self.client.read, lambda _: bool(frames))
+        self.refreshes(frames[0])
+        released = True
+        hold.unlink()
+        self.until(self.client.read, lambda _: 'METRIC_B' in frames[-1])
         self.assertEqual(q('show-environment', '-t', self.session, 'PATH'), f'PATH={path}')
+
+        # A reload with no availability change must keep the usable result.
+        hold.touch()
+        self.client.on_status = lambda line: self.check_line(line, 'METRIC_B')
+        self.reload(config)
+        q('rename-window', 'stable')
+        self.until(self.client.read, lambda line: 'stable*' in line)
+        hold.unlink()
 
     def test_hidden_monitor(self):
         self.monitor()

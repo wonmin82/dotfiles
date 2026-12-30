@@ -30,6 +30,7 @@ class Client:
         self.raw = ''
         self.x = self.y = 0
         self.rows = 51
+        self.on_status = None
         try:
             self.resize(width)
             self.proc = subprocess.Popen(
@@ -80,7 +81,12 @@ class Client:
                     match = self.escape.match(self.pending, i)
                     if not match:
                         break
+                    was_status = self.y == self.rows - 1
                     self.control(match[0])
+                    # Inspect each completed status redraw even when PTY reads
+                    # split a frame or combine several updates.
+                    if was_status and self.y != self.rows - 1 and self.on_status:
+                        self.on_status(''.join(self.lines[-1]))
                     i = match.end()
                     continue
                 if c == '\r':

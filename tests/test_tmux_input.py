@@ -91,20 +91,21 @@ class Wheel(TmuxTest):
         self.half = int(self.field('pane_height', self.b)) // 2
         self.x = int(self.field('pane_left', self.b)) + 3
 
-    def prepare(self, history=150, flags=''):
+    def prepare(self, history=150, flags='', pane=None):
+        pane = pane or self.b
         q = self.query
         q('select-pane', '-t', self.a)
-        if self.field('pane_in_mode', self.b) != '0':
-            q('send-keys', '-t', self.b, '-X', 'cancel')
-        q('clear-history', '-t', self.b)
-        lines = int(self.field('pane_height', self.b)) - 1 + history
-        output = self.tmp / 'events'
+        if self.field('pane_in_mode', pane) != '0':
+            q('send-keys', '-t', pane, '-X', 'cancel')
+        q('clear-history', '-t', pane)
+        lines = int(self.field('pane_height', pane)) - 1 + history
+        output = self.tmp / f'events-{pane}'
         output.unlink(missing_ok=True)
         script = (f'for ((i=0;i<{lines};i++)); do echo line; done; '
-                  f'printf "{flags}"; stty raw -echo; cat > "$TMPDIR/events"')
-        q('respawn-pane', '-kt', self.b, '/bin/bash', '-c', script)
+                  f'printf "{flags}"; stty raw -echo; cat > "$TMPDIR/events-{pane}"')
+        q('respawn-pane', '-kt', pane, '/bin/bash', '-c', script)
         self.until(output.exists, bool)
-        self.expect('history_size', history, self.b)
+        self.expect('history_size', history, pane)
         return output
 
     def wheel(self, up, *, ctrl=False, focus=True):
@@ -134,10 +135,11 @@ class Wheel(TmuxTest):
                             self.expect('pane_in_mode', 0, self.b)
 
     def test_applications(self):
-        for alternate, mouse in ((True, False), (True, True), (False, True)):
-            with self.subTest(alternate=alternate, mouse=mouse):
+        for alternate, mouse, history in ((True, False, 0), (True, False, 150),
+                                          (True, True, 0), (False, True, 0)):
+            with self.subTest(alternate=alternate, mouse=mouse, history=history):
                 flags = (r'\033[?1049h' if alternate else '') + (r'\033[?1000h\033[?1006h' if mouse else '')
-                output = self.prepare(0, flags)
+                output = self.prepare(history, flags)
                 self.expect('mouse_any_flag', int(mouse), self.b)
                 self.expect('alternate_on', int(alternate), self.b)
                 events = ''
@@ -149,25 +151,47 @@ class Wheel(TmuxTest):
                         self.until(output.read_text, lambda s: s == events)
 
     def test_selection_lists(self):
+        for _ in range(2):
+            self.query('split-window', '-dv', '-t', self.a, '/bin/sh')
         for _ in range(4):
             self.query('new-window', '-d')
-        for command in ('choose-tree', 'choose-window'):
+        prefix = self.query('list-keys', '-T', 'prefix')
+        self.assertRegex(prefix, r'(?m)prefix\s+t\s+choose-tree$')
+        self.assertRegex(prefix, r'(?m)prefix\s+w\s+(?:choose-window|choose-tree -w)$')
+
+        def preview():
+            self.client.read()
+            return [''.join(row[self.x - 3:]) for row in self.client.lines]
+
+        # Single-pane windows may also expand on newer tmux. Use the
+        # four panes of window 1 in the tree, and windows in the other list.
+        for command, first, middle in [('choose-tree', 2, 2), ('choose-window', 1, 1)]:
             for up in (True, False):
                 with self.subTest(command=command, up=up):
-                    self.query(command, '-w', '-t', self.b)
+                    self.query(command, '-t', self.b)
                     self.expect('pane_mode', 'tree-mode', self.b)
                     self.assertEqual(self.field('window_zoomed_flag'), '0')
-                    self.query('send-keys', '-t', self.b, 'Home', 'Down', 'Down', 'Down')
-
-                    def preview():
-                        self.client.read()
-                        return '\n'.join(''.join(row) for row in self.client.lines)
-
-                    self.until(preview, lambda s: ' 3 (sort:' in s)
+                    self.assertEqual(self.field('pane_id'), self.a)
+                    self.query('send-keys', '-t', self.b, 'Home')
+                    screen = self.until(preview, lambda lines: any(f' {self.session} (sort:' in r for r in lines))
+                    items = [r for r in screen if re.match(r'\(\d+\)', r)]
+                    if command == 'choose-tree':
+                        self.assertGreaterEqual(len(items), 10, items)
+                        self.assertIn('- 1:', items[1])
+                    else:
+                        self.assertEqual(len(items), 6, items)
+                        self.assertIn('+ 1:', items[1])
+                    # tmux may sort by creation order instead of pane number.
+                    labels = [re.search(r' (\d+):', row)[1] for row in items[first:first + 4]]
+                    self.assertCountEqual(labels, ['1', '2', '3', '4'])
+                    self.query('send-keys', '-t', self.b, *(['Down'] * (first + middle)))
+                    self.until(preview, lambda lines: any(f' {labels[middle]} (sort:' in r for r in lines))
                     self.wheel(up)
-                    self.until(preview, lambda s: (' 2 (sort:' if up else ' 4 (sort:') in s)
+                    target = labels[middle + (-1 if up else 1)]
+                    self.until(preview, lambda lines: any(f' {target} (sort:' in r for r in lines))
                     self.assertEqual(self.field('pane_mode', self.b), 'tree-mode')
                     self.query('send-keys', '-t', self.b, 'q')
+                    self.expect('pane_in_mode', 0, self.b)
 
     def test_view_mode(self):
         for table in ('emacs', 'vi'):
@@ -183,32 +207,61 @@ class Wheel(TmuxTest):
                         self.expect('pane_mode', 'view-mode', self.b)
                 self.query('send-keys', '-t', self.b, '-X', 'cancel')
 
+    def copy_state(self, pane):
+        value = self.query('display-message', '-pt', pane,
+                           '#{pane_in_mode}:#{scroll_position}:#{selection_active}')
+        mode, position, selection = value.split(':')
+        return (mode, position, selection) if mode == '1' else (mode, None, None)
+
     def test_bottom_and_half_pages(self):
+        q = self.query
+        window = q('new-window', '-dP', '-F', '#{window_id}')
+        control = q('split-window', '-dhP', '-t', window, '-F', '#{pane_id}', '/bin/sh')
+        for field in ('pane_width', 'pane_height'):
+            self.assertEqual(self.field(field, control), self.field(field, self.b))
         for table in ('emacs', 'vi'):
-            self.query('set-window-option', 'mode-keys', table)
+            for pane in (self.b, control):
+                q('set-window-option', '-t', pane, 'mode-keys', table)
             for manual in (False, True):
                 for ctrl in (False, True):
                     for selection in (False, True):
                         with self.subTest(table=table, manual=manual, ctrl=ctrl, selection=selection):
                             self.prepare()
+                            self.prepare(pane=control)
                             if manual:
-                                self.query('copy-mode', '-t', self.b)
+                                q('copy-mode', '-t', self.b)
+                            q('copy-mode', *([] if manual else ['-e']), '-t', control)
                             step = self.half if ctrl else 5
-                            for up, distance in [(True, step), (True, 2 * step), (False, step), (False, 0)]:
-                                if selection and distance == 0:
-                                    self.query('send-keys', '-t', self.b, '-X', 'begin-selection')
-                                    self.expect('selection_active', 1, self.b)
+                            for up, distance in [(True, step), (True, 2 * step), (False, step)]:
                                 self.wheel(up, ctrl=ctrl, focus=manual or not ctrl)
                                 if ctrl and not manual:
                                     self.expect('pane_id', self.b)
-                                if distance:
-                                    self.expect('scroll_position', distance, self.b)
-                            exits_with_selection = re.fullmatch(r'3\.[2-6][a-z]?', self.version)
-                            if manual or not selection or exits_with_selection or self.version == '3.8a':
-                                stays = manual or (selection and self.version == '3.8a')
-                                self.expect('pane_in_mode', int(stays), self.b)
-                            if self.field('pane_in_mode', self.b) == '1':
-                                self.expect('scroll_position', 0, self.b)
+                                self.expect('scroll_position', distance, self.b)
+                                self.scroll_control(control, ctrl, up)
+                            if selection:
+                                for pane in (self.b, control):
+                                    q('send-keys', '-t', pane, '-X', 'begin-selection')
+                                    self.expect('selection_active', 1, pane)
+                            before = self.copy_state(self.b)
+                            self.assertEqual(before[:2], ('1', str(step)))
+                            self.assertEqual(before, self.copy_state(control))
+                            self.scroll_control(control, ctrl, False)
+                            expected = self.copy_state(control)
+                            if manual or not selection:
+                                self.assertEqual(expected[0], '1' if manual else '0')
+                            if expected[0] == '1':
+                                self.assertEqual(expected[1], '0')
+                            self.wheel(False, ctrl=ctrl, focus=manual or not ctrl)
+                            actual = self.until(lambda: self.copy_state(self.b),
+                                                lambda s: s[0] == '0' or s[1] == '0')
+                            self.assertEqual(actual, expected)
+
+    def scroll_control(self, pane, ctrl, up):
+        direction = 'up' if up else 'down'
+        if ctrl:
+            self.query('send-keys', '-t', pane, '-X', 'halfpage-' + direction)
+        else:
+            self.query('send-keys', '-t', pane, '-N', '5', '-X', 'scroll-' + direction)
 
 
 class Reload(TmuxTest):
@@ -260,7 +313,34 @@ class Reload(TmuxTest):
         q('set-window-option', '-u', 'mode-keys')
         q('kill-pane', '-t', target)
 
+    def managed_entries(self, platform):
+        wheels = 'WheelUpPane WheelDownPane C-WheelUpPane C-WheelDownPane'
+        root = 'C-M-Left C-M-Right C-M-Up C-M-Down C-S-Left C-S-Right M-Left M-Right '
+        root += 'C-S-Up C-S-Down' if platform == 'mac' else 'M-Up M-Down S-Left S-Right M-h M-j M-k M-l'
+        keys = {
+            'root': root + ' ' + wheels,
+            'prefix': 'C-b C-a r T t w c v s V S z < > J K H L M-j M-k M-h M-l h j k l m',
+            'copy-mode': wheels,
+            'copy-mode-vi': wheels,
+        }
+        options = {
+            '-s': 'escape-time default-terminal @dotfiles-monitor-id',
+            '-g': ('prefix history-limit bell-action visual-bell visual-activity activity-action '
+                   'base-index renumber-windows status-keys set-titles set-titles-string mouse '
+                   'message-command-style status-style @status-divider status status-position '
+                   'status-interval status-left-length status-right-length status-left status-right'),
+            '-gw': ('pane-base-index alternate-screen aggressive-resize monitor-activity mode-keys '
+                    'automatic-rename allow-rename pane-border-status pane-border-format window-style '
+                    'window-active-style pane-border-style pane-active-border-style window-status-style '
+                    'window-status-activity-style window-status-current-style'),
+        }
+        if platform == 'mac':
+            options['-gw'] += ' allow-passthrough'
+        return tuple({(scope, name) for scope, names in group.items() for name in names.split()}
+                     for group in (keys, options))
+
     def test_migration_and_rollback(self):
+        self.mock_command('tmux-mem-cpu-load', 'echo METRIC')
         for platform in ('mac', 'ubuntu', 'synology'):
             with self.subTest(platform=platform):
                 config = self.configure(platform)
@@ -315,8 +395,12 @@ bind-key -n M-l select-pane -R
                 q('unbind-key', '-T', 'copy-mode', 'WheelUpPane')
                 q('bind-key', '-n', 'F12', 'display-message', 'private')
                 q('bind-key', 'h', 'display-message', 'custom')
+                q('set', '-g', '@custom', 'first')
+                session = self.field('session_id')
                 before = self.snapshot()
+                managed_keys, managed_options = self.managed_entries(platform)
                 baseline[0]['root', 'F12'] = before[0]['root', 'F12']
+                baseline[1]['-g', '@custom'] = before[1]['-g', '@custom']
                 saved = installed.read_bytes()
                 installed.write_bytes(config.read_bytes())
                 for stage in (1, 2):
@@ -329,26 +413,40 @@ bind-key -n M-l select-pane -R
                         self.until(lambda: report.exists() and report.read_text().strip(), bool)
                         self.assertEqual(report.read_text().strip(), 'screen-256color')
                         report.unlink()
+                q('bind-key', '-n', 'F10', 'display-message', 'new')
+                q('bind-key', '-n', 'F12', 'display-message', 'updated')
+                q('set', '-g', '@local', 'new')
+                q('set', '-g', '@custom', 'updated')
+                latest = self.snapshot()
                 installed.write_bytes(saved)
                 self.reload(installed)
                 keys, options = self.snapshot()
                 # Restore just the differences from our controlled deployment.
                 restore = self.fixtures / 'restore.conf'
                 commands = []
-                for table, key in keys:
+                for table, key in keys.keys() & managed_keys:
                     if (table, key) not in before[0]:
                         commands.append(f'unbind-key -T {table} {key}')
-                for (table, key), (bind, action) in before[0].items():
+                for table, key in before[0].keys() & managed_keys:
+                    bind, action = before[0][table, key]
                     if keys.get((table, key)) != (bind, action):
                         commands.append(f'{bind} -T {table} {key} {action}')
-                for scope, key in options.keys() | before[1].keys():
+                for scope, key in (options.keys() | before[1].keys()) & managed_options:
                     if (scope, key) not in before[1]:
                         commands.append(f'set {scope} -u {key}')
                     elif options.get((scope, key)) != before[1][scope, key]:
                         commands.append(f'set {scope} {before[1][scope, key]}')
                 restore.write_text('\n'.join(commands) + '\n')
+                self.assertNotRegex(restore.read_text(), r'\bF(?:10|12)\b|@(?:local|custom)\b')
                 self.reload(restore)
-                self.assertEqual(self.snapshot(), before)
+                self.assertEqual(installed.read_bytes(), saved)
+                self.assertEqual(self.field('session_id'), session)
+                for actual, original, current, managed in zip(
+                        self.snapshot(), before, latest, (managed_keys, managed_options)):
+                    self.assertEqual({k: actual[k] for k in actual.keys() & managed},
+                                     {k: original[k] for k in original.keys() & managed})
+                    self.assertEqual({k: actual[k] for k in actual.keys() - managed},
+                                     {k: current[k] for k in current.keys() - managed})
                 self.check_term('screen-256color')
                 self.client.close(self)
                 self.stop()
@@ -359,20 +457,29 @@ bind-key -n M-l select-pane -R
         absent = self.query('show-options', '-gv', 'status-right')
         self.client.close(self)
         self.stop()
-        tool = self.mock_command('tmux-mem-cpu-load', 'echo METRIC')
+        tool = self.mock_command('tmux-mem-cpu-load', 'echo METRIC_A')
         self.start(config)
         present = self.query('show-options', '-gv', 'status-right')
         self.assertNotEqual(absent, present)
-        self.until(self.client.read, lambda s: 'METRIC' in s)
+        self.until(self.client.read, lambda s: 'METRIC_A' in s)
         tool.unlink()
         (self.bin / 'infocmp').unlink()
         self.reload(config)
         self.check_term('screen-256color')
         self.assertEqual(self.query('show-options', '-gv', 'status-right'), absent)
         self.until(self.client.read, lambda s: 'METRIC' not in s)
-        self.mock_command('tmux-mem-cpu-load', 'echo METRIC')
+        self.mock_command('tmux-mem-cpu-load', 'echo METRIC_B')
+
+        def reject_stale(line):
+            self.assertNotIn('METRIC_A', line)
+
+        self.client.on_status = reject_stale
         self.mock_command('infocmp', 'exit 0')
         self.reload(config)
         self.check_term('tmux-256color')
-        self.assertEqual(self.query('show-options', '-gv', 'status-right'), present)
-        self.until(self.client.read, lambda s: 'METRIC' in s)
+        restored = self.query('show-options', '-gv', 'status-right')
+        self.assertEqual(re.sub(r': [0-9]+;', ': ID;', restored),
+                         re.sub(r': [0-9]+;', ': ID;', present))
+        self.until(self.client.read, lambda s: 'METRIC_B' in s)
+        self.reload(config)
+        self.assertEqual(self.query('show-options', '-gv', 'status-right'), restored)
