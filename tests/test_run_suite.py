@@ -19,7 +19,24 @@ from run_suite import main, run, verdict
 from support import IsolatedTest, ROOT
 
 
+TMUX_MODULES = ('test_tmux', 'test_tmux_input')
+
+
 class RunnerPolicy(unittest.TestCase):
+    def test_required_tmux_groups(self):
+        for system in ('Darwin', 'Linux'):
+            def check():
+                required, _ = run_suite.ci_groups(system)
+                for module in TMUX_MODULES:
+                    self.assertIn(module, required)
+
+            with self.subTest(system=system):
+                check()
+                for missing in TMUX_MODULES:
+                    partial = tuple(m for m in run_suite.RUNTIME_GROUPS if m != missing)
+                    with patch.object(run_suite, 'RUNTIME_GROUPS', partial), self.assertRaises(AssertionError):
+                        check()
+
     def test_only_verified_native_shell_pid_can_differ(self):
         from benchmark_zsh import comparable_trace
 
@@ -640,7 +657,7 @@ class ParallelRunner(IsolatedTest):
             import unittest
             def observe(event):
                 with open('events', 'a') as log:
-                    log.write(f'{event} {os.getpid()}\\n')
+                    log.write(f'{event} {os.getpid()} {__name__}\\n')
             class NativeInstallers(unittest.TestCase):
                 def test_selected(self):
                     observe('start')
@@ -657,20 +674,38 @@ class ParallelRunner(IsolatedTest):
                 def test_not_selected(self):
                     self.fail('native mode must not run the entire module')
         '''))
-        for module in ('vim', 'zsh', 'zsh_completion', 'tmux', 'themes'):
+        for module in ('vim', 'zsh', 'zsh_completion', 'tmux', 'tmux_input', 'themes'):
             self.fixture(module, probe)
-        self.suite('--native', '--parallel', '2')
-        active = set()
-        high = 0
-        for event in (self.work / 'events').read_text().splitlines():
-            action, pid = event.split()
-            if action == 'start':
-                active.add(pid)
-                high = max(high, len(active))
-            else:
-                active.remove(pid)
-        self.assertEqual(high, 2)
-        self.assertEqual(active, set())
+
+        def check():
+            events = self.work / 'events'
+            events.unlink(missing_ok=True)
+            self.suite('--native', '--parallel', '2')
+            active = set()
+            high = 0
+            started = []
+            for event in events.read_text().splitlines():
+                action, pid, module = event.split()
+                if action == 'start':
+                    started.append(module)
+                    active.add(pid)
+                    high = max(high, len(active))
+                else:
+                    active.remove(pid)
+            self.assertEqual(high, 2)
+            self.assertEqual(active, set())
+            for module in TMUX_MODULES:
+                self.assertEqual(started.count(module), 1, module)
+
+        check()
+        runner = self.work / 'run_suite.py'
+        original = runner.read_text()
+        for missing in TMUX_MODULES:
+            with self.subTest(missing=missing):
+                omit = f'RUNTIME_GROUPS = tuple(m for m in RUNTIME_GROUPS if m != {missing!r})'
+                runner.write_text(original.replace('    sys.exit(main())', f'    {omit}\n    sys.exit(main())'))
+                with self.assertRaisesRegex(AssertionError, missing):
+                    check()
 
     def test_worker_crash_cannot_pass(self):
         self.fixture('crash', '''

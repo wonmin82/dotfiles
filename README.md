@@ -17,7 +17,7 @@ Python is used for tests and optional theme maintenance.
 | --- | --- |
 | `install-mac-config.sh` | Shared macOS configuration, Vim, and Zsh in a single run |
 | `install-ubuntu-config.sh` | Ubuntu user settings by default. `--system` selects only system settings, including the root pip and fontconfig copies |
-| `install-synology-config.sh` | Git, wget, curl, and the Synology tmux configuration on Synology DSM |
+| `install-synology-config.sh` | Git, wget, curl, and the shared tmux configuration on Synology DSM |
 | `install-vim-config.sh` | Vim loader, runtime, and initial local templates |
 | `install-zsh-config.sh` | Auto-detected platform settings, keyboard maps, Atuin, and bat |
 
@@ -71,6 +71,105 @@ On macOS, both entry points leave `.zkbd` to the user and preserve an existing
 that symlink before any writes. Non-macOS Zsh installation manages the shipped
 keyboard maps and aliases. [Zsh startup and keyboard policy](zsh/README.md)
 
+## tmux navigation and recovery
+
+The macOS, Ubuntu user and Synology DSM installers copy [one configuration](common/.tmux.conf)
+to `~/.tmux.conf`. Ubuntu `--system` and standalone Vim and Zsh leave it alone.
+Install tmux **3.2a or later** separately. The server host determines the
+shortcuts and terminal probes, even when the SSH client runs another OS.
+Linux with a regular `/etc/synoinfo.conf` is DSM. If `uname -s` fails or
+returns an unknown system, tmux keeps the shared keys, skips platform
+bindings and monitoring, and uses `screen-256color` in new panes.
+
+| Action | All servers | Additional Ubuntu and DSM keys |
+| --- | --- | --- |
+| Select a pane | Ctrl+Alt+Arrow (Ctrl+Option+Arrow on macOS) | Alt+Arrow or Alt+h/j/k/l |
+| Previous or next window | Ctrl+Shift+Left/Right | Shift+Left/Right |
+
+On macOS the horizontal combinations have exchanged roles. Replace
+Ctrl+Shift+Up/Down with Ctrl+Option+Up/Down. Option+Left/Right still sends
+Meta+b/f for word movement. Pane navigation stays within the window.
+The prefix is Ctrl+a. Use Prefix+h/j/k/l for panes, Prefix+p/n for windows,
+Prefix+v/s for splits, Prefix+H/J/K/L for resizing and Prefix+m for the
+mouse toggle. Send Ctrl+a twice to pass the prefix to a nested session.
+See [client limitations and TERM over SSH](zsh/README.md#tmux-terminal-types-and-color).
+
+The plain wheel scrolls the pane under the pointer by up to five lines
+without taking keyboard focus. It moves one row in tree lists and passes
+mouse events to requesting applications. Empty history and alternate
+screens do not trigger copy mode. Ctrl+wheel up selects the target and
+moves half a page. Inside copy or view mode Ctrl+wheel moves half a page
+in either direction. Automatic copy mode exits at the bottom without a
+selection. A selection follows the running version's behavior. Manual
+copy and view modes stay open.
+
+Each client updates every two seconds. Below 80 columns only window and
+pane numbers remain on the left. At 80 the shortened session name returns,
+at 120 the longer name and dimensions, and at 160 the username. The right
+shows one `%l:%M %p` clock (AM/PM depends on the locale). At 120 columns
+and above macOS and Ubuntu can show bounded CPU and memory output from
+`tmux-mem-cpu-load --interval 2 --averages-count 0`. Check the server's
+global PATH with `tmux show-environment -g PATH` if a tool visible in a
+shell is missing from the status line. Missing, pending,
+empty or failed results leave the clock alone. DSM never runs the helper.
+
+The server tracks monitor availability across reloads. A session's local
+`status-right` stays intact and cannot change another session's cached
+reading. Reloading while the tool is available keeps the current sample.
+After monitoring returns, the clock appears alone until a fresh sample
+arrives.
+
+The server waits 10 ms for input after ESC. This delay is independent of
+the prefix.
+
+### Preview, apply and roll back tmux
+
+Check `tmux -V` and the running server separately. An upgrade can leave an old
+server running. Never reload an unknown version or one below 3.2a (including
+3.2). For each server use the same socket throughout, adding `-S /path/to/socket`
+after `tmux` for a custom socket. Save the current file and local changes.
+Keep the output of these commands private, including manual overrides,
+custom bindings and intentionally unbound keys.
+
+```sh
+tmux display-message -p '#{version}'
+tmux list-keys -T root
+tmux list-keys -T prefix
+tmux list-keys -T copy-mode
+tmux list-keys -T copy-mode-vi
+tmux show-options -s
+tmux show-options -g
+tmux show-options -gw
+./install-mac-config.sh --dry-run --verbose
+./install-mac-config.sh --force --dry-run --verbose
+```
+
+Substitute the Ubuntu user or Synology installer as appropriate. Default
+installation preserves differing files. Review **all** replacements and
+backup scope before using force. Neither preview creates a backup. After
+an approved installation, verify the backup location and compare the
+installed file with the intended source. Load it once with Prefix+r or
+`tmux source-file ~/.tmux.conf`. Check the keys, wheel focus and distances,
+clock, window list and `echo "$TERM"` in a new pane. Investigate any
+failure before another load.
+
+For temporary TERM recovery use `tmux set-option -g default-terminal screen-256color`
+until the next reload. For full rollback restore the saved file or installer
+backup after reviewing later edits and other replacements. Load the old file,
+then compare the four key tables and three option scopes with the records.
+Remove only newly added managed bindings, including the six shared keys on
+Ubuntu and DSM and Ctrl+Option+Up/Down on macOS. Restore prior actions,
+including macOS Ctrl+Shift+Up/Down, both wheel variants, unbound keys and
+manual values overwritten by either file. Check prefix, mouse, ESC delay,
+TERM, status formats, lengths, refresh interval, pane borders and passthrough
+(absent on 3.2a). Recheck the tables, rendered status and new pane TERM.
+Use the saved `tmux show-options -s` output to restore
+`@dotfiles-monitor-active` and `@dotfiles-monitor-id` individually.
+Unset each option with `tmux set-option -su NAME` only if it was
+absent before deployment. Keep existing sessions and preserve later
+changes to unrelated bindings and options. Never execute the entire
+record as a script. See [isolated verification](tests/README.md#tmux-regressions).
+
 ## Maintaining installation manifests
 
 The Bash files under `manifests/` define which files each installer manages.
@@ -92,7 +191,6 @@ Atuin and bat resolution and login-shell checks run only for the selected plan.
 | `common.sh` | Shared settings for macOS and Ubuntu users, a subset for DSM, and pip configuration for the Ubuntu root user |
 | `ubuntu.sh` | Ubuntu user files and the font configuration shared with the root scope |
 | `ubuntu-system.sh` | Privileged Ubuntu files under `/etc` |
-| `synology.sh` | DSM tmux configuration, alongside the DSM subset of `common.sh` |
 | `vim.sh` | Vim templates, deployment tree, and final loader |
 | `zsh.sh` | Standalone Zsh and the Zsh portion of the macOS installer, including platform-specific targets and Liquidprompt settings |
 

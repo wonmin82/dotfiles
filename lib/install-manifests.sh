@@ -20,7 +20,7 @@ collect_targets() {
             load_manifest ubuntu-system "$section"
             ;;
         synology)
-            load_manifest common 'Synology configuration' && load_manifest synology 'Synology configuration'
+            load_manifest common 'Synology configuration'
             ;;
         vim) load_manifest vim 'Vim configuration' ;;
         zsh) load_manifest common 'Theme helpers' && load_manifest zsh 'Zsh configuration' ;;

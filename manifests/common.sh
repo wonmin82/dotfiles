@@ -17,12 +17,12 @@ if [[ $manifest_scope != ubuntu-system ]]; then
     if [[ $manifest_scope == synology ]]; then
         transfer_configs=(wget curl)
     else
-        file common/.tmux.conf .tmux.conf
         transfer_configs=(curl wget)
     fi
     for config in "${transfer_configs[@]}"; do
         file "common/.${config}rc" ".${config}rc"
     done
+    file common/.tmux.conf .tmux.conf
     if [[ $manifest_scope != synology ]]; then
         file common/.config/flake8 .config/flake8
     fi
