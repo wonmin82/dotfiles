@@ -111,9 +111,14 @@ and above macOS and Ubuntu can show bounded CPU and memory output from
 `tmux-mem-cpu-load --interval 2 --averages-count 0`. Check the server's
 global PATH with `tmux show-environment -g PATH` if a tool visible in a
 shell is missing from the status line. Missing, pending,
-empty or failed results leave the clock alone. After monitoring returns,
-the first successful sample replaces the clock-only display. DSM never
-runs the helper.
+empty or failed results leave the clock alone. DSM never runs the helper.
+
+The server tracks monitor availability across reloads. A session's local
+`status-right` stays intact and cannot change another session's cached
+reading. Reloading while the tool is available keeps the current sample.
+After monitoring returns, the clock appears alone until a fresh sample
+arrives.
+
 The server waits 10 ms for input after ESC. This delay is independent of
 the prefix.
 
@@ -158,10 +163,12 @@ including macOS Ctrl+Shift+Up/Down, both wheel variants, unbound keys and
 manual values overwritten by either file. Check prefix, mouse, ESC delay,
 TERM, status formats, lengths, refresh interval, pane borders and passthrough
 (absent on 3.2a). Recheck the tables, rendered status and new pane TERM.
-Restore or unset the server option `@dotfiles-monitor-id` according to
-the saved record. Preserve later changes to unrelated bindings and options
-and keep existing sessions. Never execute the entire record
-as a script. See [isolated verification](tests/README.md#tmux-regressions).
+Use the saved `tmux show-options -s` output to restore
+`@dotfiles-monitor-active` and `@dotfiles-monitor-id` individually.
+Unset each option with `tmux set-option -su NAME` only if it was
+absent before deployment. Keep existing sessions and preserve later
+changes to unrelated bindings and options. Never execute the entire
+record as a script. See [isolated verification](tests/README.md#tmux-regressions).
 
 ## Maintaining installation manifests
 

@@ -23,7 +23,7 @@ class Client:
 
     escape = re.compile(r'\x1b(?:\[[0-?]*[ -/]*[@-~]|\].*?(?:\a|\x1b\\)|[()][a-zA-Z0-9]|[=>78M])', re.S)
 
-    def __init__(self, case, width, features=()):
+    def __init__(self, case, width, features=(), *, session=None):
         self.master, slave = pty.openpty()
         self.decoder = codecs.getincrementaldecoder('utf-8')('replace')
         self.pending = ''
@@ -34,7 +34,7 @@ class Client:
         try:
             self.resize(width)
             self.proc = subprocess.Popen(
-                [*case.invocation, *features, 'attach-session', '-t', case.session],
+                [*case.invocation, *features, 'attach-session', '-t', session or case.session],
                 stdin=slave, stdout=slave, stderr=slave, cwd=case.work, env=case.env,
                 start_new_session=True)
         except BaseException:
@@ -256,6 +256,11 @@ class TmuxTest(IsolatedTest):
     def reload(self, config):
         result = self.run_command([*self.invocation, 'source-file', str(config)])
         self.assertEqual(result.stderr + result.stdout, '')
+
+    def check_monitor(self, active, generation):
+        self.assertEqual(self.query('show-options', '-sv', '@dotfiles-monitor-active'), active)
+        self.assertEqual(self.query('show-options', '-sqv', '@dotfiles-monitor-id'),
+                         '' if generation is None else str(generation))
 
     def check_term(self, expected):
         self.assertEqual(self.query('show-options', '-gv', 'default-terminal'), expected)

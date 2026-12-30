@@ -117,16 +117,16 @@ exit 1""")
         self.check_line(line, metric)
         return line
 
-    def refreshes(self, initial, *, no_starts=None):
+    def refreshes(self, initial, *, no_starts=None, metric=None, cycles=2):
         # A seconds field on the current window changes on actual redraws.
         # No commands, input, forced refreshes or resizes during observation.
         previous = re.search(r'~(\d\d)~', initial)[1]
-        for _ in range(2):
+        for _ in range(cycles):
             started = time.monotonic()
 
             def changed(line):
                 nonlocal previous
-                self.check_line(line)
+                self.check_line(line, metric)
                 if no_starts is not None:
                     self.assertEqual(self.calls(), no_starts)
                 tick = re.search(r'~(\d\d)~', line)
@@ -283,22 +283,92 @@ for hour in (7, 19):
         line = self.until(self.client.read, lambda s: 'METRIC_A' not in s, timeout=8)
         self.check_line(line, ('LONG' * 12)[:47])
 
-    def test_global_path_and_cache(self):
+    def start_monitor(self, local=None):
         hold = self.gated_monitor()
         self.env['DOTFILES_TMUX_STATUS_PATH'] = 'private'
         config = self.configure('ubuntu')
         q = self.start(config, timer=True)
         self.addCleanup(hold.unlink, missing_ok=True)
-        path = self.env['PATH']
-        q('set-environment', '-t', self.session, 'PATH', path)
+        self.check_monitor('on', 1)
+        q('set-environment', '-t', self.session, 'PATH', self.env['PATH'])
+        if local is None:
+            return hold, lambda: self.reload(config)
+
+        installed = self.home / '.tmux.conf'
+        installed.write_bytes(config.read_bytes())
+        first = self.field('session_id')
+        other = q('new-session', '-dP', '-s', 'other', '-F', '#{session_id}', '/bin/sh')
+        self.assertNotEqual(first, other)
+        self.assertEqual(q('show-options', '-qvt', first, 'status-right'), '')
+        q('set-environment', '-t', other, 'PATH', self.env['PATH'])
+        q('set-option', '-t', other, 'status-right', local)
+        client = Client(self, 181, session=other)
+        self.until(client.read, lambda s: s.endswith(local))
+        clients = [f'{self.client.proc.pid} {first}', f'{client.proc.pid} {other}']
+        self.assertCountEqual(q('list-clients', '-F', '#{client_pid} #{session_id}').splitlines(), clients)
+        serial = 0
+
+        def reload_other():
+            nonlocal serial
+            serial += 1
+            # Record the initiating session and completion in the same queue
+            # as Prefix+r. Loading the file restores the original binding.
+            q('bind-key', 'r', 'source-file', str(installed), '\\;',
+              'set-option', '-sF', '@completed', '#{session_id}:' + str(serial))
+            path = q('show-environment', '-g', 'PATH')
+            client.write('\001r')
+            self.until(lambda: q('show-options', '-sqv', '@completed'),
+                       lambda value: value == f'{other}:{serial}')
+            q('rename-window', '-t', other + ':', f'loaded{serial}')
+            line = self.until(client.read, lambda s: f'loaded{serial}*' in s)
+            self.assertTrue(line.endswith(local), line)
+            self.assertEqual(q('show-environment', '-g', 'PATH'), path)
+            self.assertEqual(q('show-options', '-vt', other, 'status-right'), local)
+            self.assertCountEqual(q('list-clients', '-F', '#{client_pid} #{session_id}').splitlines(), clients)
+            for session in (first, other):
+                self.assertEqual(q('show-environment', '-t', session, 'PATH'), 'PATH=' + self.env['PATH'])
+
+        return hold, reload_other
+
+    def stable_reload(self, reload_config, metric):
+        q = self.query
+        previous = q('show-options', '-gv', 'status-right')
+        generation = q('show-options', '-sv', '@dotfiles-monitor-id')
+        self.client.on_status = lambda line: self.check_line(line, metric)
+        reload_config()
+        self.refreshes(self.screen(metric), metric=metric, cycles=1)
+        self.check_monitor('on', generation)
+        self.assertEqual(q('show-options', '-gv', 'status-right'), previous)
+
+    def test_other_session_stable_reload(self):
+        hold, reload_other = self.start_monitor('B_ONLY')
         self.screen('METRIC_A')
+        count = self.calls()
+        hold.touch()
+        for _ in range(2):
+            self.stable_reload(reload_other, 'METRIC_A')
+        self.assertGreater(self.calls(), count)
+        hold.unlink()
+
+    def test_other_session_recovery(self):
+        self.check_global_path_and_cache('B_ONLY tmux-mem-cpu-load')
+
+    def test_global_path_and_cache(self):
+        self.check_global_path_and_cache()
+
+    def check_global_path_and_cache(self, local=None):
+        hold, reload_config = self.start_monitor(local)
+        q = self.query
+        path = self.env['PATH']
+        self.screen('METRIC_A')
+        generation = int(q('show-options', '-sv', '@dotfiles-monitor-id'))
         count = self.calls()
         self.assertGreater(count, 0)
         self.assertEqual(q('show-environment', '-g', 'DOTFILES_TMUX_STATUS_PATH'),
                          'DOTFILES_TMUX_STATUS_PATH=private')
         self.assertEqual(q('show-environment', '-g', 'PATH'), f'PATH={path}')
         q('set-environment', '-g', 'PATH', str(self.bin))
-        self.reload(config)
+        reload_config()
         self.assertEqual(q('show-environment', '-g', 'PATH'), f'PATH={self.bin}')
         self.assertEqual(q('show-environment', '-t', self.session, 'PATH'), f'PATH={path}')
         self.assertTrue(self.tool.is_file())
@@ -307,6 +377,14 @@ for hour in (7, 19):
         line = self.until(self.client.read, lambda s: 'METRIC_A' not in s, timeout=1.5)
         self.check_line(line)
         self.refreshes(line, no_starts=count)
+        self.check_monitor('off', generation)
+        if local is not None:
+            disabled = q('show-options', '-gv', 'status-right')
+            self.client.on_status = self.check_line
+            reload_config()
+            self.assertEqual(q('show-options', '-gv', 'status-right'), disabled)
+            self.refreshes(self.screen(), no_starts=count)
+            self.check_monitor('off', generation)
         hold.touch()
         self.data.write_text('METRIC_B\n')
         frames = []
@@ -319,9 +397,10 @@ for hour in (7, 19):
 
         self.client.on_status = validate
         q('set-environment', '-g', 'PATH', path)
-        self.reload(config)
+        reload_config()
         self.until(self.calls, lambda n: n > count)
         self.until(self.client.read, lambda _: bool(frames))
+        self.check_monitor('on', generation + 1)
         self.refreshes(frames[0])
         released = True
         hold.unlink()
@@ -330,22 +409,21 @@ for hour in (7, 19):
 
         # A reload with no availability change must keep the usable result.
         hold.touch()
-        self.client.on_status = lambda line: self.check_line(line, 'METRIC_B')
-        self.reload(config)
-        q('rename-window', 'stable')
-        self.until(self.client.read, lambda line: 'stable*' in line)
+        self.stable_reload(reload_config, 'METRIC_B')
         hold.unlink()
 
     def test_hidden_monitor(self):
         self.monitor()
         self.start(self.configure('mac'), width=79, timer=True)
         self.refreshes(self.screen(), no_starts=0)
+        self.check_monitor('on', 1)
         self.client.resize(181)
         self.screen('METRIC_A')
         self.assertGreater(self.calls(), 0)
         self.client.resize(79)
         narrow = self.screen()
         self.refreshes(narrow, no_starts=self.calls())
+        self.check_monitor('on', 1)
 
     def check_width(self, client, width, monitor):
         line = self.screen('METRIC_A' if monitor and width >= 120 else None, client)

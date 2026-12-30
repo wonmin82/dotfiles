@@ -324,7 +324,7 @@ class Reload(TmuxTest):
             'copy-mode-vi': wheels,
         }
         options = {
-            '-s': 'escape-time default-terminal @dotfiles-monitor-id',
+            '-s': 'escape-time default-terminal @dotfiles-monitor-active @dotfiles-monitor-id',
             '-g': ('prefix history-limit bell-action visual-bell visual-activity activity-action '
                    'base-index renumber-windows status-keys set-titles set-titles-string mouse '
                    'message-command-style status-style @status-divider status status-position '
@@ -397,6 +397,17 @@ bind-key -n M-l select-pane -R
                 q('bind-key', 'h', 'display-message', 'custom')
                 q('set', '-g', '@custom', 'first')
                 session = self.field('session_id')
+                if platform == 'ubuntu':
+                    # Restore both prior server values here. The other hosts
+                    # have no monitor options before migration.
+                    q('set', '-s', '@dotfiles-monitor-active', 'off')
+                    q('set', '-s', '@dotfiles-monitor-id', '7')
+                    self.check_monitor('off', 7)
+                    # Only the cache generation differs from a fresh server.
+                    options = baseline[1]
+                    options['-s', '@dotfiles-monitor-id'] = '@dotfiles-monitor-id 8'
+                    right = options['-g', 'status-right']
+                    options['-g', 'status-right'] = right.replace('#(: 1;', '#(: 8;')
                 before = self.snapshot()
                 managed_keys, managed_options = self.managed_entries(platform)
                 baseline[0]['root', 'F12'] = before[0]['root', 'F12']
@@ -453,21 +464,40 @@ bind-key -n M-l select-pane -R
 
     def test_feature_removal_and_return(self):
         config = self.configure('ubuntu')
-        self.start(config)
-        absent = self.query('show-options', '-gv', 'status-right')
+        q = self.start(config)
+        self.check_monitor('off', None)
+        absent = q('show-options', '-gv', 'status-right')
         self.client.close(self)
         self.stop()
         tool = self.mock_command('tmux-mem-cpu-load', 'echo METRIC_A')
         self.start(config)
-        present = self.query('show-options', '-gv', 'status-right')
+        self.check_monitor('on', 1)
+        present = q('show-options', '-gv', 'status-right')
         self.assertNotEqual(absent, present)
+        self.assertIn('#(: 1;', present)
         self.until(self.client.read, lambda s: 'METRIC_A' in s)
+        # Upgrade from a configuration that only recorded the job ID.
+        q('set', '-su', '@dotfiles-monitor-active')
+        self.reload(config)
+        self.check_monitor('on', 2)
+        upgraded = q('show-options', '-gv', 'status-right')
+        self.assertEqual(upgraded, present.replace('#(: 1;', '#(: 2;'))
+        self.reload(config)
+        self.check_monitor('on', 2)
+        self.assertEqual(q('show-options', '-gv', 'status-right'), upgraded)
+        self.until(self.client.read, lambda s: 'METRIC_A' in s)
+
         tool.unlink()
         (self.bin / 'infocmp').unlink()
         self.reload(config)
         self.check_term('screen-256color')
-        self.assertEqual(self.query('show-options', '-gv', 'status-right'), absent)
+        self.check_monitor('off', 2)
+        self.assertEqual(q('show-options', '-gv', 'status-right'), absent)
         self.until(self.client.read, lambda s: 'METRIC' not in s)
+        q('set', '-su', '@dotfiles-monitor-active')
+        self.reload(config)
+        self.check_monitor('off', 2)
+        self.assertEqual(q('show-options', '-gv', 'status-right'), absent)
         self.mock_command('tmux-mem-cpu-load', 'echo METRIC_B')
 
         def reject_stale(line):
@@ -477,9 +507,10 @@ bind-key -n M-l select-pane -R
         self.mock_command('infocmp', 'exit 0')
         self.reload(config)
         self.check_term('tmux-256color')
-        restored = self.query('show-options', '-gv', 'status-right')
-        self.assertEqual(re.sub(r': [0-9]+;', ': ID;', restored),
-                         re.sub(r': [0-9]+;', ': ID;', present))
+        restored = q('show-options', '-gv', 'status-right')
+        self.check_monitor('on', 3)
+        self.assertEqual(restored, present.replace('#(: 1;', '#(: 3;'))
         self.until(self.client.read, lambda s: 'METRIC_B' in s)
         self.reload(config)
-        self.assertEqual(self.query('show-options', '-gv', 'status-right'), restored)
+        self.check_monitor('on', 3)
+        self.assertEqual(q('show-options', '-gv', 'status-right'), restored)
