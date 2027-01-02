@@ -52,13 +52,43 @@ function __dotfiles_bun_package()
 			   $real == */node_modules/* ]] && return 0
 		fi
 	done
-	# A custom bunfig can move both directories. No config parsing at startup.
-	[[ $real == */node_modules/* ]]
+	[[ /$file == */node_modules/* || $real == */node_modules/* ]] && return 0
+	[[ $file != "$real" || -L $file ]] || return 1
+
+	# A linked package can resolve outside node_modules. Inspect each hop
+	# before following it, including links in a PATH directory.
+	local rest=$file current='' part next
+	local -i hops=0
+	local -a target
+	[[ $rest == /* ]] || rest=${PWD:A}/$rest
+	while [[ -n $rest ]]; do
+		rest=${rest#/}
+		part=${rest%%/*}
+		if [[ $rest == */* ]]; then rest=${rest#*/}; else rest=''; fi
+		case $part in
+			(''|.) continue ;;
+			(..) current=${current%/*}; continue ;;
+			(node_modules) return 0 ;;
+		esac
+		next=$current/$part
+		if [[ -L $next ]]; then
+			(( ++hops <= 40 )) && zmodload -F zsh/stat b:zstat 2>/dev/null &&
+				builtin zstat -L -A target +link -- "$next" 2>/dev/null &&
+				[[ -n $target[1] && $target[1] != *[[:cntrl:]]* ]] || return 0
+			[[ $target[1] != /* ]] || current=''
+			rest=$target[1]${rest:+/$rest}
+		else
+			[[ -e $next && ( -z $rest || ( -d $next && -x $next ) ) ]] || return 0
+			current=$next
+		fi
+	done
+	[[ ! $current -ef $file ]]
 }
 
 function __dotfiles_auto_tool()
 {
 	local dir
+	(( $+functions[__dotfiles_bun_package] )) || { REPLY=''; return 1; }
 	# A cached name can be stale or lack execute permission.
 	for dir in "${path[@]}"; do
 		[[ -x $dir/$1 && -f $dir/$1 ]] && ! __dotfiles_bun_package "$dir/$1" || continue

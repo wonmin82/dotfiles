@@ -930,8 +930,15 @@ For each verified CLI, compare the active command with same-file aliases,
 shadowed commands, dangling links and entries missing from PATH. A shell alias
 can take precedence even when the package link is intact. A current mise Node
 installation can identify a standard npm link without implying an npm version.
-Automatic probes skip commands resolving into node_modules, including links
-from custom global bins. Manual shell lookup keeps its normal order.
+Automatic probes skip commands passing through node_modules, including
+custom global bins and linked packages whose final targets are in projects.
+Manual shell lookup keeps its normal order. A directory alias or trailing slash
+counts as the same bin. A separate link to one executable does not put the
+original bin on PATH. Check the named link when a report says it is dangling.
+
+Status considers both npm_config_userconfig and NPM_CONFIG_USERCONFIG.
+Conflicting values give an unknown path because npm can depend on environment
+order. No npmrc contents are read.
 
 The normal uv tool store is `~/.local/share/uv/tools`. Check `UV_TOOL_DIR` and
 `XDG_DATA_HOME`. Executable destination precedence is `UV_TOOL_BIN_DIR`,
@@ -984,13 +991,24 @@ updates. Keep storage, settings and caches in protected directories under HOME.
 Each manager runs from / with a system PATH. The supervisor retains the
 original directory for provider checks. A targeted absence is FAIL, an
 aggregate absence is SKIP. Two verified empty stores can share an empty bin.
-A nonempty uv receipt needs structured requirements naming the tool. Only
-the verified XDG data sibling form of ../bin is accepted. Use an absolute uv
-cache path, since a leading ~/ in uv.toml can be relative to the working
-directory. Bun can expand ~/ in its configuration. Dependency hard links
-must match the corresponding protected Bun cache inode and relative path.
-Unrecognized cache layouts and extra links block updates. All
-forms share `~/.local/state/dotfiles/update-tools.lock`. Check for a running
+
+A uv receipt needs structured requirements naming the tool. The isolated
+reader accepts numeric release comparisons (including comma-separated
+constraints) and simple quoted numeric comparisons for Python version markers.
+It checks syntax even for inactive markers. Unsupported expressions leave
+the receipt unverified and block an upgrade. Only the verified XDG data sibling
+form of ../bin is accepted. Use an absolute uv cache path because a leading
+~/ in uv.toml can be relative to the working directory. With no-cache enabled,
+uv can choose temporary storage even with UV_CACHE_DIR set. Status reports an
+unknown cache and updates stop before invoking uv.
+
+Bun can expand ~/ in its configuration. Each installed package must match the
+dependency name or the explicit npm alias target. Simple tags and numeric
+ranges are supported for aliases. Dependency hard links must match a protected
+Bun cache inode at the same relative path. Unsupported archive cache names,
+unverifiable matches and extra links block updates.
+
+All forms share `~/.local/state/dotfiles/update-tools.lock`. Check for a running
 operation before inspecting an abandoned lock, its owner and contents. Leave
 foreign or replaced locks alone.
 

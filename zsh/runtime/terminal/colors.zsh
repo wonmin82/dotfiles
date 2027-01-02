@@ -19,11 +19,12 @@ function __dotfiles_theme_tool()
 	local system_shims=${MISE_SYSTEM_DATA_DIR:-/usr/local/share/mise}/shims
 	local mise=${_dotfiles_mise[exe]:-${commands[mise]-}}
 	REPLY=
+	(( $+functions[__dotfiles_bun_package] )) || return 1
 	for directory in "$path[@]"; do
 		[[ $directory == /* && $directory != */shims(|/) ]] || continue
 		tool=$directory/$name
 		[[ -f $tool && -x $tool ]] || continue
-		if (( $+functions[__dotfiles_bun_package] )) && __dotfiles_bun_package "$tool"; then continue; fi
+		__dotfiles_bun_package "$tool" && continue
 		real=${tool:A}
 		[[ ${directory:A} != ${user_shims:A} && ${directory:A} != ${system_shims:A} &&
 		   $real != */shims/* && ${real:t} != mise(|-*|.*) ]] || continue

@@ -627,7 +627,13 @@ exercise uv requirements, XDG receipt paths, cache overrides, real filesystem
 hard links to synthetic registry and tarball cache entries, command shadowing
 and live mise signatures with and without shims. Keep invalid receipts behind
 recording doubles. Check both link counts and inode identity before treating
-a native Bun run as hard-link coverage.
+a native Bun run as hard-link coverage. The simulated archive layouts include
+the Bun 1.5.0 sha512 form with exactly 32 hexadecimal digits. Test installed
+names, scoped aliases and malformed requests with both Python and jq. Exercise
+linked package directories independently from regular Bun links. An offline
+uv cache check should use a private temporary directory for all six no-cache
+and cache override combinations. Check both environment orders when comparing
+conflicting npm user settings.
 
 The runtime tests use disposable homes, fixture account lookup, explicit
 PATH entries and local command logs. No live registry or actual package upgrade

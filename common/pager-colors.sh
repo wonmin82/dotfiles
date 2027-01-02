@@ -55,9 +55,27 @@ use Time::HiRes qw(clock_gettime sleep CLOCK_MONOTONIC);
 my $deadline = clock_gettime(CLOCK_MONOTONIC) + 16;
 my $limit = 8192;
 my $record = shift @ARGV;
-use Cwd qw(abs_path);
-my $resolved = abs_path($ARGV[0]);
-exit 1 if !defined($resolved) || $resolved =~ m{/node_modules/};
+# The package directory itself may link back to a project.
+my @parts = split m{/}, $ARGV[0];
+my @parents;
+my $hops = 0;
+while (@parts) {
+    my $part = shift @parts;
+    next if $part eq "" || $part eq ".";
+    if ($part eq "..") { pop @parents; next }
+    exit 1 if $part eq "node_modules";
+    my $next = "/" . join("/", @parents, $part);
+    lstat($next) or exit 1;
+    if (-l _) {
+        exit 1 if ++$hops > 40;
+        my $dest = readlink($next);
+        exit 1 unless defined $dest;
+        @parents = () if $dest =~ m{^/};
+        unshift @parts, split m{/}, $dest;
+    } else {
+        push @parents, $part;
+    }
+}
 my $interrupt = 0;
 $SIG{HUP} = sub { $interrupt ||= 129 };
 $SIG{INT} = sub { $interrupt ||= 130 };

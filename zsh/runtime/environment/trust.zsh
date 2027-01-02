@@ -136,7 +136,7 @@ function __dotfiles_mise_parser_file()
 	emulate -L zsh
 	local -a reply standard match
 	# .zshenv provides the standard directories.
-	(( $+functions[__dotfiles_path_order] )) || return 1
+	(( $+functions[__dotfiles_path_order] && $+functions[__dotfiles_bun_package] )) || return 1
 	__dotfiles_path_order
 	standard=("${reply[@]}")
 	[[ ${HOMEBREW_PREFIX-} != /* ]] || standard+=("$HOMEBREW_PREFIX/bin")

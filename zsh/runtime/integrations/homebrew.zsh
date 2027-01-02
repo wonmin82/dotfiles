@@ -16,7 +16,7 @@ function __dotfiles_homebrew_matches()
     repository=${brew:A:h:h}
     cellar=$prefix/Cellar
     [[ ! -d $repository/Cellar ]] || cellar=$repository/Cellar
-    [[ ${brew:A} != */node_modules/* && ${commands[brew]-} -ef $brew && ${HOMEBREW_PREFIX-} == "$prefix" &&
+    ! __dotfiles_bun_package "$brew" && [[ ${commands[brew]-} -ef $brew && ${HOMEBREW_PREFIX-} == "$prefix" &&
        ${HOMEBREW_CELLAR-} == "$cellar" && ${HOMEBREW_REPOSITORY-} == /* &&
        $HOMEBREW_REPOSITORY -ef $repository ]]
 }
@@ -27,7 +27,7 @@ function __dotfiles_homebrew_matches()
     local -i first last index manpath_set infopath_set fpath_exported
     local -a prefixes original_path original_fpath arranged span moved kept
     # The matching .zshenv provides the PATH insertion rule.
-    (( $+functions[__dotfiles_path_insert] )) || return 0
+    (( $+functions[__dotfiles_path_insert] && $+functions[__dotfiles_bun_package] )) || return 0
     # Match the running shell, including x86_64 shells under Rosetta.
     case "$(/usr/bin/uname -m)" in
         arm64) prefixes=(/opt/homebrew /usr/local) ;;
@@ -38,7 +38,7 @@ function __dotfiles_homebrew_matches()
     original_path=("${path[@]}") original_fpath=("${fpath[@]}")
     for prefix in "${prefixes[@]}"; do
         bin=$prefix/bin sbin=$prefix/sbin brew=$prefix/bin/brew
-        [[ -f $brew && -x $brew && ${brew:A} != */node_modules/* ]] || continue
+        [[ -f $brew && -x $brew ]] && ! __dotfiles_bun_package "$brew" || continue
         if (( ${+_dotfiles_path_override} )); then
             # An explicit PATH selects the installation and stays unchanged.
             [[ ${commands[brew]-} -ef $brew ]] || continue

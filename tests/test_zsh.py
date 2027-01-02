@@ -290,6 +290,8 @@ fi
 class ZshRegression(ZshFixture):
     def test_iterm2_apply_probes_python_before_the_helper(self):
         script = '''
+_dotfiles_base_initialized=1
+source "$HOME/.zshenv"
 source "$HOME/.zsh/runtime/terminal/colors.zsh"
 source "$HOME/.zsh/runtime/integrations/iterm2.zsh"
 functions[fixture_theme_tool]=$functions[__dotfiles_theme_tool]
@@ -2480,6 +2482,8 @@ zstyle -a ':completion:x:y:-command-:anything' list-colors command_style || exit
         legacy_before = snapshot_tree(legacy.parent)
         shutil.copytree(data, self.home / '.local/share')
         shell = '''
+_dotfiles_base_initialized=1
+source "${1:h:h:h}/startup/zshenv.zsh"
 source "$1"
 builtin zmodload -Fa zsh/terminfo -p:terminfo
 typeset -gA terminfo=(colors 256)
@@ -2554,6 +2558,8 @@ print -r -- "$LS_COLORS"
         replacement.chmod(0o600)
         self.env.update(TEST_CACHE=str(cache), TEST_MV=str(self.bin / 'mv'))
         shell = '''
+_dotfiles_base_initialized=1
+source "${1:h:h:h}/startup/zshenv.zsh"
 source "$1"
 zmodload zsh/system && zmodload zsh/stat || exit 50
 builtin zmodload -Fa zsh/terminfo -p:terminfo

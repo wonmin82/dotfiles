@@ -33,6 +33,24 @@ def package_name(value):
     return re.sub(r'[-_.]+', '-', value).lower()
 
 
+# Accept a conservative subset of PEP 440/508 without importing project
+# packages, evaluating markers or guessing at unsupported syntax.
+RELEASE = r'[0-9]{1,9}(?:\.[0-9]{1,9}){0,7}'
+SPECIFIER = re.compile(rf'(?:==|!=|<=|>=|<|>)\s*{RELEASE}')
+VERSION_MARKER = re.compile(
+    rf"""(?:python_version|python_full_version|implementation_version)\s*"""
+    rf"""(?:==|!=|<=|>=|<|>)\s*(['"]){RELEASE}\1""")
+
+
+def check_constraints(requirement):
+    if 'specifier' in requirement:
+        for clause in field(requirement['specifier']).split(','):
+            if not SPECIFIER.fullmatch(clause.strip()):
+                raise ValueError
+    if 'marker' in requirement and not VERSION_MARKER.fullmatch(field(requirement['marker']).strip()):
+        raise ValueError
+
+
 def records(kind, stream):
     if kind in ('dependencies', 'bin'):
         data = json.load(stream, object_pairs_hook=unique)
@@ -40,8 +58,13 @@ def records(kind, stream):
             if any(data.get(key) for key in ('devDependencies', 'optionalDependencies', 'peerDependencies')):
                 raise ValueError
             for name, request in data.get('dependencies', {}).items():
-                archive = field(request).endswith(('.tgz', '.tar.gz'))
-                yield field(name) + '\t' + ('archive' if archive else 'registry')
+                field(request)
+                if request.startswith('npm:'):
+                    # Never emit raw URLs or arbitrary request strings.
+                    source = request if re.fullmatch(r'npm:[A-Za-z0-9@_./+~^*-]+', request) else 'invalid'
+                else:
+                    source = 'archive' if request.endswith(('.tgz', '.tar.gz')) else 'registry'
+                yield field(name) + '\t' + source
         else:
             yield field(data.get('name', '-')) + '\t' + field(data.get('version', '-'))
             bins = data.get('bin', {})
@@ -61,7 +84,8 @@ def records(kind, stream):
         names = set()
         for requirement in requirements:
             names.add(package_name(requirement['name']))
-            for key in ('specifier', 'path', 'url', 'git', 'directory', 'marker', 'index'):
+            check_constraints(requirement)
+            for key in ('path', 'url', 'git', 'directory', 'index'):
                 if key in requirement:
                     field(requirement[key])
             for key in ('extras', 'groups'):
@@ -80,6 +104,10 @@ def records(kind, stream):
     elif kind == 'uv':
         if any(key in data for key in ('tool-dir', 'tool-bin-dir', 'python-install-dir')):
             raise ValueError
+        no_cache = data.get('no-cache', False)
+        if not isinstance(no_cache, bool):
+            raise ValueError
+        yield 'temporary' if no_cache else 'fixed'
         yield location(data, 'cache-dir')
         yield field(data.get('python-preference', 'default'))
     elif kind == 'bun':

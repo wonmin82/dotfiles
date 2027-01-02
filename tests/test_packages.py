@@ -439,6 +439,29 @@ __dotfiles_bun_complete
         self.check('', ['bun: FAIL'], [], 1, 'bun')
         (self.global_dir / 'package.json').write_text(json.dumps({'dependencies': {'other': 'file:other.tgz'}}))
         self.check('', ['bun: OK'], ['bun'], 0, 'bun')
+        for leaf in ('@T@sha512-' + 'a1' * 16 + '@@@1', '@T@abc125@@@1'):
+            cache = cache.rename(cache.parent / leaf)
+            for name in ('package.json', 'bin.js'):
+                self.assertTrue((installed / name).samefile(cache / name))
+                self.assertEqual((installed / name).stat().st_nlink, 2)
+            self.assertRegex(self.invoke('show-package-status').stdout,
+                             'bun resolution=.*inventory=installed packages=1 commands=1')
+            self.check('', ['bun: OK'], ['bun'], 0, 'bun')
+        for bad in ('@T@sha512-' + 'a' * 31 + '@@@1', '@T@sha512-' + 'g' * 32 + '@@@1', '@T@unknown'):
+            cache = cache.rename(cache.parent / bad)
+            result = self.check('', ['bun: FAIL'], [], 1, 'bun')
+            self.assertIn('archive cache', result.stderr)
+        cache = cache.rename(cache.parent / ('@T@sha512-' + 'a1' * 16 + '@@@1'))
+        for name in ('package.json', 'bin.js'):
+            cached = cache / name
+            os.link(cached, self.home / 'third')
+            self.check('', ['bun: FAIL'], [], 1, 'bun')
+            (self.home / 'third').unlink()
+            cached.rename(self.home / 'unrelated')
+            shutil.copy2(installed / name, cached)
+            self.assertFalse(cached.samefile(installed / name))
+            self.check('', ['bun: FAIL'], [], 1, 'bun')
+            (self.home / 'unrelated').replace(cached)
         os.link(self.global_dir / 'package.json', cache / 'manifest')
         self.check('', ['bun: FAIL'], [], 1, 'bun')
 
@@ -510,7 +533,9 @@ __dotfiles_bun_complete
             (custom / name).symlink_to('../my-global/node_modules/dpm-demo/cli.js')
         (self.uv.parent / 'python3').unlink()
         self.isolate_startup()
-        self.startup_shell('''
+
+        def verify():
+            self.startup_shell('''
 source "$HOME/.zshenv"
 path=("$HOME/mybin" $path)
 source "$ZDOTDIR/.zshrc" || exit 90
@@ -521,7 +546,23 @@ for name in brew mise uv uvx bun jq python3; do
     ! __dotfiles_auto_tool "$name" || exit 93
 done
 ''', flags='-dfic')
-        self.assertFalse(self.calls.exists())
+            self.assertFalse(self.calls.exists())
+
+        verify()
+        # bun link registers the package directory itself as a symlink.
+        package.rename(self.home / 'example')
+        package.symlink_to('../../example')
+        verify()
+        (custom / 'hop').symlink_to('../my-global/node_modules/dpm-demo/cli.js')
+        (custom / 'parent').symlink_to('../my-global/node_modules/dpm-demo')
+        for name in names:
+            (custom / name).unlink()
+            (custom / name).symlink_to('hop')
+        verify()
+        for name in names:
+            (custom / name).unlink()
+            (custom / name).symlink_to('parent/cli.js')
+        verify()
         for name in names:
             self.write_executable(self.home / 'wrappers' / name, 'exit 0')
         self.invoke('''
@@ -530,6 +571,13 @@ for name in brew mise uv uvx bun jq python3; do
     __dotfiles_auto_tool "$name" && [[ $REPLY == "$HOME/wrappers/$name" ]] || exit 94
 done
 ''')
+        self.assertFalse(self.calls.exists())
+        self.invoke("""
+path=("$HOME/mybin" "$HOME/wrappers")
+source "$ZDOTDIR/runtime/terminal/colors.zsh"
+unfunction __dotfiles_bun_package
+! __dotfiles_auto_tool uv && ! __dotfiles_theme_tool python3
+""")
         self.assertFalse(self.calls.exists())
 
     def mise_install(self, name):
@@ -607,3 +655,155 @@ chpwd() { exit 96 }
         self.write_executable(npm.readlink(), 'echo npm >> "$HOME/calls"')
         self.assertNotRegex(self.invoke('show-package-status').stdout, 'npm resolution=.*provider=mise')
         self.assertFalse(self.calls.exists())
+
+    def test_requirement_syntax(self):
+        """PR82-R01. Check syntax for all requirements without evaluating markers."""
+        self.uv_package()
+        self.bun_package()
+        (self.receipt.parent / 'bin/python').symlink_to(sys.executable)
+        source = self.receipt.read_text()
+        good = """{name="FFSUBSYNC", extras=["localtest"], specifier="==1.0", marker="python_full_version >= '3'"}"""
+        extra = """{name="extra_tool", specifier=">=1.0,<2", marker="python_full_version < '2'"}"""
+        valid = source.replace('{name="ffsubsync"}', good + ', ' + extra)
+        self.receipt.write_text(valid)
+        self.check('', ['uv: OK'], ['uv'], 0, 'uv')
+        for old, bad in (('==1.0', 'unparseable'), ("python_full_version >= '3'", 'not a marker'),
+                         ('>=1.0,<2', '==broken'), ("python_full_version < '2'", 'not a marker')):
+            with self.subTest(old=old):
+                self.receipt.write_text(valid.replace(old, bad))
+                before = snapshot_tree(self.tools), snapshot_tree(self.uv_bin)
+                self.check('', ['uv: FAIL', 'bun: NOT RUN'], [], 1)
+                self.check('', ['uv: FAIL'], [], 1, 'uv')
+                report = self.invoke('show-package-status').stdout
+                self.assertRegex(report, 'uv resolution=.*inventory=unknown')
+                self.assertRegex(report, 'bun resolution=.*inventory=installed')
+                self.assertEqual(before, (snapshot_tree(self.tools), snapshot_tree(self.uv_bin)))
+
+    def test_uv_temporary_cache(self):
+        """PR82-R14. A fixed cache override cannot make no-cache safe."""
+        self.uv_package()
+        self.bun_package()
+        config = self.home / '.config/uv/uv.toml'
+        for override in (False, True):
+            if override:
+                self.env['UV_CACHE_DIR'] = str(self.home / 'fixed')
+            for value in ('', 'false', 'true', '"true"', '1'):
+                with self.subTest(value=value, override=override):
+                    config.write_text('no-cache = ' + value if value else '')
+                    report = self.invoke('show-package-status').stdout
+                    if value in ('', 'false'):
+                        expected = '~/fixed' if override else '~/.cache/uv'
+                        self.assertIn('cache=' + expected, report)
+                        self.check('', ['uv: OK'], ['uv'], 0, 'uv')
+                    else:
+                        self.assertRegex(report, 'uv resolution=.*cache=unknown')
+                        self.check('', ['uv: FAIL', 'bun: NOT RUN'], [], 1)
+                        self.check('', ['uv: FAIL'], [], 1, 'uv')
+            self.check('', ['bun: OK'], ['bun'], 0, 'bun')
+
+    def test_bun_dependency_identity(self):
+        """PR82-R15. Verify the declared package before claiming its links."""
+        self.uv_package()
+        self.bun_package()
+        manifest = self.global_dir / 'package.json'
+        installed = self.global_dir / 'node_modules/other'
+        meta = installed / 'package.json'
+        cache = self.home / '.cache/bun'
+        for parser in ('python3', 'jq'):
+            if parser == 'jq':
+                if not shutil.which('jq'):
+                    continue
+                (self.uv.parent / 'python3').unlink()
+                self.write_executable(self.uv.parent / 'jq', f'exec {shlex.quote(shutil.which("jq"))} "$@"')
+            for linked in (False, True):
+                for request, package, ok in (
+                        ('1', 'other', True), ('1', 'unrelated', False), ('1', None, False),
+                        ('npm:actual@^1', 'actual', True), ('npm:@team/real@1.0.0', '@team/real', True),
+                        ('npm:actual@1', 'other', False), ('npm:actual@', 'actual', False),
+                        ('npm:actual@^1..', 'actual', False), ('npm:actual@~1+', 'actual', False),
+                        ('npm:https://secret.invalid', 'other', False)):
+                    with self.subTest(parser=parser, linked=linked, package=package, ok=ok):
+                        manifest.write_text(json.dumps({'dependencies': {'other': request}}))
+                        data = {'version': '1.0.0', 'bin': {'ffs': 'bin.js'}}
+                        if package:
+                            data['name'] = package
+                        meta.write_text(json.dumps(data))
+                        dest = cache / ((package or 'other') + '@1.0.0')
+                        if linked:
+                            dest.mkdir(parents=True, exist_ok=True)
+                            for name in ('package.json', 'bin.js'):
+                                os.link(installed / name, dest / name)
+                        try:
+                            before = snapshot_tree(self.global_dir), snapshot_tree(self.bun_bin)
+                            report = self.invoke('show-package-status').stdout
+                            self.assertNotIn('secret', report)
+                            if ok:
+                                self.assertIn('other/ffs', report)
+                                self.check('', ['bun: OK'], ['bun'], 0, 'bun')
+                            else:
+                                self.assertNotIn('other/ffs', report)
+                                result = self.check('', ['bun: FAIL'], [], 1, 'bun')
+                                self.assertNotIn('secret', result.stderr)
+                                if parser == 'python3':
+                                    self.check('', ['uv: NOT RUN', 'bun: FAIL'], [], 1)
+                            self.assertEqual(before, (snapshot_tree(self.global_dir), snapshot_tree(self.bun_bin)))
+                        finally:
+                            if linked:
+                                for name in ('package.json', 'bin.js'):
+                                    (dest / name).unlink()
+
+    def test_registered_links_and_equivalent_bins(self):
+        """PR82-R09. Distinguish directory aliases from independent command links."""
+        self.uv_package()
+        self.bun_package()
+        (self.home / 'same').symlink_to(self.uv_bin)
+        (self.home / 'different').mkdir()
+        (self.home / 'different/ffs').symlink_to(self.uv_bin / 'ffs')
+        before = snapshot_tree(self.root)
+        for entry in ('$UV_TOOL_BIN_DIR/', '$HOME/same', '$HOME/different'):
+            with self.subTest(entry=entry):
+                report = self.invoke(f'path=("{entry}" $path); show-package-status').stdout
+                self.assertIn('ffsubsync/ffs active=', report)
+                self.assertEqual('off-PATH=~/tool bin/ffs' in report, entry == '$HOME/different')
+        self.assertEqual(before, snapshot_tree(self.root))
+        self.assertFalse(self.calls.exists())
+        for manager, folder in (('uv', self.uv_bin), ('bun', self.bun_bin)):
+            with self.subTest(manager=manager):
+                target = (folder / 'ffs').resolve()
+                target.rename(self.home / 'detached')
+                try:
+                    before = snapshot_tree(self.root)
+                    report = self.invoke('show-package-status').stdout
+                    self.assertEqual(before, snapshot_tree(self.root))
+                    self.assertIn('ffsubsync/subsync', report)
+                    result = self.check('', [manager + ': FAIL'], [], 1, manager)
+                    for output in (report, result.stderr):
+                        self.assertIn(f'dangling=~/{folder.relative_to(self.home)}/ffs', output)
+                finally:
+                    (self.home / 'detached').rename(target)
+
+        for name in ('ffs', 'subsync'):
+            (self.uv_bin / name).resolve().unlink()
+        report = self.invoke('show-package-status').stdout
+        for name in ('ffs', 'subsync'):
+            self.assertIn('dangling=~/tool bin/' + name, report)
+
+    def test_npm_userconfig_selection(self):
+        """PR82-R17. Never query npm or display user configuration contents."""
+        self.write_executable(self.uv.parent / 'npm', 'echo npm >> "$HOME/calls"')
+        (self.home / 'lower').write_text('secret')
+        for lower, upper, expected in (
+                (None, None, '~/.npmrc (missing)'), ('lower', None, '~/lower (present)'),
+                (None, 'upper', '~/upper (missing)'), ('lower', 'lower', '~/lower (present)'),
+                ('lower', 'upper', 'unknown (unknown)')):
+            for key, value in (('npm_config_userconfig', lower), ('NPM_CONFIG_USERCONFIG', upper)):
+                self.env.pop(key, None)
+                if value:
+                    self.env[key] = str(self.home / value)
+            before = snapshot_tree(self.root)
+            report = self.invoke('show-package-status').stdout
+            row = next(row for row in report.splitlines() if row.startswith('npm '))
+            self.assertIn('settings=' + expected, row)
+            self.assertNotIn('secret', report)
+            self.assertEqual(before, snapshot_tree(self.root))
+            self.assertFalse(self.calls.exists())

@@ -31,7 +31,7 @@ function __dotfiles_package_command_status()
 			continue
 		fi
 		[[ -f $file && -x $file ]] || continue
-		[[ $file != "$bin/$1" ]] || found=1
+		if [[ ${dir:-.} -ef $bin && $file -ef "$bin/$1" ]]; then found=1; fi
 		if [[ -z $first ]]; then
 			first=$file
 			extra+=" active=$label"
@@ -97,7 +97,14 @@ function __dotfiles_package_status()
 			(mise) setting=${MISE_GLOBAL_CONFIG_FILE:-${MISE_CONFIG_DIR:-$xdg/mise}/config.toml} ;;
 			(pip) setting=${PIP_CONFIG_FILE-$xdg/pip/pip.conf} ;;
 			(npm)
-				setting=${NPM_CONFIG_USERCONFIG:-$HOME/.npmrc}
+				# Environment enumeration order is not portable across npm launchers.
+				if [[ -n ${npm_config_userconfig+x} && -n ${NPM_CONFIG_USERCONFIG+x} &&
+					  $npm_config_userconfig != "$NPM_CONFIG_USERCONFIG" ]]; then
+					setting=unknown
+				else
+					setting=${npm_config_userconfig-${NPM_CONFIG_USERCONFIG-$HOME/.npmrc}}
+					[[ -n $setting ]] || setting=unknown
+				fi
 				dir=${npm_config_prefix:-${NPM_CONFIG_PREFIX:-${first:h:h}}}
 				[[ -n $dir ]] && dir+=/lib/node_modules
 				if [[ $dir == /* && -d $dir && -r $dir ]]; then

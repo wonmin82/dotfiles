@@ -141,6 +141,7 @@ function __dotfiles_mise_resolve()
 	local -i index
 	local -a words found
 	mise_exe='' mise_source=none mise_note='' mise_warning=''
+	(( $+functions[__dotfiles_bun_package] && $+functions[__dotfiles_auto_tool] )) || return 1
 	if [[ ${1-} == activation ]]; then
 		words=(${(z)functions[mise]-})
 		for (( index = 1; index < $#words; ++index )); do
@@ -212,7 +213,7 @@ function __dotfiles_mise_run()
 	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true MISE_YES=false
 	local exe=$1
 	shift
-	if __dotfiles_bun_package "$exe" || ! __dotfiles_mise_trusted "$exe"; then
+	if (( ! $+functions[__dotfiles_bun_package] )) || __dotfiles_bun_package "$exe" || ! __dotfiles_mise_trusted "$exe"; then
 		unverified="the mise executable $exe can no longer be verified as a trusted file before running mise $*"
 		return 1
 	fi
@@ -386,7 +387,8 @@ function __dotfiles_mise_update_path()
 function __dotfiles_mise_target()
 {
 	local directory candidate mise_file
-	[[ ${mise_exe:t} == mise(|-*|.*) ]] || return 1
+	(( $+functions[__dotfiles_bun_package] )) && ! __dotfiles_bun_package "$mise_exe" &&
+		[[ ${mise_exe:t} == mise(|-*|.*) ]] || return 1
 	if [[ -n ${DOTFILES_MISE_BIN-} ]]; then
 		__dotfiles_mise_trusted "$DOTFILES_MISE_BIN" && [[ $REPLY -ef $mise_exe ]] || return 1
 	fi

@@ -111,6 +111,8 @@ esac
                 (self.home / 'calls').write_text('')
                 result = self.run_command([zsh, '-dfc', r"""
 _SYSENV_OS=macos
+_dotfiles_base_initialized=1
+source "$1/../startup/zshenv.zsh"
 source "$1/terminal/colors.zsh"
 source "$1/commands/maintenance.zsh"
 exec 3>&1 4>&1
@@ -193,6 +195,8 @@ fi
             self.env['PATH'] = os.pathsep.join(map(str, [*excluded, *dirs, self.bin]))
             return self.run_command([zsh, '-dfc', '''
 _SYSENV_OS=macos
+_dotfiles_base_initialized=1
+source "$1/../startup/zshenv.zsh"
 source "$1/terminal/colors.zsh"
 source "$1/commands/maintenance.zsh"
 shift
@@ -1965,6 +1969,8 @@ with patch.object(theme_assets, 'mc_closed', mc_closed):
     sys.exit(theme_assets.main())
 ''')
         shell = '''\
+_dotfiles_base_initialized=1
+source "${1:h:h:h}/startup/zshenv.zsh"
 source "$1"
 source "$2"
 shift 2
