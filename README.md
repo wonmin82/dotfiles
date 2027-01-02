@@ -56,7 +56,9 @@ Setup reserves both Brewfile overrides, alternate Brewfile locations, ~/.npmrc
 and explicit npm user settings, even if a file is missing or reached through
 a dangling link. Resolve conflicts before retrying, including in force mode.
 An existing Bun global tree or ambiguous package link can suppress initialization.
-A normal npm link from PREFIX/bin into PREFIX/lib/node_modules alone is safe.
+Setup follows file and parent-directory links before seeding Bun settings.
+A direct npm link from PREFIX/bin into PREFIX/lib/node_modules alone is safe.
+If setup cannot resolve a link, inspect it before choosing a global layout.
 Keep that layout until you have reviewed it. Setup never moves package files.
 
 On macOS you can check a reviewed Brewfile and explicitly install missing entries.

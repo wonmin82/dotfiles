@@ -699,3 +699,46 @@ fi
         (link.parent / 'other').symlink_to('../custom/node_modules/tool/cli')
         self.run_installer('zsh', '-f')
         self.assertFalse(bun.exists())
+
+    def test_indirect_bun_layout_preserved(self):
+        """PR82-R16. Follow file and parent links before choosing an initial layout."""
+        self.simulate_platform('Darwin')
+        root = self.home / 'old/install/global'
+        package = root / 'node_modules/thing'
+        package.mkdir(parents=True)
+        (package / 'cli.js').write_text('original')
+        (root / 'package.json').write_text('{"dependencies":{"thing":"1"}}')
+        (self.home / 'hop').symlink_to('old/install/global/node_modules/thing/cli.js')
+        (self.home / 'parent').symlink_to('old/install/global/node_modules/thing')
+        link = self.home / '.local/bin/thing'
+        link.parent.mkdir(parents=True)
+        bun = self.home / '.bunfig.toml'
+        original = snapshot_tree(root)
+        for dest in ('old/install/global/node_modules/thing/cli.js', 'hop', 'parent/cli.js'):
+            link.symlink_to('../../' + dest)
+            for flags in (('-n',), (), ('-f',), ()):
+                with self.subTest(dest=dest, flags=flags):
+                    before = snapshot_tree(self.home)
+                    self.run_installer('zsh', *flags)
+                    self.assertFalse(bun.exists())
+                    self.assertEqual(str(link.readlink()), '../../' + dest)
+                    self.assertEqual(snapshot_tree(root), original)
+                    if '-n' in flags:
+                        self.assertEqual(snapshot_tree(self.home), before)
+            link.unlink()
+        hidden = link.parent / '.hidden'
+        hidden.symlink_to('../../hop')
+        self.run_installer('zsh', '-f')
+        self.assertFalse(bun.exists())
+        hidden.unlink()
+        for dest in ('missing', 'thing'):
+            link.symlink_to(dest)
+            self.run_installer('zsh', '-f')
+            self.assertFalse(bun.exists())
+            link.unlink()
+        uv = self.home / '.local/share/uv/tools/demo/bin/demo'
+        uv.parent.mkdir(parents=True)
+        uv.touch()
+        link.symlink_to(uv)
+        self.run_installer('zsh')
+        self.assert_file_matches(bun, 'common/.bunfig.toml')

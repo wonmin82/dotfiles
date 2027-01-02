@@ -268,7 +268,15 @@ tree() {
 # Resolve even a dangling final link. Remember every traversed component
 # so a redirect introduced between planning and publication stops the run.
 reserve_package_path() {
-    local rest=$1 current='' name next link_target links=0
+    walk_package_path reserve "$1" "$2"
+}
+
+# In probe modes, reject broken links and remember package components
+# even when a later link resolves outside the package tree.
+walk_package_path() {
+    local mode=$1
+    shift
+    local rest=$1 current='' name next link_target links=0 npm_root=''
     absolute_path "$rest" || return 1
     while [[ -n $rest ]]; do
         rest=${rest#/}
@@ -277,32 +285,52 @@ reserve_package_path() {
         case $name in
             ''|.) continue ;;
             ..)
-                [[ -d ${current:-/} ]] || return 1
+                [[ -z $npm_root && -d ${current:-/} ]] || return 1
                 current=${current%/*}
                 continue ;;
         esac
         next=$current/$name
+        if [[ $mode != reserve ]]; then
+            [[ $next != */install/global ]] || return 1
+            if [[ $name == node_modules ]]; then
+                # Only allow direct npm PREFIX/bin links when seeding bunfig.
+                [[ $mode == initial && $links == 1 && $next == "${1%/*/*}/lib/node_modules" &&
+                    $rest == */* && -f $1 ]] || return 1
+                npm_root=$next
+            fi
+        fi
         if [[ -L $next ]]; then
+            [[ -z $npm_root ]] || return 1
             links=$((links + 1))
             (( links <= 40 )) && read_link_target "$next" &&
                 [[ -n $link_target && $link_target != *[[:cntrl:]]* ]] || return 1
-            if [[ -z $rest && $next != "$1" ]]; then
-                package_paths+=("$next") package_owners+=("$2")
+            if [[ $mode == reserve ]]; then
+                if [[ -z $rest && $next != "$1" ]]; then
+                    package_paths+=("$next") package_owners+=("$2")
+                fi
+                package_links+=("$next")
+                package_link_values+=("$link_target")
             fi
-            package_links+=("$next")
-            package_link_values+=("$link_target")
             if [[ $link_target == /* ]]; then current=''; fi
             rest=$link_target${rest:+/$rest}
             continue
         fi
         if [[ -n $rest && -e $next && ( ! -d $next || ! -x $next ) ]]; then return 1; fi
-        case $visited in
-            *$'\n'"$next"$'\n'*) ;;
-            *) package_nodes+=("$next"); visited+="$next"$'\n' ;;
-        esac
+        if [[ $mode == reserve ]]; then
+            case $visited in
+                *$'\n'"$next"$'\n'*) ;;
+                *) package_nodes+=("$next"); visited+="$next"$'\n' ;;
+            esac
+        else
+            [[ -e $next ]] || return 1
+        fi
         current=$next
     done
     [[ -n $current ]] || return 1
+    if [[ $mode != reserve ]]; then
+        [[ $current -ef $1 ]]
+        return
+    fi
     package_paths+=("$1") package_owners+=("$2")
     if [[ $current != "$1" ]]; then package_paths+=("$current") package_owners+=("$2"); fi
 }
@@ -382,7 +410,7 @@ validate_package_destination() (
 )
 
 bun_layout_in_use() {
-    local tree entry link_target bin data=${XDG_DATA_HOME:-$HOME/.local/share}
+    local tree entry bin data=${XDG_DATA_HOME:-$HOME/.local/share}
     data=${data%/}
     absolute_path "$data" || return 0
     [[ ! ${BUN_INSTALL+x}${BUN_INSTALL_GLOBAL_DIR+x}${BUN_INSTALL_BIN+x}${BUN_INSTALL_CACHE_DIR+x} ]] || return 0
@@ -406,29 +434,10 @@ bun_layout_in_use() {
         case $checked in *$'\n'"$bin"$'\n'*) continue ;; esac
         absolute_path "$bin" && [[ ! -L $bin && ( ! -e $bin || ( -d $bin && -r $bin && -x $bin ) ) ]] || return 0
         checked+="$bin"$'\n'
-        for entry in "$bin"/*; do
+        for entry in "$bin"/* "$bin"/.[!.]* "$bin"/..?*; do
             [[ -L $entry ]] || continue
-            read_link_target "$entry" || return 0
-            # npm links commands into PREFIX/bin from PREFIX/lib/node_modules.
-            # Preserve unknown layouts and links that redirect outside that tree.
-            if [[ $link_target == *node_modules/* ]]; then
-                local prefix=${bin%/*} module relative
-                module=$prefix/lib/node_modules
-                case $link_target in
-                    ../lib/node_modules/*) relative=${link_target#../lib/node_modules/} ;;
-                    "$module"/*) relative=${link_target#"$module/"} ;;
-                    *) return 0 ;;
-                esac
-                absolute_path "/$relative" && [[ $relative == */* && -f $entry &&
-                    ! -L $prefix/lib && ! -L $module ]] || return 0
-                local component=$module
-                while [[ -n $relative ]]; do
-                    component+=/${relative%%/*}
-                    [[ ! -L $component ]] || return 0
-                    if [[ $relative != */* ]]; then break; fi
-                    relative=${relative#*/}
-                done
-            elif [[ $link_target == */install/global/* ]]; then
+            if ! walk_package_path initial "$entry"; then
+                install_log INFO 'Preserving the current Bun layout because a bin link may belong to a global package or cannot be verified.'
                 return 0
             fi
         done

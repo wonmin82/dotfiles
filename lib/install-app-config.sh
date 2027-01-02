@@ -67,6 +67,7 @@ atuin_direct_tool() (
         [[ $directory == /* && ${directory%/} != */shims ]] || continue
         tool="${directory%/}/$name"
         [[ -f $tool && -x $tool ]] || continue
+        walk_package_path command "$tool" || continue
         depth=0
         while :; do
             parent=${tool%/*}
