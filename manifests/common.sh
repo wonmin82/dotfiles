@@ -7,6 +7,15 @@ if [[ $manifest_scope != ubuntu-system ]]; then
     file common/pager-colors.sh .local/libexec/dotfiles/pager-colors.sh
 fi
 
+if [[ $manifest_scope != ubuntu-system && $manifest_scope != synology ]]; then
+    initial common/.config/uv/uv.toml .config/uv/uv.toml
+    initial common/.bunfig.toml .bunfig.toml
+    initial common/.config/mise/config.toml .config/mise/config.toml
+    if [[ $manifest_platform == macos ]]; then
+        initial common/.Brewfile .Brewfile
+    fi
+fi
+
 if [[ $manifest_scope == zsh ]]; then
     return 0
 fi

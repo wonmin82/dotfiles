@@ -1,3 +1,9 @@
+function __itp_jq()
+{
+	local REPLY
+	__dotfiles_auto_tool jq && command "$REPLY" "$@"
+}
+
 # iTerm2 profile management for interactive macOS shells.
 
 function __itp_error()
@@ -65,7 +71,7 @@ function __itp_session_id()
 {
 	local sessions
 	sessions=$(command it2 session list --json 2>/dev/null) || return 1
-	command jq -er --arg tty "$1" '
+	__itp_jq -er --arg tty "$1" '
 		map(select(.tty == $tty))
 		| select(length == 1)
 		| .[0] | select(.is_tmux == false)
@@ -80,7 +86,7 @@ function __itp_current_profile()
 	value=$(command it2 session get-var session.profileName --session "$1" 2>/dev/null) ||
 		return 1
 	# Keep a terminator so command substitution preserves trailing newlines in names.
-	command jq -je 'select(type == "string" and index("\u0000") == null) | ., "\u0000"' \
+	__itp_jq -je 'select(type == "string" and index("\u0000") == null) | ., "\u0000"' \
 		<<< "$value" 2>/dev/null
 }
 
@@ -91,7 +97,7 @@ function __itp_load_profiles()
 	local i
 
 	profiles=$(command it2 profile list --json 2>/dev/null) || return 1
-	records=$(command jq -j '
+	records=$(__itp_jq -j '
 		def text_field: type == "string" and index("\u0000") == null;
 		if type == "array" and all(.[]; (.name | text_field) and
 				(.guid | text_field and length > 0)) then

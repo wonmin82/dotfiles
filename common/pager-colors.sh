@@ -27,7 +27,7 @@ planner_available()
     python=$(command -v python3) || return 1
     mise=$(command -v mise) || mise=
     case $python in
-        */shims/*) return 1 ;;
+        */shims/*|"$HOME/.local/share/bun/bin/"*|"${BUN_INSTALL_BIN:-$HOME/.bun/bin}/"*) return 1 ;;
         /*) ;;
         *) return 1 ;;
     esac
@@ -55,6 +55,39 @@ use Time::HiRes qw(clock_gettime sleep CLOCK_MONOTONIC);
 my $deadline = clock_gettime(CLOCK_MONOTONIC) + 16;
 my $limit = 8192;
 my $record = shift @ARGV;
+# The package directory itself may link back to a project.
+my @parts = split m{/}, $ARGV[0];
+my @parents;
+my $hops = 0;
+while (@parts) {
+    my $part = shift @parts;
+    next if $part eq "" || $part eq ".";
+    if ($part eq "..") { pop @parents; next }
+    my $next = "/" . join("/", @parents, $part);
+    if (!@parts) {
+        my @actual = stat("/" . join("/", @parents));
+        exit 1 unless @actual;
+        for my $bin ("$ENV{HOME}/.local/share/bun/bin", $ENV{BUN_INSTALL_BIN} || "$ENV{HOME}/.bun/bin") {
+            my @global = stat($bin);
+            exit 1 if @global && $actual[0] == $global[0] && $actual[1] == $global[1];
+        }
+    }
+    if (lc($part) eq "node_modules") {
+        my @actual = stat($next);
+        my @standard = stat("/" . join("/", @parents, "node_modules"));
+        exit 1 if !@actual || (@standard && $actual[0] == $standard[0] && $actual[1] == $standard[1]);
+    }
+    lstat($next) or exit 1;
+    if (-l _) {
+        exit 1 if ++$hops > 40;
+        my $dest = readlink($next);
+        exit 1 unless defined $dest;
+        @parents = () if $dest =~ m{^/};
+        unshift @parts, split m{/}, $dest;
+    } else {
+        push @parents, $part;
+    }
+}
 my $interrupt = 0;
 $SIG{HUP} = sub { $interrupt ||= 129 };
 $SIG{INT} = sub { $interrupt ||= 130 };

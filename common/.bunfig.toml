@@ -1,0 +1,6 @@
+[install]
+globalDir = "~/.local/share/bun/install/global"
+globalBinDir = "~/.local/share/bun/bin"
+
+[install.cache]
+dir = "~/.cache/bun"

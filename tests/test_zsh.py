@@ -290,6 +290,8 @@ fi
 class ZshRegression(ZshFixture):
     def test_iterm2_apply_probes_python_before_the_helper(self):
         script = '''
+_dotfiles_base_initialized=1
+source "$HOME/.zshenv"
 source "$HOME/.zsh/runtime/terminal/colors.zsh"
 source "$HOME/.zsh/runtime/integrations/iterm2.zsh"
 functions[fixture_theme_tool]=$functions[__dotfiles_theme_tool]
@@ -440,6 +442,9 @@ print -r -- "status $call_status"
             entries.append('/snap/bin')
         if os.path.exists('/etc/synoinfo.conf') and '/usr/local/git/bin' not in entries:
             entries.append('/usr/local/git/bin')
+        bun = f'{self.home}/.local/share/bun/bin'
+        if bun not in entries:
+            entries.append(bun)
         return entries
 
     def mock_brew(self):
@@ -2477,6 +2482,8 @@ zstyle -a ':completion:x:y:-command-:anything' list-colors command_style || exit
         legacy_before = snapshot_tree(legacy.parent)
         shutil.copytree(data, self.home / '.local/share')
         shell = '''
+_dotfiles_base_initialized=1
+source "${1:h:h:h}/startup/zshenv.zsh"
 source "$1"
 builtin zmodload -Fa zsh/terminfo -p:terminfo
 typeset -gA terminfo=(colors 256)
@@ -2551,6 +2558,8 @@ print -r -- "$LS_COLORS"
         replacement.chmod(0o600)
         self.env.update(TEST_CACHE=str(cache), TEST_MV=str(self.bin / 'mv'))
         shell = '''
+_dotfiles_base_initialized=1
+source "${1:h:h:h}/startup/zshenv.zsh"
 source "$1"
 zmodload zsh/system && zmodload zsh/stat || exit 50
 builtin zmodload -Fa zsh/terminfo -p:terminfo
@@ -3183,14 +3192,14 @@ print -r -- "${aliases[bi]-none}|${aliases[bubo]-none}|${+functions[brews]}"
             ('exported FPATH', base, consistent, 'export FPATH', '', arranged, f'{site}|exported', loaded, []),
             # The plugin does not add sbin, which your PATH leaves out.
             ('without sbin', base, consistent, 'path=("${(@)path:#$TEST_ARM/sbin}")', '',
-             [bin_, fixture, local, go], f'{site}|local', loaded, []),
+             [bin_, fixture, local, go, f'{self.home}/.local/share/bun/bin'], f'{site}|local', loaded, []),
             # Your brew wrapper comes first, so nothing is initialized.
             ('wrapper', [local, *base], consistent, None, '',
              self.with_platform_paths([local, bin_, sbin, fixture, go]), '|local', off, []),
             ('failed shellenv', base, dict(TEST_BREW_FAIL='1'), None, '', arranged, '|local', off, ['shellenv zsh']),
             # Without brew on your PATH, the plugin would run shellenv itself.
             ('no brew on PATH', [fixture], consistent, 'path=(/override "${(@)path:#$TEST_ARM/*}")', '',
-             ['/override', fixture, local, go], '|local', off, []),
+             ['/override', fixture, local, go, f'{self.home}/.local/share/bun/bin'], '|local', off, []),
             # The environment changes after initialization, before the plugin loads.
             ('changed prefix', base, consistent, None, 'source "$ZDOTDIR/runtime/integrations/homebrew.zsh"; HOMEBREW_PREFIX=$HOME',
              arranged, f'{site}|local', off, []),
@@ -3835,9 +3844,9 @@ print -r -- "$PATH"
 "$TEST_ZSH" -dfc 'source "$HOME/.zshenv"; print -r -- "$PATH"'
 ''')
         self.assertEqual([line.split(':') for line in result.stdout.splitlines()], [
-            ['/override', '/first', '/second', local, go],
-            ['/override', '/second', local, go],
-            ['/override', '/override', '/second', local, go],
+            ['/override', '/first', '/second', local, go, f'{self.home}/.local/share/bun/bin'],
+            ['/override', '/second', local, go, f'{self.home}/.local/share/bun/bin'],
+            ['/override', '/override', '/second', local, go, f'{self.home}/.local/share/bun/bin'],
         ])
         self.assertEqual(trace.read_text().splitlines(), ['sourced', 'sourced'])
 
@@ -4004,6 +4013,9 @@ esac
 
     def test_python_selection_follows_mise_and_keeps_explicit_interpreters(self):
         self.isolate_startup()
+        pip = self.home / '.config/pip/pip.conf'
+        pip.parent.mkdir(parents=True, exist_ok=True)
+        pip.write_bytes((ROOT / 'common/.config/pip/pip.conf').read_bytes())
         tools = self.work / 'mise tools'
         tools.mkdir()
         for directory in (tools, self.bin):
@@ -4138,9 +4150,11 @@ printf 'uid: %s\\ndir: %s\\n' "$EUID" {shlex.quote(str(self.home))}
 [[ $* == "passwd $EUID" && -z ${{HOME-}} ]]
 printf 'fixture:x:%s:1::%s:/bin/zsh\\n' "$EUID" {shlex.quote(str(self.home))}
 ''')
-        self.redirect_fixture_paths('runtime/integrations/mise.zsh', (
+        self.redirect_fixture_paths('runtime/environment/trust.zsh', (
             ('/usr/bin/dscacheutil', str(self.bin / 'dscacheutil')),
             ('/usr/bin/getent', str(self.bin / 'getent')),
+        ))
+        self.redirect_fixture_paths('runtime/integrations/mise.zsh', (
             ('/.miserc.', f'{self.etc}/.miserc.'),
             ('/opt/homebrew', str(self.work / 'arm')),
             ('/usr/local/*)', f'{self.work}/intel/*)'),
@@ -7688,6 +7702,30 @@ check completed
 
     def test_mise_native_bare_completion_consumes_receipt(self):
         self.check_bare_query('completion', 'zsh')
+
+    def test_bun_tab_in_private_terminal(self):
+        """Issue #81 / T10, T20. Exercise the actual ZLE mapping twice."""
+        self.isolate_startup()
+        self.add_command('uniq')
+        (self.home / '.zshenv.local').write_text('path=("$HOME/.bun/bin" $path)\n')
+        bun = self.home / '.bun/bin/bun'
+        bun.parent.mkdir(parents=True)
+        bun.write_text(r'''#!/bin/sh
+echo "$*" >> "$HOME/bun-trace"
+if [ "$*" = "completions zsh" ]; then
+    printf '%s\n' '#compdef bun' '_bun() { bun getcompletes; compadd fixture; }' 'compdef _bun bun'
+fi
+''')
+        bun.chmod(0o755)
+        tmux = self.tmux_server('bun-tab')
+        self.run_command(tmux + ['new-session', '-d', '-s', 'tab', '-x', '160', '-y', '40', self.zsh, '-di'])
+        self.run_command(tmux + ['send-keys', '-t', 'tab', 'print BUN_"READY"', 'Enter'])
+        self.tmux_wait(tmux, 'tab', '\nBUN_READY')
+        trace = self.home / 'bun-trace'
+        self.assertFalse(trace.exists())
+        self.tmux_complete(tmux, 'tab', 'bun fix', 'bun fixture')
+        self.tmux_complete(tmux, 'tab', 'bun run fix', 'bun run fixture')
+        self.assertEqual(trace.read_text().splitlines(), ['completions zsh', 'getcompletes', 'getcompletes'])
 
     def test_mise_native_tab_boundary(self):
         _, _, _, active, overdue, receipt, reservation, _, _ = self.mise_due_fixture()

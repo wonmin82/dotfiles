@@ -27,6 +27,11 @@ file zsh/runtime/integrations/cli.zsh .zsh/runtime/integrations/cli.zsh
 file zsh/runtime/integrations/kervlo.zsh .zsh/runtime/integrations/kervlo.zsh
 file zsh/runtime/integrations/mise.zsh .zsh/runtime/integrations/mise.zsh
 file zsh/runtime/integrations/python.zsh .zsh/runtime/integrations/python.zsh
+file zsh/runtime/environment/trust.zsh .zsh/runtime/environment/trust.zsh
+file zsh/runtime/integrations/bun.zsh .zsh/runtime/integrations/bun.zsh
+file zsh/runtime/maintenance/packages.zsh .zsh/runtime/maintenance/packages.zsh
+file zsh/runtime/maintenance/inventory.zsh .zsh/runtime/maintenance/inventory.zsh
+file zsh/runtime/maintenance/metadata.py .zsh/runtime/maintenance/metadata.py
 file zsh/runtime/integrations/uv.zsh .zsh/runtime/integrations/uv.zsh
 file zsh/runtime/commands/aliases.zsh .zsh/runtime/commands/aliases.zsh
 file zsh/runtime/commands/maintenance.zsh .zsh/runtime/commands/maintenance.zsh

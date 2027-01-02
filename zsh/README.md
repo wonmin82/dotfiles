@@ -51,7 +51,9 @@ login shell. Synology retains its profile-based login initialization.
    `~/.local/go:~/work/go` only when it is unset.
 4. Source `~/.cargo/env` when it exists.
 5. Add the optional Kervlo paths, as described below.
-6. Source the optional user-managed `~/.zshenv.local` once.
+6. Append `~/.local/share/bun/bin` once if absent. Its inherited position stays
+   intact. This directory is outside the standard maintenance and parser list.
+7. Source the optional user-managed `~/.zshenv.local` once.
 
 A non-exported variable records that this shell finished these steps.
 Sourcing `.zshenv` again in the same shell keeps later changes, including
@@ -894,6 +896,145 @@ On Apple Silicon, check the native and Rosetta shells separately when both
 are in use. In each interactive shell, run `/usr/bin/uname -m`,
 `print -r -- "$HOMEBREW_PREFIX"`, and `command -v brew`.
 
+## Personal package commands
+
+Use one owner per personal CLI. Homebrew can supply macOS apps, libraries,
+system tools and mise. Use mise for chosen runtimes, uv and Bun binaries and
+explicit long-lived Node CLIs. Keep npm with Node for npm projects. Respect the
+project lockfile. Use uv for Python projects, environments and personal Python
+tools, and Bun for its projects and global CLIs. Keep pip for existing workflows.
+All six managers are optional. Coexisting versions may still have consumers.
+
+After setup or a partial deployment, restore missing modules with the installer,
+open a **new** shell and inspect the effective lookup and configuration.
+
+```zsh
+whence -va brew mise uv uvx bun npm pip python3 node
+show-package-status
+update-tools --help
+```
+
+Status reads local metadata without taking the lock, running managers, loading
+project code or evaluating the Brewfile. It reports shell resolution, paths,
+provider and version evidence, file presence, uv receipts, Bun direct dependencies,
+package links, conflicts and a known npm global tree. A present settings file
+does not prove that a manager uses every setting. Missing, empty and unknown
+are distinct. Incomplete or changing metadata can leave only part of a row
+known. Python with `tomllib` (normally 3.11+) handles TOML. Trusted Python or jq
+can read JSON. Known template settings need no TOML parser. Manager diagnostics
+such as `uv tool dir --bin`, `uv tool list`, `bun pm bin -g`, `npm prefix -g`
+and `python3 -m pip config debug` can initialize state or display private values.
+Run them deliberately and redact their output before sharing.
+
+For each verified CLI, compare the active command with same-file aliases,
+shadowed commands, dangling links and entries missing from PATH. A shell alias
+can take precedence even when the package link is intact. A current mise Node
+installation can identify a standard npm link without implying an npm version.
+Automatic probes skip commands passing through node_modules, including
+custom global bins and linked packages whose final targets are in projects.
+A shared `BUN_INSTALL` prefix alone does not identify every command as a
+package. Dedicated global bins, including `BUN_INSTALL_BIN`, and intermediate
+package directories are checked by identity, even on case-insensitive volumes.
+Manual shell lookup keeps its normal order. A directory alias or trailing slash
+counts as the same bin. A separate link to one executable does not put the
+original bin on PATH. Check the named link when a report says it is dangling.
+
+Status considers both npm_config_userconfig and NPM_CONFIG_USERCONFIG.
+Conflicting values give an unknown path because npm can depend on environment
+order. No npmrc contents are read.
+
+The normal uv tool store is `~/.local/share/uv/tools`. Check `UV_TOOL_DIR` and
+`XDG_DATA_HOME`. Executable destination precedence is `UV_TOOL_BIN_DIR`,
+`XDG_BIN_HOME`, the sibling `bin` of `XDG_DATA_HOME`, then `~/.local/bin`.
+A standalone uv or uvx, Kervlo or a personal script in that last directory can
+make it unsafe to upgrade tools there. **Before the first tool install on a new
+host** you can choose a dedicated bin in `~/.zshenv.local` and consistently use
+it for all tool operations, including outside Zsh.
+
+```zsh
+export UV_TOOL_BIN_DIR="$HOME/.local/share/uv/bin"
+(( ${path[(Ie)$UV_TOOL_BIN_DIR]} )) || path+=("$UV_TOOL_BIN_DIR")
+```
+
+Keep Bun package links separate from both uv and the runtime in `~/.bun/bin`.
+Review `BUN_INSTALL`, `BUN_INSTALL_GLOBAL_DIR`, `BUN_INSTALL_BIN`,
+`BUN_INSTALL_CACHE_DIR`, and `install.globalDir`, `install.globalBinDir` and
+`install.cache.dir` in the active bunfig. Dotfiles adds no global path overrides,
+npmrc, prefix or registry settings. It leaves existing environments and links
+where they are. An older managed startup file can remain after a normal install.
+Review its diff and the backup plan before choosing force.
+
+Bun completion is optional. The first direct completion generates a definition
+from verified Bun once per session. Later requests verify it again before dynamic
+queries. Autosuggestions skip this work. User mappings and bunx keep their own
+grammar. A changed executable, invalid generator or partial installation can
+leave generic completion until you start a new shell.
+
+| Invocation | Effect |
+| --- | --- |
+| `update-tools` | Check both first, then run eligible uv and Bun in order. |
+| `update-tools uv` | Only `uv tool upgrade --all --no-python-downloads`. |
+| `update-tools bun` | Only `bun update --global --no-env-file`. |
+
+These explicit updates can use the network, build packages, run permitted
+scripts and change the global Bun dependency graph and lockfile. They leave
+registry, proxy and authentication policy to the manager. Neither `update-user`
+nor `update-system` calls them. They perform no project, runtime, pip or npm
+upgrades. Both commands accept `--help`. Usage errors return 2. A valid report
+returns 0 and a failed report returns 1. Updates return 0 for success, verified
+empty stores and aggregate absences, 1 for a targeted absence, refusal or failed
+postcheck, and preserve native failures and signal status. Check each step for
+`OK`, `SKIP`, `EMPTY`, `FAIL` or `NOT RUN`.
+
+Updates require the verified account HOME and a verified standalone installation
+(`~/.local/bin/uv` or `~/.bun/bin/bun`), standard Homebrew link or current direct
+mise installation. Shims, shell overrides, stale snapshots, unverifiable paths,
+project folders, redirected stores, missing parsers and mixed bins can block
+updates. Keep storage, settings and caches in protected directories under HOME.
+Each manager runs from / with a system PATH. The supervisor retains the
+original directory for provider checks. A targeted absence is FAIL, an
+aggregate absence is SKIP. Two verified empty stores can share an empty bin.
+Otherwise, keep stores, bins and caches separate across all selected managers.
+Checks compare directory identities and ancestors. Under the same existing
+parent, avoid relying on case alone to distinguish paths yet to be created.
+
+A uv receipt needs structured requirements naming the tool. The isolated
+reader accepts numeric release comparisons (including comma-separated
+constraints) and simple quoted numeric comparisons for Python version markers.
+It checks syntax even for inactive markers and applies the same checks to
+optional constraints and overrides, which can name unrelated dependencies.
+Supported Python requests include simple numeric versions such as 3.13,
+cpython@3.13, pypy@3.10 and standard python or pypy executable names with an
+optional version and absolute directory. Unsupported expressions leave
+the receipt unverified and block an upgrade. Only the verified XDG data sibling
+form of ../bin is accepted. Use an absolute uv cache path because a leading
+~/ in uv.toml can be relative to the working directory. With no-cache enabled,
+uv can choose temporary storage even with UV_CACHE_DIR set. Status reports an
+unknown cache and updates stop before invoking uv.
+
+Bun can expand ~/ in its configuration. Python and jq reject duplicate JSON
+keys, including escaped equivalents. Leave devDependencies, optionalDependencies
+and peerDependencies absent or empty objects in the global manifest.
+Each installed package must match the
+dependency name or the explicit npm alias target. Simple tags and numeric
+ranges are supported for aliases. Dependency hard links must match a protected
+Bun cache inode at the same relative path. Unsupported archive cache names,
+unverifiable matches and extra links block updates.
+
+All forms share `~/.local/state/dotfiles/update-tools.lock`. Check for a running
+operation before inspecting an abandoned lock, its owner and contents. Leave
+foreign or replaced locks alone.
+
+For a mixed bin, keep using and inspecting your existing commands. Compare
+each original receipt's `install-path` or Bun package bin declaration with the
+real link and owner. Never switch directories just for an upgrade. Plan any
+migration separately, preserve private files and inspect interpreter references
+before pruning runtimes. After a failure inspect both completed and failed steps,
+restore only affected managed settings from verified backups, keep modified
+initial files and repair only identified packages with their manager. Restoring
+configuration does not undo upgrades. There is no automatic rollback. Package
+scripts and concurrent external commands can change files outside these checks.
+
 ## Developer tools and autosuggestions
 
 Interactive Zsh activates `mise` when it finds the executable on `PATH`, for
@@ -924,8 +1065,11 @@ variables are set beforehand. Changing projects does not select Python or load
 virtualenvwrapper again. virtualenvwrapper is sourced inside a
 function, so its hooks must use `typeset -g` for variables they want to keep
 global. Values inherited from a parent shell count as set. Unset them before
-starting a shell to select again. `PIP_CONFIG_FILE` and `WORKON_HOME` keep
-their settings.
+starting a shell to select again. `WORKON_HOME` stays at `~/.virtualenvs`.
+Zsh exports the default `PIP_CONFIG_FILE` only if unset, the regular
+`~/.config/pip/pip.conf` is readable and no alternate XDG path applies.
+Explicit values, including empty and `/dev/null`, survive. Virtualenv protection
+depends on the effective pip settings.
 
 Explicit or empty `GOPATH` and any `GOBIN` stay unchanged. Dotfiles does not
 create Go directories. Rust continues to use your `~/.cargo/env`.

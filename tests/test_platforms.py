@@ -99,6 +99,10 @@ printf '%s\\n' "${declared_targets[@]}"
                 self.assertEqual(before, snapshot_tree(self.home))
                 self.run_installer(name)
                 self.assert_file_matches(target, source)
+                for package in ('.config/uv/uv.toml', '.bunfig.toml', '.config/mise/config.toml'):
+                    self.assertEqual((self.home / package).is_file(), name in ('mac', 'ubuntu', 'zsh'))
+                self.assertEqual((self.home / '.Brewfile').is_file(), name == 'mac')
+                self.assertEqual((self.home / '.config/pip/pip.conf').is_file(), name in ('mac', 'ubuntu'))
                 libexec = self.home / '.local/libexec/dotfiles'
                 expected = set() if name == 'vim' else {
                     'theme_assets.py', 'pager_colors.py', 'pager-colors.sh',

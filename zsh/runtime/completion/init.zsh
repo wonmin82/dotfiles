@@ -24,7 +24,9 @@ function __dotfiles_compinit()
 
 # mise.zsh loads below when mise is active, configured or on PATH.
 typeset -gi _dotfiles_mise_wanted=0
-if (( $+commands[mise] || $+functions[_mise_hook] )) || [[ -n ${DOTFILES_MISE_BIN-} ]]; then
+if (( $+functions[_mise_hook] )) || [[ -n ${DOTFILES_MISE_BIN-} ]] ||
+		{ (( $+commands[mise] && $+functions[__dotfiles_auto_tool] )) &&
+			() { local REPLY; __dotfiles_auto_tool mise; }; }; then
 	_dotfiles_mise_wanted=1
 fi
 

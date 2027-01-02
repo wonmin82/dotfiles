@@ -3,17 +3,17 @@ if [[ -o interactive ]]; then
 	{
 		add-zsh-hook -d precmd __dotfiles_uv_completions
 		unfunction __dotfiles_uv_completions
-		(( $+functions[compdef] && $+_comps )) || return 0
+		(( $+functions[compdef] && $+_comps && $+functions[__dotfiles_auto_tool] )) || return 0
 
-		local completion
+		local completion REPLY
 		# Keep completion generation offline and prevent installs through mise shims.
 		local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true
-		if (( $+commands[uv] && ! $+_comps[uv] )) &&
-				completion=$(command uv generate-shell-completion zsh 2>/dev/null); then
+		if (( ! $+_comps[uv] )) && __dotfiles_auto_tool uv &&
+				completion=$(command "$REPLY" generate-shell-completion zsh 2>/dev/null); then
 			eval "$completion" 2>/dev/null || :
 		fi
-		if (( $+commands[uvx] && ! $+_comps[uvx] )) &&
-				completion=$(command uvx --generate-shell-completion zsh 2>/dev/null); then
+		if (( ! $+_comps[uvx] )) && __dotfiles_auto_tool uvx &&
+				completion=$(command "$REPLY" --generate-shell-completion zsh 2>/dev/null); then
 			eval "$completion" 2>/dev/null || :
 		fi
 	}

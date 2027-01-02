@@ -1,3 +1,41 @@
+function __dotfiles_package_command()
+(
+	emulate -L zsh
+	setopt extendedglob noaliases
+	local package_runtime=${functions_source[__dotfiles_package_command]:A:h:h}
+	local module=$package_runtime/maintenance/packages.zsh
+	if [[ ! -s $module ]] || ! builtin source "$module"; then
+		print -ru2 -- 'Restore the package modules with the installer and start a new shell.'
+		return 1
+	fi
+	__dotfiles_packages "$@"
+)
+
+if __dotfiles_name_available 'show-package-status'; then
+	function 'show-package-status'()
+	{
+		case $#:${1-} in
+			(0:) __dotfiles_package_command status ;;
+			(1:--help) print -r -- 'Usage: show-package-status [--help]' 'Inspect local settings and commands without running managers.' ;;
+			(*) print -ru2 -- 'Usage: show-package-status [--help]'; return 2 ;;
+		esac
+	}
+fi
+
+if __dotfiles_name_available 'update-tools'; then
+	function 'update-tools'()
+	{
+		case $#:${1-} in
+			(0:|1:uv|1:bun) __dotfiles_package_command update "$@" ;;
+			(1:--help)
+				print -r -- 'Usage: update-tools [uv|bun|--help]'
+				print -r -- 'Upgrade personal uv tools and Bun globals. May use the network, build packages, run allowed scripts and update the global Bun lockfile.'
+				;;
+			(*) print -ru2 -- 'Usage: update-tools [uv|bun|--help]'; return 2 ;;
+		esac
+	}
+fi
+
 function __dotfiles_package_arguments()
 {
 	if (( ! $# )); then
@@ -76,24 +114,26 @@ if [[ ${_SYSENV_OS} == "macos" ]]; then
 			print -ru2 -- 'Usage: clean-packages'
 			return 2
 		fi
-		if ! whence -p brew >/dev/null; then
+		local REPLY
+		if ! __dotfiles_auto_tool brew; then
 			print -ru2 -- 'clean-packages: Homebrew is unavailable. Skipping Homebrew cleanup.'
 			return 0
 		fi
-		command brew cleanup
+		command "$REPLY" cleanup
 	}
 
 	function update-packages()
 	{
 		__dotfiles_package_arguments "$@" || return $?
-		if ! whence -p brew >/dev/null; then
+		local REPLY
+		if ! __dotfiles_auto_tool brew; then
 			print -ru2 -- 'update-packages: Homebrew is unavailable. Skipping Homebrew update.'
 			return 0
 		fi
-		command brew update || return $?
+		command "$REPLY" update || return $?
 		# A successful listing without named packages returns zero even when updates exist.
-		command brew outdated "$@" || return $?
-		command brew upgrade "$@" || return $?
+		command "$REPLY" outdated "$@" || return $?
+		command "$REPLY" upgrade "$@" || return $?
 		clean-packages
 	}
 fi
@@ -243,11 +283,11 @@ fi
 function __dotfiles_update_mise()
 {
 	emulate -L zsh
-	local mode=$1
+	local mode=$1 REPLY
 	shift
 	if [[ -z ${DOTFILES_MISE_BIN-} ]] &&
-			(( ! $+commands[mise] && ! $+functions[mise] && ! $+functions[_mise_hook] &&
-			   ! $+aliases[mise] && ! $+galiases[mise] )) && ! builtin whence -p mise >/dev/null; then
+			(( ! $+functions[mise] && ! $+functions[_mise_hook] &&
+			   ! $+aliases[mise] && ! $+galiases[mise] )) && ! __dotfiles_auto_tool mise; then
 		if [[ $mode == aggregate ]]; then
 			print -ru2 -- 'update-user: mise is unavailable. Skipping global tool updates.'
 			return 0

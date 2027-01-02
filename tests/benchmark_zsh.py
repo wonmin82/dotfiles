@@ -194,13 +194,21 @@ def record_commands(fixture, paths):
     return recorded
 
 
-def comparable_trace(trace, pid, *, expect_pid, baseline=False, mise=None):
+def comparable_trace(trace, pid, *, expect_pid, baseline=False, mise=None, parser=None, uv_bin=None):
     """Keep [executable, argv0, ...] records distinct from phase markers."""
     result = []
     for row in trace:
         args = list(row)
         if baseline and args[0] == mise and args[2:] in QUERIES:
             args.insert(2, '--dry-run')
+        # Upgrade only the old fixture invocations. Candidate paths, script
+        # contents, arguments, phase markers and counts must still match.
+        if baseline and len(args) == 6 and args[:5] == [parser, parser, '-I', '-S', '-c']:
+            args.insert(4, '-B')
+        if baseline and uv_bin is not None and args[1:] in (
+                ['uv', 'generate-shell-completion', 'zsh'], ['uvx', '--generate-shell-completion', 'zsh']):
+            if args[0] == str(uv_bin / args[1]):
+                args[1] = args[0]
         if args[2:3] == ['hook-env'] and (mise is None or args[0] == mise):
             indices = [i for i, word in enumerate(args) if word == '--shell-pid']
             if len(indices) != int(expect_pid):
@@ -310,7 +318,7 @@ def compare(fixture, baseline, args):
         brew.chmod(0o755)
         fixture.env['PATH'] += ':' + str(brew.parent)
     fixture.mise_fixture('legacy', startup=False)
-    fixture.mise_parser(log=True)
+    parser = fixture.mise_parser(log=True)
     tool = fixture.mise_install('uv', '1.0', 'uv', 'uvx', man=False, info=False, completion=False)
     for command in ('uv', 'uvx'):
         (tool / 'bin' / command).write_text(
@@ -529,7 +537,8 @@ def compare(fixture, baseline, args):
                     fixture.assertTrue(any(row[2:3] == ['hook-env'] for row in raw) or
                                        'mise <hook-env>' in counts[name]['mise_and_deferred_work'])
                 counts[name]['argv'] = comparable_trace(raw, pid, expect_pid=args.mise == 'native',
-                                                        baseline=name == 'baseline', mise=str(fixture.mise))
+                                                        baseline=name == 'baseline', mise=str(fixture.mise),
+                                                        parser=str(parser), uv_bin=tool / 'bin')
                 if name == 'baseline':
                     changes = {'mise' + ''.join(f' <{arg}>' for arg in query) for query in QUERIES}
                     counts[name]['mise_and_deferred_work'] = [

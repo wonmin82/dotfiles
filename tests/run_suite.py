@@ -19,7 +19,7 @@ import unittest
 import support
 
 QUICK_GROUPS = ('test_cli', 'test_install_engine', 'test_manifests', 'test_backup', 'test_safety', 'test_app_configs')
-RUNTIME_GROUPS = ('test_vim', 'test_zsh', 'test_zsh_completion', 'test_tmux', 'test_tmux_input', 'test_themes')
+RUNTIME_GROUPS = ('test_vim', 'test_zsh', 'test_zsh_completion', 'test_packages', 'test_tmux', 'test_tmux_input', 'test_themes')
 NATIVE = 'test_platforms.NativeInstallers.test_'
 NATIVE_MISE_CLEAN = 'test_zsh.ZshRegression.test_mise_native_clean_preview_preserves_due_removals'
 NATIVE_MISE_GLOBAL = 'test_zsh.MiseGlobal.test_native_upgrade'
@@ -232,7 +232,8 @@ def run(suite, *, verbosity=1, required_groups=(), allowed_skips=(), stream=None
 def ci_groups(system):
     required = QUICK_GROUPS + RUNTIME_GROUPS + ('test_platforms.PlatformEntryPoints', 'test_run_suite')
     mac = {NATIVE + 'macos_system_bash',
-           'test_themes.ItermScriptEnvironment.test_uv_sdk_setup_and_guarded_offline_reuse'}
+           'test_themes.ItermScriptEnvironment.test_uv_sdk_setup_and_guarded_offline_reuse',
+           'test_themes.ItermScriptEnvironment.test_uv_sdk_setup_with_user_preference'}
     ubuntu = {NATIVE + 'ubuntu_user', NATIVE + 'ubuntu_system_in_disposable_container'}
     optional = {NATIVE + 'synology_tools', NATIVE_MISE_GLOBAL, NATIVE_MISE_MAC}
     if system == 'Darwin':

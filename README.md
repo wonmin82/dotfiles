@@ -31,6 +31,57 @@ library variables. Existing installations and user data stay in place.
 [Kervlo migration](docs/kervlo-migration.md) ·
 [Zsh search paths](zsh/README.md#shell-environment-and-search-paths)
 
+## Personal developer tools
+
+The macOS, Ubuntu user and standalone Zsh installers offer three initial files.
+Standalone Zsh includes DSM. Ubuntu users install Zsh separately for the commands.
+The DSM-specific, Vim and Ubuntu system installers add none of these templates.
+
+| Initial file | Purpose |
+| --- | --- |
+| `~/.config/uv/uv.toml` | Prefer system or mise Python. Managed Python remains available. |
+| `~/.bunfig.toml` | Keep global packages in `~/.local/share/bun/install/global`, links in `~/.local/share/bun/bin` and cache in `~/.cache/bun`. |
+| `~/.config/mise/config.toml` | Commented examples only. Enable selected requests yourself. |
+| `~/.Brewfile` | macOS only, including standalone Zsh. Review the formula list before opting in. |
+
+Preview with `--dry-run --verbose`. Even `--force` leaves existing initial files
+and links alone. The installer reserves default and known active settings,
+including overrides, against other destinations. Use absolute, unambiguous
+paths. A conflicting bat or Atuin override can stop installation before writes.
+Alternate XDG or manager settings can skip an initial file. In particular,
+`XDG_CONFIG_HOME=$HOME/.config` keeps normal uv and mise paths but moves Bun's
+settings to `~/.config/.bunfig.toml`. Review `UV_CONFIG_FILE`, `MISE_CONFIG_DIR`,
+`MISE_GLOBAL_CONFIG_FILE`, Homebrew Bundle file overrides and Bun variables.
+Setup reserves both Brewfile overrides, alternate Brewfile locations, ~/.npmrc
+and explicit npm user settings, even if a file is missing or reached through
+a dangling link. Resolve conflicts before retrying, including in force mode.
+An existing Bun global tree or ambiguous package link can suppress initialization.
+Setup follows file and parent-directory links before seeding Bun settings.
+It checks whether alternate spellings refer to the same package directory
+on the destination volume.
+A direct npm link from PREFIX/bin into PREFIX/lib/node_modules alone is safe.
+If setup cannot resolve a link, inspect it before choosing a global layout.
+Keep that layout until you have reviewed it. Setup never moves package files.
+
+On macOS you can check a reviewed Brewfile and explicitly install missing entries.
+Neither command runs during installation, status or routine upgrades.
+
+```sh
+brew bundle check --file="$HOME/.Brewfile" --no-upgrade
+brew bundle install --file="$HOME/.Brewfile" --no-upgrade
+```
+
+The existing managed pip file (macOS, Ubuntu user and Ubuntu root) now
+contains just `require-virtualenv = true` under `[global]`. Normal setup preserves
+an older differing copy. Remove its `no-cache-dir` option deliberately to restore
+pip's cache default, or review the full force preview before replacing managed
+files with verified backups. Check the effective pip settings in a new shell.
+Standalone Zsh still supplies no pip file.
+
+Open a fresh interactive Zsh and run `show-package-status` before deciding
+whether to run `update-tools`. See [package ownership and recovery](zsh/README.md#personal-package-commands)
+for bin separation, mixed directories, missing parsers and interrupted upgrades.
+
 ## Options
 
 | Option | Behavior |

@@ -37,6 +37,16 @@ class RunnerPolicy(unittest.TestCase):
                     with patch.object(run_suite, 'RUNTIME_GROUPS', partial), self.assertRaises(AssertionError):
                         check()
 
+    def test_iterm_sdk_cases_are_mandatory_only_on_macos(self):
+        mac_required, mac_allowed = run_suite.ci_groups('Darwin')
+        linux_required, linux_allowed = run_suite.ci_groups('Linux')
+        for name in ('test_uv_sdk_setup_and_guarded_offline_reuse', 'test_uv_sdk_setup_with_user_preference'):
+            case = f'test_themes.ItermScriptEnvironment.{name}'
+            self.assertIn(case, mac_required)
+            self.assertNotIn(case, mac_allowed)
+            self.assertNotIn(case, linux_required)
+            self.assertIn(case, linux_allowed)
+
     def test_only_verified_native_shell_pid_can_differ(self):
         from benchmark_zsh import comparable_trace
 
@@ -72,6 +82,29 @@ class RunnerPolicy(unittest.TestCase):
                       [*expected, listing], [*expected, script], expected[:-1],
                       [query, parser, marker, generation]):
             self.assertNotEqual(expected, comparable_trace(wrong, '', expect_pid=False, mise='/bin/mise'))
+
+    def test_package_trace_requires_identical_targets_and_parser_code(self):
+        from benchmark_zsh import comparable_trace
+
+        def compare(rows, baseline=False):
+            return comparable_trace(rows, '', expect_pid=False, baseline=baseline,
+                                    parser='/bin/python3', uv_bin=Path('/tools/bin'))
+
+        parser = ['/bin/python3', '/bin/python3', '-I', '-S', '-c', 'parse']
+        uv = ['/tools/bin/uv', 'uv', 'generate-shell-completion', 'zsh']
+        uvx = ['/tools/bin/uvx', 'uvx', '--generate-shell-completion', 'zsh']
+        old = [parser, uv, uvx]
+        expected = [[*parser[:4], '-B', *parser[4:]], [uv[0], uv[0], *uv[2:]], [uvx[0], uvx[0], *uvx[2:]]]
+        self.assertEqual(compare(old, baseline=True), expected)
+        self.assertEqual(compare(expected, baseline=True), expected)
+        self.assertEqual(compare(expected), expected)
+        self.assertNotEqual(compare(old), expected)
+        for row in (['/other/uv', *uv[1:]], [*uv, '--extra'], [*uv[:-1], 'bash'],
+                    ['/other/python3', *parser[1:]], [*parser, 'extra']):
+            self.assertEqual(compare([row], baseline=True), [row])
+        for changed in ([expected[0][:-1] + ['different'], *expected[1:]],
+                        [expected[0], expected[2], expected[1]], [*expected, uv], expected[:-1]):
+            self.assertNotEqual(compare(changed), expected)
 
     def test_ci_requires_a_success_for_each_named_native_case(self):
         class Fixture(unittest.TestCase):
@@ -674,8 +707,8 @@ class ParallelRunner(IsolatedTest):
                 def test_not_selected(self):
                     self.fail('native mode must not run the entire module')
         '''))
-        for module in ('vim', 'zsh', 'zsh_completion', 'tmux', 'tmux_input', 'themes'):
-            self.fixture(module, probe)
+        for module in run_suite.RUNTIME_GROUPS:
+            self.fixture(module.removeprefix('test_'), probe)
 
         def check():
             events = self.work / 'events'

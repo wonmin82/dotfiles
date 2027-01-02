@@ -119,6 +119,9 @@ __dotfiles_configure_manpager
 _dotfiles_stage=integrations/uv.zsh
 builtin source "$_dotfiles_runtime/$_dotfiles_stage"
 (( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }
+if [[ -s $_dotfiles_runtime/integrations/bun.zsh ]]; then
+	builtin source "$_dotfiles_runtime/integrations/bun.zsh" || :
+fi
 _dotfiles_stage=integrations/python.zsh
 builtin source "$_dotfiles_runtime/$_dotfiles_stage"
 (( $? == 0 )) || { __dotfiles_finalize_startup; return "$_dotfiles_zsh_status"; }

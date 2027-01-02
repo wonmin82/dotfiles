@@ -40,6 +40,73 @@ function __dotfiles_name_available()
 	   ! $+builtins[$1] && ! $+commands[$1] ))
 }
 
+# Keep ordinary shell lookup intact. Automatic calls may skip a global Bun
+# package and use the next provider, including an existing user wrapper.
+function __dotfiles_bun_bin()
+{
+	# BUN_INSTALL can be a shared prefix. Only dedicated global bins
+	# establish package origin without a link through node_modules.
+	[[ $1 -ef $HOME/.local/share/bun/bin ||
+	   ( -n ${BUN_INSTALL_BIN-} && $1 -ef $BUN_INSTALL_BIN ) ||
+	   ( $1 -ef $HOME/.bun/bin && $2 != (bun|bunx) ) ]]
+}
+
+function __dotfiles_bun_package()
+{
+	local file=$1 real=${1:A}
+	(( $+functions[__dotfiles_bun_bin] )) || return 0
+	__dotfiles_bun_bin "${file:h}" "${file:t}" && return 0
+	[[ /${file:l} == */node_modules/* || $file != "$real" || -L $file ]] || return 1
+
+	# A linked package can resolve outside node_modules. Inspect each hop
+	# before following it, including links in a PATH directory.
+	local rest=$file current='' part next
+	local -i hops=0
+	local -a target
+	[[ $rest == /* ]] || rest=${PWD:A}/$rest
+	while [[ -n $rest ]]; do
+		rest=${rest#/}
+		part=${rest%%/*}
+		if [[ $rest == */* ]]; then rest=${rest#*/}; else rest=''; fi
+		case $part in
+			(''|.) continue ;;
+			(..) current=${current%/*}; continue ;;
+		esac
+		next=$current/$part
+		if [[ ${part:l} == node_modules && $next -ef $current/node_modules ]]; then
+			return 0
+		fi
+		if [[ -z $rest ]] && __dotfiles_bun_bin "$current" "$part"; then
+			return 0
+		fi
+		if [[ -L $next ]]; then
+			(( ++hops <= 40 )) && zmodload -F zsh/stat b:zstat 2>/dev/null &&
+				builtin zstat -L -A target +link -- "$next" 2>/dev/null &&
+				[[ -n $target[1] && $target[1] != *[[:cntrl:]]* ]] || return 0
+			[[ $target[1] != /* ]] || current=''
+			rest=$target[1]${rest:+/$rest}
+		else
+			[[ -e $next && ( -z $rest || ( -d $next && -x $next ) ) ]] || return 0
+			current=$next
+		fi
+	done
+	[[ ! $current -ef $file ]]
+}
+
+function __dotfiles_auto_tool()
+{
+	local dir
+	(( $+functions[__dotfiles_bun_package] )) || { REPLY=''; return 1; }
+	# A cached name can be stale or lack execute permission.
+	for dir in "${path[@]}"; do
+		[[ -x $dir/$1 && -f $dir/$1 ]] && ! __dotfiles_bun_package "$dir/$1" || continue
+		REPLY=$dir/$1
+		return 0
+	done
+	REPLY=''
+	return 1
+}
+
 # function: __ensure_dir_exists
 # $1: directory name to make if doesn't exist
 function __ensure_dir_exists()
@@ -141,6 +208,8 @@ if (( ! ${+_dotfiles_base_initialized} )); then
 	if [[ -r $ZDOTDIR/runtime/integrations/kervlo.zsh ]]; then
 		source "$ZDOTDIR/runtime/integrations/kervlo.zsh"
 	fi
+
+	__dotfiles_path_insert "$HOME/.local/share/bun/bin" "$HOME/.local/share/bun/bin"
 
 	# The user's file runs once per shell, and its paths are final. Compare PATH
 	# and INFOPATH, including whether each is set, so later stages keep changed

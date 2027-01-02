@@ -1,0 +1,2 @@
+# Prefer Python installations provided by mise or the system.
+python-preference = "system"

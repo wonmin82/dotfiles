@@ -111,6 +111,8 @@ esac
                 (self.home / 'calls').write_text('')
                 result = self.run_command([zsh, '-dfc', r"""
 _SYSENV_OS=macos
+_dotfiles_base_initialized=1
+source "$1/../startup/zshenv.zsh"
 source "$1/terminal/colors.zsh"
 source "$1/commands/maintenance.zsh"
 exec 3>&1 4>&1
@@ -193,6 +195,8 @@ fi
             self.env['PATH'] = os.pathsep.join(map(str, [*excluded, *dirs, self.bin]))
             return self.run_command([zsh, '-dfc', '''
 _SYSENV_OS=macos
+_dotfiles_base_initialized=1
+source "$1/../startup/zshenv.zsh"
 source "$1/terminal/colors.zsh"
 source "$1/commands/maintenance.zsh"
 shift
@@ -615,6 +619,35 @@ exit 39
         interrupted = subprocess.run(['/bin/sh', str(helper), 'delta'],
                                      env=self.env, input=exact, capture_output=True, timeout=5)
         self.assertEqual(interrupted.returncode, -15)
+
+    def test_pager_linked_package(self):
+        """PR82-R18. Do not use a linked package as the pager planner."""
+        installed = self.home / '.local/libexec/dotfiles'
+        installed.mkdir(parents=True)
+        for name in ('pager_colors.py', 'theme_assets.py'):
+            (installed / name).touch()
+        self.mock_command('delta', 'echo fallback')
+        planner = self.mock_command('planner', 'echo called >> "$HOME/trace"; exit 1')
+        modules = self.home / 'node_modules'
+        modules.mkdir()
+        (modules / 'sample').symlink_to(self.bin)
+        shared = self.case_alias(modules, 'PR82-R18 pager')
+        if not shared:
+            (self.home / 'Node_Modules').mkdir()
+            (self.home / 'Node_Modules/sample').symlink_to(self.bin)
+        dedicated = self.home / '.local/share/bun/bin'
+        dedicated.mkdir(parents=True)
+        (dedicated / 'python3').symlink_to(planner)
+        (self.bin / 'python3').symlink_to(dedicated / 'python3')
+        self.run_command(['/bin/sh', str(ROOT / 'common/pager-colors.sh'), 'delta'])
+        self.assertFalse((self.home / 'trace').exists())
+        for spelling in ('node_modules', 'Node_Modules'):
+            python = self.bin / 'python3'
+            python.unlink(missing_ok=True)
+            python.symlink_to(self.home / spelling / 'sample' / planner.name)
+            result = self.run_command(['/bin/sh', str(ROOT / 'common/pager-colors.sh'), 'delta'])
+            self.assertEqual(result.stdout.strip(), 'fallback')
+            self.assertEqual((self.home / 'trace').exists(), spelling != 'node_modules' and not shared)
 
     def test_optional_pager_planner_failures_execute_once(self):
         helper = ROOT / 'common/pager-colors.sh'
@@ -1965,6 +1998,8 @@ with patch.object(theme_assets, 'mc_closed', mc_closed):
     sys.exit(theme_assets.main())
 ''')
         shell = '''\
+_dotfiles_base_initialized=1
+source "${1:h:h:h}/startup/zshenv.zsh"
 source "$1"
 source "$2"
 shift 2
@@ -2098,6 +2133,12 @@ class ItermScriptEnvironment(IsolatedTest):
             wheel.writestr(info + '/RECORD', f'{name}/__init__.py,,\n{info}/METADATA,,\n'
                            f'{info}/WHEEL,,\n{info}/RECORD,,\n')
         return directory
+
+    def test_uv_sdk_setup_with_user_preference(self):
+        config = self.home / '.config/uv/uv.toml'
+        config.parent.mkdir(parents=True)
+        config.write_bytes((ROOT / 'common/.config/uv/uv.toml').read_bytes())
+        self.test_uv_sdk_setup_and_guarded_offline_reuse()
 
     def test_uv_sdk_setup_and_guarded_offline_reuse(self):
         uv = self.require_command('uv')

@@ -555,8 +555,11 @@ Use `--mise native --binary /absolute/path/to/mise` with a checksum-verified
 This copies the binary and uses isolated data and configuration directories.
 The trace prints the Zsh PID separately. A comparison accepts verified
 `--shell-pid` differences and the single leading `--dry-run` added to
-installed-tool listing and completion generation. Paths, ordering, phases
-and other arguments must agree. On a Mac, use `--os macos` to run the
+installed-tool listing and completion generation. For older baselines it
+also expects the fixture Python parser to gain `-B` and the two uv and uvx
+Zsh completion calls to spell the same fixture executable as an absolute
+path. Executable paths, parser code, ordering, phases and other arguments
+must agree. On a Mac, use `--os macos` to run the
 macOS branch with a disposable Homebrew prefix and the system architecture
 probe. Keep the default Linux branch as a control.
 
@@ -605,3 +608,41 @@ ptrace denial disables this cross-check. The shell controls still run.
 The disposable Linux global test always requires strace. On macOS the
 trace covers observed shell calls and the instrumented fixture paths.
 It is not a system-wide trace of all descendants or arbitrary shell syntax.
+
+## Issue #81 package coverage
+
+| Issue #81 | Tests and evidence |
+| --- | --- |
+| T01–T03 | `test_manifests`, `test_platforms`, installer safety and application configuration cases cover initial files, alternate paths, dry runs and backups. |
+| T04–T06 | `test_packages` and `test_zsh` cover pip exports. Compare effective pip cache, virtualenv enforcement and uv interpreter choices in disposable offline homes. `ItermScriptEnvironment` uses local wheels on macOS with and without uv.toml. |
+| T07–T11 | PATH, Kervlo, simulated macOS login, optional modules, ownership, loader and suggestion cases in `test_zsh` and `test_packages`. |
+| T12–T15 | `test_packages` compares filesystem snapshots and call logs, checks CLI usage, partial inventory, isolated parsers and absence versus damage. |
+| T16–T18 | Manager doubles exercise status codes, interruptions, link changes, shared lock contention and scoped settings. Existing plugin, system, theme and mise tests check maintenance order. |
+| T19 | Report actual host and available native tests separately from simulated platform checks and hosted CI. |
+| T20 | `test_bun_tab_in_private_terminal` checks generation and direct queries using a private tmux PTY. Compare identical isolated baseline and candidate shells with and without Bun, separating startup, first prompt, project changes and first and repeated Tab. Use the revision benchmark only on a clean candidate with a different baseline. |
+
+The package regressions include dual Brewfile overrides, npm user settings,
+dangling links to future destinations and regular npm prefix links. They
+exercise uv requirements, XDG receipt paths, cache overrides, real filesystem
+hard links to synthetic registry and tarball cache entries, command shadowing
+and live mise signatures with and without shims. Keep invalid receipts behind
+recording doubles. Check both link counts and inode identity before treating
+a native Bun run as hard-link coverage. The simulated archive layouts include
+the Bun 1.5.0 sha512 form with exactly 32 hexadecimal digits. Test installed
+names, scoped aliases and malformed requests with both Python and jq. Exercise
+linked package directories independently from regular Bun links. An offline
+uv cache check should use a private temporary directory for all six no-cache
+and cache override combinations. Check both environment orders when comparing
+conflicting npm user settings.
+
+Read the PR82-R18 and PR82-R19 log lines to identify which volume behavior
+was exercised. Tests probe actual directories with samefile and use separate
+controls on case-sensitive volumes. Check both branches across runners.
+Verify optional uv receipt fields against offline wheel metadata using
+`uv tool list` only. For Bun, preserve the original JSON bytes across the
+Python and jq runs. The parser trace identifies the actual reader. A jq-only
+Bun check cannot establish that uv passed preflight.
+
+The runtime tests use disposable homes, fixture account lookup, explicit
+PATH entries and local command logs. No live registry or actual package upgrade
+is needed. Do not use a personal HOME for the update or recovery cases.

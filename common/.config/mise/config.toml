@@ -1,0 +1,8 @@
+# Enable the tools needed on this host.
+# [tools]
+# node = "lts"
+# python = ["latest", "3.14"]
+# uv = "latest"
+# go = "latest"
+# rust = "stable"
+# bun = "latest"
