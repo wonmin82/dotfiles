@@ -635,6 +635,14 @@ uv cache check should use a private temporary directory for all six no-cache
 and cache override combinations. Check both environment orders when comparing
 conflicting npm user settings.
 
+Read the PR82-R18 and PR82-R19 log lines to identify which volume behavior
+was exercised. Tests probe actual directories with samefile and use separate
+controls on case-sensitive volumes. Check both branches across runners.
+Verify optional uv receipt fields against offline wheel metadata using
+`uv tool list` only. For Bun, preserve the original JSON bytes across the
+Python and jq runs. The parser trace identifies the actual reader. A jq-only
+Bun check cannot establish that uv passed preflight.
+
 The runtime tests use disposable homes, fixture account lookup, explicit
 PATH entries and local command logs. No live registry or actual package upgrade
 is needed. Do not use a personal HOME for the update or recovery cases.

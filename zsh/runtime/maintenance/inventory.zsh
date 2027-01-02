@@ -35,7 +35,8 @@ function __dotfiles_read_metadata()
 		return 0
 	fi
 	case $1 in
-		(dependencies) filter='if (.devDependencies or .optionalDependencies or .peerDependencies) then error("unsupported") end |
+		(dependencies) filter='if any(to_entries[]; (.key=="devDependencies" or .key=="optionalDependencies" or
+			.key=="peerDependencies") and .value!={}) then error("unsupported") end |
 			if has("dependencies") then .dependencies else {} end |
 			if type!="object" then error("invalid") end | to_entries[] | (.value | field) as $v |
 			(.key|field) + "\t" + (if ($v|startswith("npm:")) then
@@ -49,8 +50,16 @@ function __dotfiles_read_metadata()
 		(*) return 1 ;;
 	esac
 	__dotfiles_package_parser jq || return 1
-	output=$(command "$parser" -ser 'def field: if type=="string" and length>0 and
-		(explode|all(.[]; .>=32 and .!=127)) then . else error("invalid") end;
+	# Each scalar or empty container completes its own path. A closing
+	# event completes its parent. Check these decoded paths before jq
+	# merges duplicate keys, including repeated objects with disjoint keys.
+	# Collect inputs explicitly. With --slurp, jq 1.7 can split the last
+	# closing event from a document ending in a scalar without a newline.
+	output=$(command "$parser" --stream -ner 'def field: if type=="string" and length>0 and
+		(gsub(" "; "")|test("[\\p{C}\\p{Z}]")|not) then . else error("invalid") end;
+		[inputs] | map(if length==1 then .[0][:-1] else .[0] end) as $paths |
+		if ($paths|length)!=($paths|unique|length) then error("duplicate") end |
+		[fromstream(.[])] |
 		if length==1 and (.[0]|type)=="object" then .[0] else error("invalid") end |
 		['"$filter"'] | ["ok"] + . | .[]' 2>/dev/null < "$2") || return 1
 	reply=("${(@f)output}")
@@ -85,11 +94,49 @@ function __dotfiles_package_path()
 		if [[ $current == "$dest" && $kind != directory ]]; then
 			__dotfiles_cache_object "$current" file && __dotfiles_package_stamp "$current" || return 1
 		else
-			__dotfiles_cache_directory "$current" && [[ -w $current && ! -e $current/.git &&
+			__dotfiles_cache_directory "$current" && [[ ! $current -ef $project &&
+				-w $current && ! -e $current/.git &&
 				$current != */(.venv|shims) ]] || return 1
 		fi
 		snapshot+=$'\n'"$current $REPLY"
 	done
+}
+
+# Only compare validated paths. Resolve each missing suffix against its
+# nearest existing parent, without creating anything to probe case behavior.
+function __dotfiles_package_overlap()
+{
+	local left=$1 right=$2 a='' b='' ancestor
+	while __dotfiles_absent "$left"; do
+		a=/${left:t:l}$a
+		left=${left:h}
+	done
+	while __dotfiles_absent "$right"; do
+		b=/${right:t:l}$b
+		right=${right:h}
+	done
+	[[ -d $left && -d $right && ! -L $left && ! -L $right ]] || return 0
+	if [[ $left -ef $right ]]; then
+		# A difference in case alone cannot prove two missing paths disjoint.
+		[[ $a/ == "$b/"* || $b/ == "$a/"* ]]
+		return
+	fi
+	# An existing root can also be an alias of an ancestor of its peer.
+	if [[ -z $a ]]; then
+		ancestor=$right
+		while [[ $ancestor != "$HOME" && $ancestor != / ]]; do
+			ancestor=${ancestor:h}
+			[[ $ancestor -ef $left ]] && return 0
+		done
+	fi
+	if [[ -z $b ]]; then
+		ancestor=$left
+		while [[ $ancestor != "$HOME" && $ancestor != / ]]; do
+			ancestor=${ancestor:h}
+			[[ $ancestor -ef $right ]] && return 0
+		done
+	fi
+	return 1
 }
 
 function __dotfiles_package_settings()
@@ -167,10 +214,9 @@ function __dotfiles_package_settings()
 		layout+=$'\n'"${(P)item}"
 		__dotfiles_package_path "${(P)item}" || return 1
 	done
-	[[ $store/ != "$bin/"* && $bin/ != "$store/"* ]] || return 1
+	__dotfiles_package_overlap "$store" "$bin" && return 1
 	[[ -n $cache ]] || return 0
-	[[ $cache/ != "$store/"* && $cache/ != "$bin/"* &&
-	   $store/ != "$cache/"* && $bin/ != "$cache/"* ]]
+	! __dotfiles_package_overlap "$cache" "$store" && ! __dotfiles_package_overlap "$cache" "$bin"
 }
 
 function __dotfiles_package_link()

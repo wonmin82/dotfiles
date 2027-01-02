@@ -208,10 +208,29 @@ function __dotfiles_package_lock()
 	sysopen -r -o cloexec -u lock_fd "$lock" && __dotfiles_package_lock_valid
 }
 
+function __dotfiles_separate_managers()
+{
+	local other=uv key item dest
+	[[ $1 != uv ]] || other=bun
+	[[ -n ${destinations[$other/store]-} ]] || return 0
+	for key in store bin cache; do
+		dest=$destinations[$other/$key]
+		for item in store bin cache; do
+			__dotfiles_package_overlap "${(P)item}" "$dest" || continue
+			if [[ $item == bin && $key == bin && $results[uv] == EMPTY && $results[bun] == EMPTY &&
+				  ( $bin == "$dest" || $bin -ef $dest ) ]]; then
+				local -a contents=("$bin"/*(ND))
+				(( $#contents )) || continue
+			fi
+			return 1
+		done
+	done
+	return 0
+}
+
 function __dotfiles_package_preflight()
 {
 	local name key provider version identity selected
-	local -A destinations
 	local -i failed=0
 	for name in "${scope[@]}"; do
 		[[ $results[$name] != SKIP ]] || continue
@@ -224,22 +243,10 @@ function __dotfiles_package_preflight()
 			for key in "${(@k)owners}"; do
 				claims[$name/$key]=$owners[$key]
 			done
-			if [[ $name == uv ]]; then
-				destinations=(store "$store" bin "$bin" cache "$cache")
-			else
-				for key in "${(@v)destinations}"; do
-					if [[ $results[uv] == EMPTY && $results[bun] == EMPTY &&
-						  $key == "$destinations[bin]" && $bin == "$key" ]]; then
-						local -a contents=("$bin"/*(ND))
-						(( $#contents )) || continue
-					fi
-					if [[ $bin/ == "$key/"* || $key/ == "$bin/"* ||
-						  $store/ == "$key/"* || $key/ == "$store/"* ||
-						  $cache/ == "$key/"* || $key/ == "$cache/"* ]]; then
-						conflict='overlapping manager destinations'
-					fi
-				done
-			fi
+			for key in store bin cache; do
+				destinations[$name/$key]=${(P)key}
+			done
+			__dotfiles_separate_managers "$name" || conflict='overlapping manager destinations'
 			[[ -n $conflict ]] || continue
 		fi
 		results[$name]=FAIL failed=1
@@ -253,12 +260,14 @@ function __dotfiles_package_run()
 	local name key provider version identity selected
 	local -i rc
 	local -a args
+	local -A destinations
 	__dotfiles_package_preflight || return 1
 	for name in "${scope[@]}"; do
 		[[ $results[$name] == 'NOT RUN' ]] || continue
 		if ! __dotfiles_package_select "$name" || [[ $selected != "$executables[$name]" ]] ||
 			! __dotfiles_tool_provider "$name" "$selected" || [[ $identity != "$ids[$name]" ]] ||
-			! __dotfiles_package_inventory "$name" || [[ $snapshot != "$records[$name]" ]]; then
+			! __dotfiles_package_inventory "$name" || ! __dotfiles_separate_managers "$name" ||
+			[[ $snapshot != "$records[$name]" ]]; then
 			results[$name]=FAIL
 			print -ru2 -- "update-tools: $name changed after preflight. Inspect its installation."
 			return 1
@@ -277,7 +286,8 @@ function __dotfiles_package_run()
 			builtin cd -q / || exit 1
 			PATH=/usr/bin:/bin MISE_AUTO_INSTALL=false exec "$selected" "${args[@]}"
 		) || rc=$?
-		if ! __dotfiles_package_inventory "$name" || (( ! count )) || [[ $layout != "$layouts[$name]" ]]; then
+		if ! __dotfiles_package_inventory "$name" || ! __dotfiles_separate_managers "$name" ||
+				(( ! count )) || [[ $layout != "$layouts[$name]" ]]; then
 			(( rc )) || rc=1
 		else
 			for key in "${(@k)owners}"; do

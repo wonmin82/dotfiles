@@ -830,6 +830,82 @@ chpwd() { exit 96 }
             self.assertEqual(before, snapshot_tree(self.root))
             self.assertFalse(self.calls.exists())
 
+    def test_destination_identity(self):
+        """PR82-R19. Protect manager roots, children and parents without creating them."""
+        self.uv_package()
+        self.bun_package()
+        shared = self.case_alias(self.uv_bin, 'PR82-R19 destinations')
+        for root in (self.uv_bin, self.tools, self.bun_bin, self.global_dir):
+            own = root in (self.uv_bin, self.tools)
+            expected = ['uv: FAIL', 'bun: NOT RUN'] if own else ['uv: NOT RUN', 'bun: FAIL']
+            variant = root.with_name(root.name.upper())
+            if not shared:
+                variant.mkdir()
+            self.assertEqual(variant.samefile(root), shared)
+            for location in (root, variant, variant / 'not created' / 'child'):
+                with self.subTest(root=root.name, target=location.name):
+                    self.env['UV_CACHE_DIR'] = str(location)
+                    if shared or location == root:
+                        self.check('', expected, [], 1)
+                    else:
+                        self.check('', ['uv: OK', 'bun: OK'], ['uv', 'bun'], 0)
+                    if location == root:
+                        self.check('', ['uv: FAIL'] if own else ['uv: OK'],
+                                   [] if own else ['uv'], int(own), 'uv')
+                    self.assertFalse((variant / 'not created').exists())
+        if shared:
+            self.env['UV_CACHE_DIR'] = str(self.tools.parent.with_name('UV') / 'tools' / 'child')
+            self.check('', ['uv: FAIL', 'bun: NOT RUN'], [], 1)
+            (self.home / 'Work').mkdir()
+            self.env['UV_CACHE_DIR'] = str(self.home / 'work/project cache')
+            self.invoke('cd "$HOME/Work" && update-tools uv', 1)
+            self.assertFalse(self.calls.exists())
+        for parent, expected in ((self.tools.parent, ['uv: FAIL', 'bun: NOT RUN']),
+                                 (self.global_dir.parent, ['uv: NOT RUN', 'bun: FAIL'])):
+            self.env['UV_CACHE_DIR'] = str(parent)
+            self.check('', expected, [], 1)
+        self.env['UV_CACHE_DIR'] = str(self.tools.with_name('tools sibling'))
+        self.check('', ['uv: OK', 'bun: OK'], ['uv', 'bun'], 0)
+        for manager, key, other in (('uv', 'UV_CACHE_DIR', self.tools), ('bun', 'BUN_INSTALL_CACHE_DIR', self.bun_bin)):
+            self.env[key] = str(other / 'missing')
+            self.check('', [manager + ': FAIL'], [], 1, manager)
+            self.assertFalse((other / 'missing').exists())
+        self.env.pop('BUN_INSTALL_CACHE_DIR')
+        parent = self.home / 'shared parent'
+        parent.mkdir()
+        self.env['UV_CACHE_DIR'] = str(parent / 'future')
+        other = parent.with_name('SHARED PARENT') if shared else parent
+        self.env['BUN_INSTALL_CACHE_DIR'] = str(other / 'future' / 'child')
+        self.check('', ['uv: NOT RUN', 'bun: FAIL'], [], 1)
+        self.assertFalse((parent / 'future').exists())
+
+    def test_optional_uv_receipt_fields(self):
+        """PR82-R20. Match an offline wheel receipt with unrelated constraints."""
+        self.uv_package()
+        self.bun_package()
+        (self.receipt.parent / 'bin/python').symlink_to(sys.executable)
+        original = self.receipt.read_text()
+        for extra in ('', 'python = "/usr/bin/python3"', 'python = "cpython@3.13"', '''constraints = [{name="lib-example", specifier="==1.0"}]
+overrides = [{name="new-example", marker="python_full_version < '2'", specifier="==2.0"}]
+python = "3.13"'''):
+            self.receipt.write_text(original + extra)
+            self.check('', ['uv: OK'], ['uv'], 0, 'uv')
+        for extra in ('constraints = [{name="other", specifier="broken"}]',
+                      'overrides = [{name="other", marker="not a marker"}]',
+                      'python = []', 'python = ""', 'python = "not a selector"',
+                      'python = "3.999.999"', 'python = "/project/../python3"',
+                      'constraints = {}', 'overrides = ["other"]', 'constraints = [{}]',
+                      'overrides = [{name="other", extras=false}]'):
+            with self.subTest(extra=extra):
+                self.receipt.write_text(original + extra)
+                before = snapshot_tree(self.tools), snapshot_tree(self.uv_bin)
+                report = self.invoke('show-package-status').stdout
+                self.assertRegex(report, 'uv resolution=.*inventory=unknown')
+                self.assertRegex(report, 'bun resolution=.*inventory=installed')
+                self.check('', ['uv: FAIL'], [], 1, 'uv')
+                self.check('', ['uv: FAIL', 'bun: NOT RUN'], [], 1)
+                self.assertEqual(before, (snapshot_tree(self.tools), snapshot_tree(self.uv_bin)))
+
     def test_shared_bun_runtime_prefix(self):
         """PR82-R21. A shared runtime prefix is independent of the global package bin."""
         self.uv_package()
@@ -861,3 +937,61 @@ done
         self.write_executable(self.bun_bin / 'uv', 'echo bad >> "$HOME/calls"')
         self.invoke('path=("$HOME/.local/share/bun/bin" $path); __dotfiles_auto_tool uv && [[ $REPLY == "$HOME/.local/bin/uv" ]]')
         self.check('', ['bun: FAIL'], [], 1, 'bun')
+
+    def test_bun_json_consistency(self):
+        """PR82-R22. Feed each isolated parser identical bytes, including duplicate keys."""
+        self.uv_package()
+        self.bun_package()
+        manifest = self.global_dir / 'package.json'
+        meta = self.global_dir / 'node_modules/other/package.json'
+        valid = '{"dependencies":{"other":"1"}}'
+        package = '{"name":"other","version":"1.0.0","bin":{"ffs":"bin.js"}}'
+        cases = [(valid, package, True),
+                 (valid, '{"bin":{"ffs":"bin.js"},"version":"1.0.0","name":"other"}', True),
+                 (valid, package[:-1], False),
+                 ('{"a":{"x":1},"b":{"x":2},' + valid[1:], package, True),
+                 (valid, '{"name":"wrong",' + package[1:], False),
+                 (valid, '{"bin":{"bad":"wrong"},' + package[1:], False),
+                 (valid, package.replace('"ffs":', r'"f\u0066s":"wrong","ffs":'), False),
+                 ('{"dependencies":{"other":"npm:unrelated@1","other":"1"}}', package, False),
+                 ('{"nested":[{"x":1,"x":2}],' + valid[1:], package, False),
+                 (valid.replace('"1"', r'"1\u0085"'), package, False),
+                 (valid.replace('"1"', r'"1\u200b"'), package, False),
+                 (valid + ' {}', package, False)]
+        for key in ('devDependencies', 'optionalDependencies', 'peerDependencies'):
+            for value in ('{}', 'null', 'false', '[]', '"secret"', '{"secret":"1"}'):
+                cases.append(('{"' + key + '":' + value + ',' + valid[1:], package, value == '{}'))
+        trace = self.fixtures / 'parser'
+        python = self.uv.parent / 'python3'
+        for parser, binary in (('python3', sys.executable), ('jq', shutil.which('jq'))):
+            if not binary:
+                print('PR82-R22: jq unavailable', flush=True)
+                continue
+            python.unlink(missing_ok=True)
+            self.write_executable(self.uv.parent / parser,
+                                  f'echo {parser} >> {shlex.quote(str(trace))}\nexec {shlex.quote(binary)} "$@"')
+            for index, (data, installed, valid_pair) in enumerate(cases):
+                with self.subTest(parser=parser, case=index):
+                    manifest.write_bytes(data.encode())
+                    meta.write_bytes(installed.encode())
+                    self.calls.unlink(missing_ok=True)
+                    trace.unlink(missing_ok=True)
+                    before = snapshot_tree(self.home)
+                    report = self.invoke('show-package-status').stdout
+                    self.assertEqual(snapshot_tree(self.home), before)
+                    self.assertEqual(set(trace.read_text().splitlines()), {parser})
+                    self.assertNotIn('secret', report)
+                    if valid_pair:
+                        self.assertRegex(report, 'bun resolution=.*inventory=installed packages=1 commands=1')
+                        self.check('', ['bun: OK'], ['bun'], 0, 'bun')
+                    else:
+                        self.assertRegex(report, 'bun resolution=.*inventory=unknown')
+                        result = self.check('', ['bun: FAIL'], [], 1, 'bun')
+                        self.assertNotIn('secret', result.stderr)
+                        if parser == 'python3':
+                            self.assertRegex(report, 'uv resolution=.*inventory=installed')
+                            self.check('', ['uv: NOT RUN', 'bun: FAIL'], [], 1)
+                    self.assertEqual(manifest.read_bytes(), data.encode())
+                    self.assertEqual(meta.read_bytes(), installed.encode())
+                    self.assertTrue((self.bun_bin / 'ffs').samefile(meta.parent / 'bin.js'))
+            print(f'PR82-R22: exercised {parser} with {len(cases)} records', flush=True)

@@ -51,11 +51,40 @@ def check_constraints(requirement):
         raise ValueError
 
 
+# Validate a version request without resolving a project interpreter.
+PYTHON_VERSION = r'[23](?:\.[0-9]{1,2}){0,2}'
+PYTHON_SELECTOR = re.compile(
+    rf'(?:(?:cpython|pypy)@)?{PYTHON_VERSION}|'
+    rf'(?:(?:/(?!\.{{1,2}}/)[^/]+)*/)?(?:python|pypy)(?:{PYTHON_VERSION})?')
+
+
+def requirement_names(requirements):
+    if not isinstance(requirements, list):
+        raise ValueError
+    names = set()
+    for requirement in requirements:
+        if not isinstance(requirement, dict):
+            raise ValueError
+        names.add(package_name(requirement['name']))
+        check_constraints(requirement)
+        for key in ('path', 'url', 'git', 'directory', 'index'):
+            if key in requirement:
+                field(requirement[key])
+        for key in ('extras', 'groups'):
+            values = requirement.get(key, [])
+            if not isinstance(values, list):
+                raise ValueError
+            for value in values:
+                package_name(value)
+    return names
+
+
 def records(kind, stream):
     if kind in ('dependencies', 'bin'):
         data = json.load(stream, object_pairs_hook=unique)
         if kind == 'dependencies':
-            if any(data.get(key) for key in ('devDependencies', 'optionalDependencies', 'peerDependencies')):
+            if any(key in data and data[key] != {}
+                   for key in ('devDependencies', 'optionalDependencies', 'peerDependencies')):
                 raise ValueError
             for name, request in data.get('dependencies', {}).items():
                 field(request)
@@ -78,23 +107,14 @@ def records(kind, stream):
 
     data = tomllib.load(stream)
     if kind == 'receipt':
-        requirements = data['tool']['requirements']
-        if not isinstance(requirements, list) or not requirements:
-            raise ValueError
-        names = set()
-        for requirement in requirements:
-            names.add(package_name(requirement['name']))
-            check_constraints(requirement)
-            for key in ('path', 'url', 'git', 'directory', 'index'):
-                if key in requirement:
-                    field(requirement[key])
-            for key in ('extras', 'groups'):
-                values = requirement.get(key, [])
-                if not isinstance(values, list):
-                    raise ValueError
-                for value in values:
-                    package_name(value)
+        tool = data['tool']
+        names = requirement_names(tool['requirements'])
         if package_name(sys.argv[2]) not in names:
+            raise ValueError
+        for key in ('constraints', 'overrides'):
+            if key in tool:
+                requirement_names(tool[key])
+        if 'python' in tool and not PYTHON_SELECTOR.fullmatch(field(tool['python'])):
             raise ValueError
         entries = data['tool']['entrypoints']
         if not isinstance(entries, list) or not entries:

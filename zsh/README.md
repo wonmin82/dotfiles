@@ -932,6 +932,9 @@ can take precedence even when the package link is intact. A current mise Node
 installation can identify a standard npm link without implying an npm version.
 Automatic probes skip commands passing through node_modules, including
 custom global bins and linked packages whose final targets are in projects.
+A shared `BUN_INSTALL` prefix alone does not identify every command as a
+package. Dedicated global bins, including `BUN_INSTALL_BIN`, and intermediate
+package directories are checked by identity, even on case-insensitive volumes.
 Manual shell lookup keeps its normal order. A directory alias or trailing slash
 counts as the same bin. A separate link to one executable does not put the
 original bin on PATH. Check the named link when a report says it is dangling.
@@ -991,18 +994,28 @@ updates. Keep storage, settings and caches in protected directories under HOME.
 Each manager runs from / with a system PATH. The supervisor retains the
 original directory for provider checks. A targeted absence is FAIL, an
 aggregate absence is SKIP. Two verified empty stores can share an empty bin.
+Otherwise, keep stores, bins and caches separate across all selected managers.
+Checks compare directory identities and ancestors. Under the same existing
+parent, avoid relying on case alone to distinguish paths yet to be created.
 
 A uv receipt needs structured requirements naming the tool. The isolated
 reader accepts numeric release comparisons (including comma-separated
 constraints) and simple quoted numeric comparisons for Python version markers.
-It checks syntax even for inactive markers. Unsupported expressions leave
+It checks syntax even for inactive markers and applies the same checks to
+optional constraints and overrides, which can name unrelated dependencies.
+Supported Python requests include simple numeric versions such as 3.13,
+cpython@3.13, pypy@3.10 and standard python or pypy executable names with an
+optional version and absolute directory. Unsupported expressions leave
 the receipt unverified and block an upgrade. Only the verified XDG data sibling
 form of ../bin is accepted. Use an absolute uv cache path because a leading
 ~/ in uv.toml can be relative to the working directory. With no-cache enabled,
 uv can choose temporary storage even with UV_CACHE_DIR set. Status reports an
 unknown cache and updates stop before invoking uv.
 
-Bun can expand ~/ in its configuration. Each installed package must match the
+Bun can expand ~/ in its configuration. Python and jq reject duplicate JSON
+keys, including escaped equivalents. Leave devDependencies, optionalDependencies
+and peerDependencies absent or empty objects in the global manifest.
+Each installed package must match the
 dependency name or the explicit npm alias target. Simple tags and numeric
 ranges are supported for aliases. Dependency hard links must match a protected
 Bun cache inode at the same relative path. Unsupported archive cache names,
