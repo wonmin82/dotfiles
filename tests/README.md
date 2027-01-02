@@ -555,8 +555,11 @@ Use `--mise native --binary /absolute/path/to/mise` with a checksum-verified
 This copies the binary and uses isolated data and configuration directories.
 The trace prints the Zsh PID separately. A comparison accepts verified
 `--shell-pid` differences and the single leading `--dry-run` added to
-installed-tool listing and completion generation. Paths, ordering, phases
-and other arguments must agree. On a Mac, use `--os macos` to run the
+installed-tool listing and completion generation. For older baselines it
+also expects the fixture Python parser to gain `-B` and the two uv and uvx
+Zsh completion calls to spell the same fixture executable as an absolute
+path. Executable paths, parser code, ordering, phases and other arguments
+must agree. On a Mac, use `--os macos` to run the
 macOS branch with a disposable Homebrew prefix and the system architecture
 probe. Keep the default Linux branch as a control.
 
