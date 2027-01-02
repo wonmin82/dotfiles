@@ -2,7 +2,7 @@
 collect_targets() {
     local manifest_collection=$1 manifest_scope=$2 manifest_platform=${3-$platform} manifest_home=$HOME
     if [[ $manifest_collection == plan ]]; then
-        package_settings || return 1
+        package_settings || { install_log ERROR 'Cannot safely reserve package settings.'; return 1; }
     fi
     case $manifest_scope in
         macos)
@@ -265,60 +265,119 @@ tree() {
     done <<< "$entries"
 }
 
-# Keep reservations even when a template is skipped or outside this scope.
+# Resolve even a dangling final link. Remember every traversed component
+# so a redirect introduced between planning and publication stops the run.
+reserve_package_path() {
+    local rest=$1 current='' name next link_target links=0
+    absolute_path "$rest" || return 1
+    while [[ -n $rest ]]; do
+        rest=${rest#/}
+        name=${rest%%/*}
+        if [[ $rest == */* ]]; then rest=${rest#*/}; else rest=''; fi
+        case $name in
+            ''|.) continue ;;
+            ..)
+                [[ -d ${current:-/} ]] || return 1
+                current=${current%/*}
+                continue ;;
+        esac
+        next=$current/$name
+        if [[ -L $next ]]; then
+            links=$((links + 1))
+            (( links <= 40 )) && read_link_target "$next" &&
+                [[ -n $link_target && $link_target != *[[:cntrl:]]* ]] || return 1
+            if [[ -z $rest && $next != "$1" ]]; then
+                package_paths+=("$next") package_owners+=("$2")
+            fi
+            package_links+=("$next")
+            package_link_values+=("$link_target")
+            if [[ $link_target == /* ]]; then current=''; fi
+            rest=$link_target${rest:+/$rest}
+            continue
+        fi
+        if [[ -n $rest && -e $next && ( ! -d $next || ! -x $next ) ]]; then return 1; fi
+        case $visited in
+            *$'\n'"$next"$'\n'*) ;;
+            *) package_nodes+=("$next"); visited+="$next"$'\n' ;;
+        esac
+        current=$next
+    done
+    [[ -n $current ]] || return 1
+    package_paths+=("$1") package_owners+=("$2")
+    if [[ $current != "$1" ]]; then package_paths+=("$current") package_owners+=("$2"); fi
+}
+
+package_paths_stable() {
+    local node i link_target
+    for node in ${package_nodes[@]+"${package_nodes[@]}"}; do
+        [[ ! -L $node && ( ! -d $node || -x $node ) ]] || return 1
+    done
+    for i in ${package_links[@]+"${!package_links[@]}"}; do
+        read_link_target "${package_links[i]}" && [[ $link_target == "${package_link_values[i]}" ]] || return 1
+    done
+}
+
+# Selection controls initialization. Reservations also cover unused settings
+# that another installer entry must never create or replace.
 package_settings() {
-    local xdg=${XDG_CONFIG_HOME:-$HOME/.config} location
+    local visited=$'\n'
+    local xdg=${XDG_CONFIG_HOME:-$HOME/.config} location i
     xdg=${xdg%/}
-    # Existing application declarations diagnose unsafe XDG paths when needed.
     if ! absolute_path "$xdg"; then xdg=$HOME/.config; fi
     package_defaults=("$HOME/.config/uv/uv.toml" "$HOME/.bunfig.toml" "$HOME/.config/mise/config.toml"
         "$HOME/.Brewfile" "$HOME/.config/pip/pip.conf")
-    local mise_dir=${MISE_CONFIG_DIR:-$xdg/mise} brewfile alternate
-    brewfile=$HOME/.Brewfile
-    package_alternates=()
-    for alternate in "$HOME/.brewfile" "$HOME/.homebrew/Brewfile" "$xdg/homebrew/Brewfile"; do
-        if [[ -e $alternate || -L $alternate ]]; then
-            brewfile=$alternate
-            package_alternates+=("$alternate")
+    local mise_dir=${MISE_CONFIG_DIR:-$xdg/mise} brewfile=$HOME/.Brewfile alternate
+    local alternates=("$HOME/.homebrew/Brewfile" "$xdg/homebrew/Brewfile")
+    for alternate in "$HOME/.brewfile" "${alternates[@]}"; do
+        if [[ -e $alternate || -L $alternate ]]; then brewfile=$alternate; fi
+    done
+    for location in "${HOMEBREW_BUNDLE_FILE_GLOBAL-}" "${HOMEBREW_BUNDLE_FILE-}"; do
+        if [[ -n $location && $location != "$HOME/.Brewfile" && $location != "$HOME/.brewfile" ]]; then
+            alternates+=("$location")
         fi
     done
-    if [[ $xdg != "$HOME/.config" ]]; then package_alternates+=("$xdg/pip/pip.conf"); fi
+    alternates+=("$HOME/.npmrc")
+    for location in "${NPM_CONFIG_USERCONFIG-}" "${npm_config_userconfig-}"; do
+        if [[ -n $location ]]; then alternates+=("$location"); fi
+    done
+    if [[ $xdg != "$HOME/.config" ]]; then
+        alternates+=("$xdg/pip/pip.conf" "$HOME/.config/homebrew/Brewfile")
+    fi
     package_active=("${UV_CONFIG_FILE-$xdg/uv/uv.toml}" "${XDG_CONFIG_HOME:+$xdg/}.bunfig.toml"
         "${MISE_GLOBAL_CONFIG_FILE-${mise_dir%/}/config.toml}"
         "${HOMEBREW_BUNDLE_FILE_GLOBAL-${HOMEBREW_BUNDLE_FILE-$brewfile}}"
         "${PIP_CONFIG_FILE:-$xdg/pip/pip.conf}")
     if [[ -z ${XDG_CONFIG_HOME-} ]]; then package_active[1]=$HOME/.bunfig.toml; fi
-    for location in "${package_active[@]}"; do
-        if ! absolute_path "$location"; then
-            install_log ERROR 'Cannot protect a relative or ambiguous package configuration path.'
+    for i in "${!package_defaults[@]}"; do
+        if [[ $i != 3 && ${package_active[i]} != "${package_defaults[i]}" ]]; then alternates+=("${package_active[i]}"); fi
+    done
+    package_owners=() package_nodes=() package_links=() package_link_values=() package_paths=()
+    for location in "${package_defaults[@]}"; do
+        reserve_package_path "$location" "$location" || return 1
+    done
+    reserve_package_path "$HOME/.brewfile" "$HOME/.Brewfile" || return 1
+    for location in "${alternates[@]}"; do
+        if ! reserve_package_path "$location" ''; then
+            install_log ERROR 'Cannot safely resolve a package configuration path.'
             return 1
         fi
     done
 }
 
 validate_package_destination() (
-    local kind=$1 source=$2 target=$3 i destination location
+    local kind=$1 source=$2 target=$3 location i
     shopt -s nocasematch
-    for location in ${package_alternates[@]+"${package_alternates[@]}"}; do
+    for i in ${package_paths[@]+"${!package_paths[@]}"}; do
+        location=${package_paths[i]}
+        if [ "$target" = "${package_owners[i]}" ] && [ "$source" = "$repo_dir/common/${target#"$HOME/"}" ] &&
+            { [[ $kind == initial && $target != "$HOME/.config/pip/pip.conf" ]] ||
+              [[ $kind == file && $target == "$HOME/.config/pip/pip.conf" ]]; }; then
+            continue
+        fi
         if paths_overlap_folded "$target" "$location"; then
             install_log ERROR "Installation target overlaps a declared destination for package settings: $target"
             return 1
         fi
-    done
-    for i in ${package_defaults[@]+"${!package_defaults[@]}"}; do
-        destination=${package_defaults[i]}
-        for location in "$destination" "${package_active[i]}"; do
-            if [ "$location" = "$destination" ] && [ "$target" = "$destination" ] &&
-                [ "$source" = "$repo_dir/common/${destination#"$HOME/"}" ] &&
-                { [[ $kind == initial && $i != 4 ]] || [[ $kind == file && $i == 4 ]]; }; then
-                continue
-            fi
-            if paths_overlap_folded "$target" "$location"; then
-                install_log ERROR "Installation target overlaps a declared destination for package settings: $target"
-                return 1
-            fi
-            [ "$destination" != "${package_active[i]}" ] || break
-        done
     done
 )
 
@@ -340,14 +399,38 @@ bun_layout_in_use() {
             if [[ -e $entry || -L $entry ]]; then return 0; fi
         done
     done
+    local checked=$'\n'
     for bin in "$HOME/.bun/bin" "$HOME/.local/bin" "$HOME/.local/share/bun/bin" "$data/bun/bin" \
         "${XDG_BIN_HOME:-$HOME/.local/bin}" "${UV_TOOL_BIN_DIR:-$HOME/.local/bin}" "${data%/*}/bin"; do
         bin=${bin%/}
-        absolute_path "$bin" && [[ ! -L $bin ]] || return 0
+        case $checked in *$'\n'"$bin"$'\n'*) continue ;; esac
+        absolute_path "$bin" && [[ ! -L $bin && ( ! -e $bin || ( -d $bin && -r $bin && -x $bin ) ) ]] || return 0
+        checked+="$bin"$'\n'
         for entry in "$bin"/*; do
             [[ -L $entry ]] || continue
             read_link_target "$entry" || return 0
-            [[ $link_target != */install/global/* && $link_target != *node_modules/* ]] || return 0
+            # npm links commands into PREFIX/bin from PREFIX/lib/node_modules.
+            # Preserve unknown layouts and links that redirect outside that tree.
+            if [[ $link_target == *node_modules/* ]]; then
+                local prefix=${bin%/*} module relative
+                module=$prefix/lib/node_modules
+                case $link_target in
+                    ../lib/node_modules/*) relative=${link_target#../lib/node_modules/} ;;
+                    "$module"/*) relative=${link_target#"$module/"} ;;
+                    *) return 0 ;;
+                esac
+                absolute_path "/$relative" && [[ $relative == */* && -f $entry &&
+                    ! -L $prefix/lib && ! -L $module ]] || return 0
+                local component=$module
+                while [[ -n $relative ]]; do
+                    component+=/${relative%%/*}
+                    [[ ! -L $component ]] || return 0
+                    if [[ $relative != */* ]]; then break; fi
+                    relative=${relative#*/}
+                done
+            elif [[ $link_target == */install/global/* ]]; then
+                return 0
+            fi
         done
     done
     for entry in "${UV_TOOL_BIN_DIR:-${XDG_BIN_HOME:-${data%/*}/bin}}" "${UV_TOOL_DIR:-$data/uv/tools}"; do
@@ -363,7 +446,11 @@ skip_package_template() {
         "$HOME/.config/uv/uv.toml") [[ ${package_active[0]} != "$1" || ${UV_CONFIG_FILE+x} ]] ;;
         "$HOME/.bunfig.toml") [[ ${package_active[1]} != "$1" ]] || bun_layout_in_use ;;
         "$HOME/.config/mise/config.toml") [[ ${package_active[2]} != "$1" || ${MISE_CONFIG_DIR+x}${MISE_GLOBAL_CONFIG_FILE+x} ]] ;;
-        "$HOME/.Brewfile") [[ ${package_active[3]} != "$1" || -e $HOME/.brewfile || -e ${XDG_CONFIG_HOME:-$HOME/.config}/homebrew/Brewfile ]] ;;
+        "$HOME/.Brewfile") [[ ${package_active[3]} != "$1" ||
+            -e $HOME/.brewfile || -L $HOME/.brewfile ||
+            -e $HOME/.homebrew/Brewfile || -L $HOME/.homebrew/Brewfile ||
+            -e ${XDG_CONFIG_HOME:-$HOME/.config}/homebrew/Brewfile ||
+            -L ${XDG_CONFIG_HOME:-$HOME/.config}/homebrew/Brewfile ]] ;;
         *) return 1 ;;
     esac
 }

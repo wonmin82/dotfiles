@@ -52,7 +52,11 @@ Alternate XDG or manager settings can skip an initial file. In particular,
 `XDG_CONFIG_HOME=$HOME/.config` keeps normal uv and mise paths but moves Bun's
 settings to `~/.config/.bunfig.toml`. Review `UV_CONFIG_FILE`, `MISE_CONFIG_DIR`,
 `MISE_GLOBAL_CONFIG_FILE`, Homebrew Bundle file overrides and Bun variables.
-An existing Bun global tree or related links can also suppress initialization.
+Setup reserves both Brewfile overrides, alternate Brewfile locations, ~/.npmrc
+and explicit npm user settings, even if a file is missing or reached through
+a dangling link. Resolve conflicts before retrying, including in force mode.
+An existing Bun global tree or ambiguous package link can suppress initialization.
+A normal npm link from PREFIX/bin into PREFIX/lib/node_modules alone is safe.
 Keep that layout until you have reviewed it. Setup never moves package files.
 
 On macOS you can check a reviewed Brewfile and explicitly install missing entries.

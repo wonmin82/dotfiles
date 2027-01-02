@@ -74,7 +74,7 @@ atuin_direct_tool() (
             [[ $parent != "$user_shims" && $parent != "$system_shims" ]] || continue 2
             tool="${parent%/}/${tool##*/}"
             case $tool in
-                */shims/*|*/mise|*/mise-*|*/install/global/node_modules/*|"$HOME/.local/share/bun/bin/"*|"${BUN_INSTALL_BIN:-$HOME/.bun/bin}/"*|"${BUN_INSTALL_GLOBAL_DIR:-$HOME/.bun/install/global}/"*) continue 2 ;;
+                */shims/*|*/mise|*/mise-*|*/node_modules/*|"$HOME/.local/share/bun/bin/"*|"${BUN_INSTALL_BIN:-$HOME/.bun/bin}/"*|"${BUN_INSTALL_GLOBAL_DIR:-$HOME/.bun/install/global}/"*) continue 2 ;;
             esac
             [[ $tool != "$excluded" && ( -z $mise || ! $tool -ef $mise ) ]] || continue 2
             [[ -z $configured_mise || ! $tool -ef $configured_mise ]] || continue 2

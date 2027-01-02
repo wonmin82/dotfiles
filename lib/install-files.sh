@@ -102,6 +102,7 @@ paths_overlap_folded() {
     for ancestor in "$path" "$other"; do
         local peer=$other
         [[ $ancestor != "$other" ]] || peer=$path
+        [[ -e $peer ]] || continue
         while [[ $ancestor == /* && $ancestor != / ]]; do
             if [[ $ancestor -ef $peer ]]; then return 0; fi
             ancestor=${ancestor%/*}
@@ -249,6 +250,7 @@ inspect_entry() {
 
 refresh_plan() {
     local index
+    package_paths_stable || { install_log ERROR 'Package configuration paths changed.'; return 1; }
     for ((index = 0; index < plan_size; index++)); do
         if ! inspect_entry "$index"; then
             install_log ERROR "$file_error"
@@ -383,9 +385,7 @@ publish_entry() {
         selection=$(atuin_install_selection) && [[ $selection == "$atuin_selection" ]] || return 1
     fi
     verify_original "$index" || return 1
-    if [[ $kind == initial && $target == "$HOME/.Brewfile" ]]; then
-        package_settings || return 1
-    fi
+    package_paths_stable || { file_error="Package configuration paths changed during installation."; return 1; }
     if [[ $kind == initial && $source == "$repo_dir/common/"* ]] && skip_package_template "$target"; then
         file_error="Package layout changed during installation. Inspect your existing configuration."
         return 1

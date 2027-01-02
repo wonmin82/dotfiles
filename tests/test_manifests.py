@@ -571,6 +571,7 @@ fi
     def test_package_templates_and_preexisting_layouts(self):
         """Issue #81 / T01–T03. Keep user files across every publication mode."""
         self.simulate_platform('Darwin')
+        self.env['HOMEBREW_BUNDLE_FILE_GLOBAL'] = str(self.home / '.Brewfile')
         templates = ('.config/uv/uv.toml', '.config/mise/config.toml', '.bunfig.toml', '.Brewfile')
         self.assertTrue(all(line.startswith('#') for line in
                             (ROOT / 'common/.config/mise/config.toml').read_text().splitlines()))
@@ -628,3 +629,73 @@ fi
         self.assertFalse((self.home / '.Brewfile').exists())
         self.assertTrue((self.home / '.config/mise/config.toml').exists())
         self.assertTrue((self.home / '.config/uv/uv.toml').exists())
+
+    def test_reserved_brew_npm_and_missing_link_targets(self):
+        """PR82-R03/R08. Resolve active files before any publication or backup."""
+        self.simulate_platform('Darwin')
+        alternate = self.home / 'bundle'
+        alternate.write_text('personal')
+        npm = self.home / '.npmrc'
+        npm.write_text('private')
+        self.env.update(HOMEBREW_BUNDLE_FILE_GLOBAL=str(self.home / 'global'),
+                        HOMEBREW_BUNDLE_FILE=str(alternate),
+                        npm_config_userconfig=str(self.home / 'other npm'))
+        for target in (alternate, npm, self.home / 'other npm', self.home / '.homebrew/Brewfile',
+                       self.home / '.config/homebrew/Brewfile'):
+            self.env['BAT_CONFIG_PATH'] = str(target)
+            self.reject_package_collision()
+        del self.env['BAT_CONFIG_PATH']
+        self.env['NPM_CONFIG_USERCONFIG'] = str(self.home / '.zshenv')
+        self.reject_package_collision()
+        del self.env['NPM_CONFIG_USERCONFIG']
+        link = self.home / 'uv-config'
+        self.env['UV_CONFIG_FILE'] = str(link)
+        link.symlink_to('.bunfig.toml')
+        self.reject_package_collision()
+        link.unlink()
+        sub = self.home / 'sub'
+        sub.mkdir()
+        link.symlink_to('sub/other')
+        (sub / 'other').symlink_to('../.bunfig.toml')
+        self.reject_package_collision()
+        (sub / 'other').unlink()
+        (sub / 'other').symlink_to('../uv-config')
+        self.reject_package_collision()
+        (sub / 'other').unlink()
+        (sub / 'other').symlink_to('../unrelated/missing')
+        self.run_installer('zsh')
+        self.assertTrue((self.home / '.bunfig.toml').is_file())
+        self.assertFalse((self.home / '.Brewfile').exists())
+        self.assertEqual(npm.read_text(), 'private')
+
+    def reject_package_collision(self):
+        before = snapshot_tree(self.home)
+        for flags in (('-n',), (), ('-f',), ('-f', '-n')):
+            with self.subTest(flags=flags):
+                self.run_installer('zsh', *flags, code=1)
+                self.assertEqual(before, snapshot_tree(self.home))
+
+    def test_npm_prefix_links_preserve_bun_initialization(self):
+        """PR82-R12. A normal npm prefix is independent of Bun's package store."""
+        self.simulate_platform('Darwin')
+        npm = self.home / '.local/lib/node_modules/foo/foo.js'
+        npm.parent.mkdir(parents=True)
+        npm.write_text('npm')
+        link = self.home / '.local/bin/foo'
+        link.parent.mkdir()
+        link.symlink_to('../lib/node_modules/foo/foo.js')
+        bun = self.home / '.bunfig.toml'
+        before = snapshot_tree(self.home)
+        self.run_installer('zsh', '-n')
+        self.assertEqual(before, snapshot_tree(self.home))
+        self.run_installer('zsh')
+        self.assert_file_matches(bun, 'common/.bunfig.toml')
+        bun.write_text('personal')
+        self.run_installer('zsh', '-f')
+        self.assertEqual(bun.read_text(), 'personal')
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(link.read_text(), 'npm')
+        bun.unlink()
+        (link.parent / 'other').symlink_to('../custom/node_modules/tool/cli')
+        self.run_installer('zsh', '-f')
+        self.assertFalse(bun.exists())
