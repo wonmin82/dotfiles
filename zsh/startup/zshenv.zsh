@@ -42,18 +42,21 @@ function __dotfiles_name_available()
 
 # Keep ordinary shell lookup intact. Automatic calls may skip a global Bun
 # package and use the next provider, including an existing user wrapper.
+function __dotfiles_bun_bin()
+{
+	# BUN_INSTALL can be a shared prefix. Only dedicated global bins
+	# establish package origin without a link through node_modules.
+	[[ $1 -ef $HOME/.local/share/bun/bin ||
+	   ( -n ${BUN_INSTALL_BIN-} && $1 -ef $BUN_INSTALL_BIN ) ||
+	   ( $1 -ef $HOME/.bun/bin && $2 != (bun|bunx) ) ]]
+}
+
 function __dotfiles_bun_package()
 {
-	local file=$1 bin real=${1:A}
-	for bin in "$HOME/.local/share/bun/bin" "${BUN_INSTALL_BIN-}" "${BUN_INSTALL:-$HOME/.bun}/bin"; do
-		[[ -n $bin ]] || continue
-		if [[ ${1:h:A} == ${bin:A} ]]; then
-			[[ $bin != "${BUN_INSTALL:-$HOME/.bun}/bin" || ${file:t} != (bun|bunx) ||
-			   $real == */node_modules/* ]] && return 0
-		fi
-	done
-	[[ /$file == */node_modules/* || $real == */node_modules/* ]] && return 0
-	[[ $file != "$real" || -L $file ]] || return 1
+	local file=$1 real=${1:A}
+	(( $+functions[__dotfiles_bun_bin] )) || return 0
+	__dotfiles_bun_bin "${file:h}" "${file:t}" && return 0
+	[[ /${file:l} == */node_modules/* || $file != "$real" || -L $file ]] || return 1
 
 	# A linked package can resolve outside node_modules. Inspect each hop
 	# before following it, including links in a PATH directory.
@@ -68,9 +71,14 @@ function __dotfiles_bun_package()
 		case $part in
 			(''|.) continue ;;
 			(..) current=${current%/*}; continue ;;
-			(node_modules) return 0 ;;
 		esac
 		next=$current/$part
+		if [[ ${part:l} == node_modules && $next -ef $current/node_modules ]]; then
+			return 0
+		fi
+		if [[ -z $rest ]] && __dotfiles_bun_bin "$current" "$part"; then
+			return 0
+		fi
 		if [[ -L $next ]]; then
 			(( ++hops <= 40 )) && zmodload -F zsh/stat b:zstat 2>/dev/null &&
 				builtin zstat -L -A target +link -- "$next" 2>/dev/null &&

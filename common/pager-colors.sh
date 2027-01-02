@@ -63,8 +63,20 @@ while (@parts) {
     my $part = shift @parts;
     next if $part eq "" || $part eq ".";
     if ($part eq "..") { pop @parents; next }
-    exit 1 if $part eq "node_modules";
     my $next = "/" . join("/", @parents, $part);
+    if (!@parts) {
+        my @actual = stat("/" . join("/", @parents));
+        exit 1 unless @actual;
+        for my $bin ("$ENV{HOME}/.local/share/bun/bin", $ENV{BUN_INSTALL_BIN} || "$ENV{HOME}/.bun/bin") {
+            my @global = stat($bin);
+            exit 1 if @global && $actual[0] == $global[0] && $actual[1] == $global[1];
+        }
+    }
+    if (lc($part) eq "node_modules") {
+        my @actual = stat($next);
+        my @standard = stat("/" . join("/", @parents, "node_modules"));
+        exit 1 if !@actual || (@standard && $actual[0] == $standard[0] && $actual[1] == $standard[1]);
+    }
     lstat($next) or exit 1;
     if (-l _) {
         exit 1 if ++$hops > 40;

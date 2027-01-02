@@ -690,6 +690,13 @@ fi
         self.assertEqual(before, snapshot_tree(self.home))
         self.run_installer('zsh')
         self.assert_file_matches(bun, 'common/.bunfig.toml')
+        if self.case_alias(npm.parent.parent, 'PR82-R18 npm'):
+            bun.unlink()
+            link.unlink()
+            link.symlink_to('../lib/Node_Modules/foo/foo.js')
+            self.assertTrue(link.samefile(npm))
+            self.run_installer('zsh', '-f')
+            self.assert_file_matches(bun, 'common/.bunfig.toml')
         bun.write_text('personal')
         self.run_installer('zsh', '-f')
         self.assertEqual(bun.read_text(), 'personal')
@@ -714,7 +721,15 @@ fi
         link.parent.mkdir(parents=True)
         bun = self.home / '.bunfig.toml'
         original = snapshot_tree(root)
-        for dest in ('old/install/global/node_modules/thing/cli.js', 'hop', 'parent/cli.js'):
+        targets = ['old/install/global/node_modules/thing/cli.js', 'hop', 'parent/cli.js']
+        alternate = 'old/Install/Global/Node_Modules/thing/cli.js'
+        insensitive = self.case_alias(package.parent, 'PR82-R18 installer')
+        if insensitive:
+            self.assertTrue((self.home / alternate).samefile(package / 'cli.js'))
+            (self.home / 'alternate-hop').symlink_to(alternate)
+            (self.home / 'alternate-parent').symlink_to(os.path.dirname(alternate))
+            targets.extend([alternate, 'alternate-hop', 'alternate-parent/cli.js'])
+        for dest in targets:
             link.symlink_to('../../' + dest)
             for flags in (('-n',), (), ('-f',), ()):
                 with self.subTest(dest=dest, flags=flags):
@@ -735,6 +750,16 @@ fi
             link.symlink_to(dest)
             self.run_installer('zsh', '-f')
             self.assertFalse(bun.exists())
+            link.unlink()
+        if not insensitive:
+            unrelated = self.home / alternate
+            unrelated.parent.mkdir(parents=True)
+            unrelated.touch()
+            self.assertFalse(unrelated.samefile(package / 'cli.js'))
+            link.symlink_to(unrelated)
+            self.run_installer('zsh')
+            self.assert_file_matches(bun, 'common/.bunfig.toml')
+            bun.unlink()
             link.unlink()
         uv = self.home / '.local/share/uv/tools/demo/bin/demo'
         uv.parent.mkdir(parents=True)

@@ -162,7 +162,7 @@ function __dotfiles_tool_provider()
 	(( $+functions[__dotfiles_mise_identity] && $+functions[__dotfiles_mise_trusted] &&
 	   $+functions[__dotfiles_bun_package] )) || return 1
 	[[ $exe == /* && $exe != */shims/* ]] &&
-		{ (( npm_link )) || [[ $exe == "$HOME/.local/bin/uv" && ! -L $exe ]] || ! __dotfiles_bun_package "$exe"; } &&
+		{ (( npm_link )) || ! __dotfiles_bun_package "$exe"; } &&
 		__dotfiles_mise_identity "$exe" resolve || return 1
 	identity=$REPLY
 	[[ $mise_file != */shims/* && ( $npm_link == 1 || $mise_file != */node_modules/* ) &&

@@ -291,10 +291,17 @@ walk_package_path() {
         esac
         next=$current/$name
         if [[ $mode != reserve ]]; then
-            [[ $next != */install/global ]] || return 1
-            if [[ $name == node_modules ]]; then
+            if [[ $mode == command && -z $rest &&
+                ( $current -ef $HOME/.local/share/bun/bin || $current -ef "${BUN_INSTALL_BIN:-$HOME/.bun/bin}" ) ]]; then
+                return 1
+            fi
+            # Check directory identity before a package link can leave the tree.
+            if [[ $name == [Gg]* && $next -ef ${current%/*}/install/global ]]; then
+                return 1
+            fi
+            if [[ $name == [Nn]* && $next -ef $current/node_modules ]]; then
                 # Only allow direct npm PREFIX/bin links when seeding bunfig.
-                [[ $mode == initial && $links == 1 && $next == "${1%/*/*}/lib/node_modules" &&
+                [[ $mode == initial && $links == 1 && $next -ef "${1%/*/*}/lib/node_modules" &&
                     $rest == */* && -f $1 ]] || return 1
                 npm_root=$next
             fi

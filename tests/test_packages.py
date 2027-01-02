@@ -553,8 +553,30 @@ done
         package.rename(self.home / 'example')
         package.symlink_to('../../example')
         verify()
-        (custom / 'hop').symlink_to('../my-global/node_modules/dpm-demo/cli.js')
-        (custom / 'parent').symlink_to('../my-global/node_modules/dpm-demo')
+        variant = self.home / 'my-global/Node_Modules/dpm-demo/cli.js'
+        if self.case_alias(package.parent, 'PR82-R18 dispatch'):
+            self.assertTrue(variant.samefile(package / 'cli.js'))
+            for name in names:
+                (custom / name).unlink()
+                (custom / name).symlink_to('../my-global/Node_Modules/dpm-demo/cli.js')
+            verify()
+        else:
+            self.write_executable(variant, 'exit 97')
+            self.assertFalse(variant.samefile(package / 'cli.js'))
+            (custom / 'control').symlink_to(variant)
+            self.invoke('path=("$HOME/mybin"); __dotfiles_auto_tool control && [[ $REPLY == "$HOME/mybin/control" ]]')
+            # Reproduce the same-identity case on a case-sensitive volume too.
+            aliases = self.home / 'aliases'
+            (aliases / 'modules').mkdir(parents=True)
+            (aliases / 'modules/sample').symlink_to('../../example')
+            for entry in ('node_modules', 'Node_Modules'):
+                (aliases / entry).symlink_to('modules')
+            self.assertTrue((aliases / 'node_modules').samefile(aliases / 'Node_Modules'))
+            (custom / 'relay').symlink_to('../aliases/Node_Modules/sample/cli.js')
+            self.invoke('path=("$HOME/mybin"); ! __dotfiles_auto_tool relay')
+        spelling = 'Node_Modules' if variant.samefile(package / 'cli.js') else 'node_modules'
+        (custom / 'hop').symlink_to(f'../my-global/{spelling}/dpm-demo/cli.js')
+        (custom / 'parent').symlink_to(f'../my-global/{spelling}/dpm-demo')
         for name in names:
             (custom / name).unlink()
             (custom / name).symlink_to('hop')
@@ -807,3 +829,35 @@ chpwd() { exit 96 }
             self.assertNotIn('secret', report)
             self.assertEqual(before, snapshot_tree(self.root))
             self.assertFalse(self.calls.exists())
+
+    def test_shared_bun_runtime_prefix(self):
+        """PR82-R21. A shared runtime prefix is independent of the global package bin."""
+        self.uv_package()
+        self.bun_package()
+        shutil.copyfile(ROOT / 'common/.bunfig.toml', self.home / '.bunfig.toml')
+        self.write_executable(self.uv.parent / 'mise', 'echo mise >> "$HOME/calls"')
+        for prefix in (None, self.home / '.local'):
+            if prefix:
+                self.env['BUN_INSTALL'] = str(prefix)
+            self.calls.unlink(missing_ok=True)
+            self.invoke('''
+for tool in uv mise python3; do
+    __dotfiles_auto_tool "$tool" && [[ $REPLY == "$HOME/.local/bin/$tool" ]] || exit 97
+done
+''')
+            before = snapshot_tree(self.root)
+            report = self.invoke('show-package-status').stdout
+            self.assertRegex(report, 'mise resolution=.*provider=standalone')
+            self.assertRegex(report, 'uv resolution=.*inventory=installed')
+            self.assertEqual(snapshot_tree(self.root), before)
+            self.check('', ['uv: OK'], ['uv'], 0, 'uv')
+        self.bun_bin.joinpath('middle').symlink_to(self.uv)
+        (self.home / 'relay').symlink_to(self.bun_bin / 'middle')
+        self.invoke('path=("$HOME"); ! __dotfiles_auto_tool relay')
+        self.env['BUN_INSTALL_BIN'] = str(self.uv.parent)
+        self.invoke('path=("$HOME/.local/bin"); ! __dotfiles_auto_tool python3')
+        self.check('', ['bun: FAIL'], [], 1, 'bun')
+        self.env.pop('BUN_INSTALL_BIN')
+        self.write_executable(self.bun_bin / 'uv', 'echo bad >> "$HOME/calls"')
+        self.invoke('path=("$HOME/.local/share/bun/bin" $path); __dotfiles_auto_tool uv && [[ $REPLY == "$HOME/.local/bin/uv" ]]')
+        self.check('', ['bun: FAIL'], [], 1, 'bun')

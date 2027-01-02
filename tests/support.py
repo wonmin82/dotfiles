@@ -135,6 +135,17 @@ class IsolatedTest(unittest.TestCase):
         self.checkout = ROOT
         self.platform_facts = None
 
+    def case_alias(self, directory, label):
+        """Probe the fixture volume, never the host OS name."""
+        alternate = directory.with_name(directory.name.swapcase())
+        self.assertNotEqual(directory, alternate)
+        if alternate.exists():
+            self.assertTrue(directory.samefile(alternate))
+            print(f'{label}: case-insensitive (samefile)', flush=True)
+            return True
+        print(f'{label}: case-sensitive (distinct control)', flush=True)
+        return False
+
     def mock_command(self, name, body):
         path = self.bin / name
         path.unlink(missing_ok=True)
