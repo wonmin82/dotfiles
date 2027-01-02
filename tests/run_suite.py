@@ -232,7 +232,8 @@ def run(suite, *, verbosity=1, required_groups=(), allowed_skips=(), stream=None
 def ci_groups(system):
     required = QUICK_GROUPS + RUNTIME_GROUPS + ('test_platforms.PlatformEntryPoints', 'test_run_suite')
     mac = {NATIVE + 'macos_system_bash',
-           'test_themes.ItermScriptEnvironment.test_uv_sdk_setup_and_guarded_offline_reuse'}
+           'test_themes.ItermScriptEnvironment.test_uv_sdk_setup_and_guarded_offline_reuse',
+           'test_themes.ItermScriptEnvironment.test_uv_sdk_setup_with_user_preference'}
     ubuntu = {NATIVE + 'ubuntu_user', NATIVE + 'ubuntu_system_in_disposable_container'}
     optional = {NATIVE + 'synology_tools', NATIVE_MISE_GLOBAL, NATIVE_MISE_MAC}
     if system == 'Darwin':

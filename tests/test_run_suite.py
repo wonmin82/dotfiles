@@ -37,6 +37,16 @@ class RunnerPolicy(unittest.TestCase):
                     with patch.object(run_suite, 'RUNTIME_GROUPS', partial), self.assertRaises(AssertionError):
                         check()
 
+    def test_iterm_sdk_cases_are_mandatory_only_on_macos(self):
+        mac_required, mac_allowed = run_suite.ci_groups('Darwin')
+        linux_required, linux_allowed = run_suite.ci_groups('Linux')
+        for name in ('test_uv_sdk_setup_and_guarded_offline_reuse', 'test_uv_sdk_setup_with_user_preference'):
+            case = f'test_themes.ItermScriptEnvironment.{name}'
+            self.assertIn(case, mac_required)
+            self.assertNotIn(case, mac_allowed)
+            self.assertNotIn(case, linux_required)
+            self.assertIn(case, linux_allowed)
+
     def test_only_verified_native_shell_pid_can_differ(self):
         from benchmark_zsh import comparable_trace
 
