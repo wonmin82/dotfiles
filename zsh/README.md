@@ -926,6 +926,13 @@ such as `uv tool dir --bin`, `uv tool list`, `bun pm bin -g`, `npm prefix -g`
 and `python3 -m pip config debug` can initialize state or display private values.
 Run them deliberately and redact their output before sharing.
 
+For each verified CLI, compare the active command with same-file aliases,
+shadowed commands, dangling links and entries missing from PATH. A shell alias
+can take precedence even when the package link is intact. A current mise Node
+installation can identify a standard npm link without implying an npm version.
+Automatic probes skip commands resolving into node_modules, including links
+from custom global bins. Manual shell lookup keeps its normal order.
+
 The normal uv tool store is `~/.local/share/uv/tools`. Check `UV_TOOL_DIR` and
 `XDG_DATA_HOME`. Executable destination precedence is `UV_TOOL_BIN_DIR`,
 `XDG_BIN_HOME`, the sibling `bin` of `XDG_DATA_HOME`, then `~/.local/bin`.
@@ -974,7 +981,15 @@ Updates require the verified account HOME and a verified standalone installation
 mise installation. Shims, shell overrides, stale snapshots, unverifiable paths,
 project folders, redirected stores, missing parsers and mixed bins can block
 updates. Keep storage, settings and caches in protected directories under HOME.
-The supervisor uses a private working directory at `/` and a system PATH. All
+Each manager runs from / with a system PATH. The supervisor retains the
+original directory for provider checks. A targeted absence is FAIL, an
+aggregate absence is SKIP. Two verified empty stores can share an empty bin.
+A nonempty uv receipt needs structured requirements naming the tool. Only
+the verified XDG data sibling form of ../bin is accepted. Use an absolute uv
+cache path, since a leading ~/ in uv.toml can be relative to the working
+directory. Bun can expand ~/ in its configuration. Dependency hard links
+must match the corresponding protected Bun cache inode and relative path.
+Unrecognized cache layouts and extra links block updates. All
 forms share `~/.local/state/dotfiles/update-tools.lock`. Check for a running
 operation before inspecting an abandoned lock, its owner and contents. Leave
 foreign or replaced locks alone.

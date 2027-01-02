@@ -52,8 +52,8 @@ function __dotfiles_bun_package()
 			   $real == */node_modules/* ]] && return 0
 		fi
 	done
-	[[ $real == */install/global/node_modules/* ||
-	   $real == "${BUN_INSTALL_GLOBAL_DIR:-$HOME/.local/share/bun/install/global}"/node_modules/* ]]
+	# A custom bunfig can move both directories. No config parsing at startup.
+	[[ $real == */node_modules/* ]]
 }
 
 function __dotfiles_auto_tool()

@@ -16,7 +16,7 @@ function __dotfiles_homebrew_matches()
     repository=${brew:A:h:h}
     cellar=$prefix/Cellar
     [[ ! -d $repository/Cellar ]] || cellar=$repository/Cellar
-    [[ ${commands[brew]-} -ef $brew && ${HOMEBREW_PREFIX-} == "$prefix" &&
+    [[ ${brew:A} != */node_modules/* && ${commands[brew]-} -ef $brew && ${HOMEBREW_PREFIX-} == "$prefix" &&
        ${HOMEBREW_CELLAR-} == "$cellar" && ${HOMEBREW_REPOSITORY-} == /* &&
        $HOMEBREW_REPOSITORY -ef $repository ]]
 }
@@ -38,7 +38,7 @@ function __dotfiles_homebrew_matches()
     original_path=("${path[@]}") original_fpath=("${fpath[@]}")
     for prefix in "${prefixes[@]}"; do
         bin=$prefix/bin sbin=$prefix/sbin brew=$prefix/bin/brew
-        [[ -f $brew && -x $brew ]] || continue
+        [[ -f $brew && -x $brew && ${brew:A} != */node_modules/* ]] || continue
         if (( ${+_dotfiles_path_override} )); then
             # An explicit PATH selects the installation and stays unchanged.
             [[ ${commands[brew]-} -ef $brew ]] || continue

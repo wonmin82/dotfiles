@@ -621,6 +621,14 @@ It is not a system-wide trace of all descendants or arbitrary shell syntax.
 | T19 | Report actual host and available native tests separately from simulated platform checks and hosted CI. |
 | T20 | `test_bun_tab_in_private_terminal` checks generation and direct queries using a private tmux PTY. Compare identical isolated baseline and candidate shells with and without Bun, separating startup, first prompt, project changes and first and repeated Tab. Use the revision benchmark only on a clean candidate with a different baseline. |
 
-The new runtime tests use disposable homes, fixture account lookup, explicit
+The package regressions include dual Brewfile overrides, npm user settings,
+dangling links to future destinations and regular npm prefix links. They
+exercise uv requirements, XDG receipt paths, cache overrides, real filesystem
+hard links to synthetic registry and tarball cache entries, command shadowing
+and live mise signatures with and without shims. Keep invalid receipts behind
+recording doubles. Check both link counts and inode identity before treating
+a native Bun run as hard-link coverage.
+
+The runtime tests use disposable homes, fixture account lookup, explicit
 PATH entries and local command logs. No live registry or actual package upgrade
 is needed. Do not use a personal HOME for the update or recovery cases.

@@ -1,6 +1,7 @@
 """Issue #81. Exercise only disposable package stores and manager doubles."""
 
 import json
+import os
 import shlex
 import shutil
 import sys
@@ -55,7 +56,7 @@ case "${0##*/}:${MODE-}" in
     uv:partial) exit 7 ;;
     bun:partial-bun) exit 9 ;;
     uv:break) echo script > "$UV_TOOL_BIN_DIR/alien" ;;
-    uv:replace) mv "$HOME/.bun/bin/bun" "$HOME/old"; cp "$HOME/old" "$HOME/.bun/bin/bun" ;;
+    uv:replace) target=${TEST_BUN:-$HOME/.bun/bin/bun}; mv "$target" "$HOME/old"; cp "$HOME/old" "$target" ;;
     uv:lock) mv "$lock" "$HOME/old-lock"; mkdir "$lock" ;;
     uv:residue) touch "$lock/residue" ;;
     uv:term) kill -TERM "$PPID"; sleep 0.05; [[ -d $lock ]] ;;
@@ -84,20 +85,21 @@ esac
             target = self.receipt.parent / 'bin' / name
             self.write_executable(target, 'exit 91')
             (self.uv_bin / name).symlink_to(target)
-            entries.append(f'{{name="{name}", install-path="{self.uv_bin / name}"}}')
-        self.receipt.write_text('[tool]\nentrypoints = [' + ','.join(entries) + ']\n')
+            entries.append(f'{{name="{name}", install-path="{self.uv_bin / name}", from="ffsubsync"}}')
+        self.receipt.write_text('[tool]\nrequirements = [{name="ffsubsync"}]\nentrypoints = [' + ','.join(entries) + ']\n')
 
     def bun_package(self):
         self.manager(self.bun)
         self.bun_bin.mkdir(parents=True)
         target = self.global_dir / 'node_modules/other/bin.js'
         self.write_executable(target, 'exit 92')
-        (target.parent / 'package.json').write_text(json.dumps({'name': 'other', 'bin': {'ffs': 'bin.js'}}))
+        (target.parent / 'package.json').write_text(json.dumps({'name': 'other', 'version': '1.0.0', 'bin': {'ffs': 'bin.js'}}))
         (self.global_dir / 'package.json').write_text(json.dumps({'dependencies': {'other': '1'}}))
         (self.bun_bin / 'ffs').symlink_to(target)
 
     def invoke(self, script, code=0):
-        return self.startup_shell(self.start + script, code=code)
+        flags = '-dfic' if 'TEST_MISE_ROOT' in self.env else '-dfc'
+        return self.startup_shell(self.start + script, code=code, flags=flags)
 
     def check(self, mode, expected, calls, code, args=''):
         self.env['MODE'] = mode
@@ -124,7 +126,9 @@ exit $ret
             self.invoke(command + ' --latest', 2)
             self.invoke(command + ' uv bun', 2)
         self.check('', ['uv: SKIP', 'bun: SKIP'], [], 0)
-        self.check('', ['uv: SKIP'], [], 1, 'uv')
+        for name in ('uv', 'bun'):
+            result = self.check('', [f'{name}: FAIL'], [], 1, name)
+            self.assertIn('not installed', result.stderr)
         self.assertFalse(self.package_lock.parent.exists())
         self.manager(self.uv)
         self.check('', ['uv: EMPTY', 'bun: SKIP'], [], 0)
@@ -382,3 +386,224 @@ __dotfiles_bun_complete
 [[ $_comps[bun] == mine ]]
 ''', flags='-dfic')
             self.assertEqual(self.calls.read_text(), 'gen\n')
+
+    def test_uv_receipt_requirements_and_cache(self):
+        """PR82-R01/R07. Never let an invalid receipt reach a real upgrade."""
+        self.uv_package()
+        self.bun_package()
+        interpreter = self.receipt.parent / 'bin/python'
+        interpreter.symlink_to(sys.executable)
+        original = self.receipt.read_text()
+        for requirements in ('', 'requirements=[]', 'requirements="ffsubsync"',
+                             'requirements=[{name="ffsubsync-extra"}]', 'requirements=[{}]',
+                             'requirements=[{name="ffsubsync"}, {name=2}]'):
+            with self.subTest(requirements=requirements):
+                self.receipt.write_text(original.replace(original.splitlines()[1], requirements))
+                before = snapshot_tree(self.tools), snapshot_tree(self.uv_bin)
+                self.check('', ['uv: FAIL', 'bun: NOT RUN'], [], 1)
+                self.check('', ['uv: FAIL'], [], 1, 'uv')
+                report = self.invoke('show-package-status').stdout
+                self.assertRegex(report, 'uv resolution=.*inventory=unknown')
+                self.assertRegex(report, 'bun resolution=.*inventory=installed')
+                self.assertEqual(before, (snapshot_tree(self.tools), snapshot_tree(self.uv_bin)))
+        self.receipt.write_text(original.replace('name="ffsubsync"}]', 'name="FFSUBSYNC"}, {name="extra"}]'))
+        self.check('', ['uv: OK'], ['uv'], 0, 'uv')
+        config = self.home / '.config/uv/uv.toml'
+        config.write_text('cache-dir = "~/my uv"\n')
+        self.check('', ['uv: FAIL', 'bun: NOT RUN'], [], 1)
+        self.assertFalse((self.home / 'my uv').exists())
+        self.env['UV_CACHE_DIR'] = str(self.home / 'safe cache')
+        self.check('', ['uv: OK', 'bun: OK'], ['uv', 'bun'], 0)
+
+    def test_bun_cache_hardlinks(self):
+        """PR82-R04. Require the corresponding cache file, not just two links."""
+        self.bun_package()
+        self.check('', ['bun: OK'], ['bun'], 0, 'bun')
+        installed = self.global_dir / 'node_modules/other'
+        cache = self.home / '.cache/bun/other@1.0.0'
+        cache.mkdir(parents=True)
+        for name in ('package.json', 'bin.js'):
+            source, cached = installed / name, cache / name
+            os.link(source, cached)
+            self.assertTrue(source.samefile(cached))
+            self.assertEqual(source.stat().st_nlink, 2)
+        self.assertRegex(self.invoke('show-package-status').stdout, 'bun resolution=.*inventory=installed')
+        self.check('', ['bun: OK'], ['bun'], 0, 'bun')
+        cache.chmod(0o777)
+        self.check('', ['bun: FAIL'], [], 1, 'bun')
+        cache.chmod(0o755)
+        (cache / 'bin.js').rename(self.home / 'unrelated')
+        self.check('', ['bun: FAIL'], [], 1, 'bun')
+        (self.home / 'unrelated').rename(cache / 'bin.js')
+        cache = cache.rename(cache.parent / '@T@abc125@@@1')
+        self.check('', ['bun: FAIL'], [], 1, 'bun')
+        (self.global_dir / 'package.json').write_text(json.dumps({'dependencies': {'other': 'file:other.tgz'}}))
+        self.check('', ['bun: OK'], ['bun'], 0, 'bun')
+        os.link(self.global_dir / 'package.json', cache / 'manifest')
+        self.check('', ['bun: FAIL'], [], 1, 'bun')
+
+    def test_empty_shared_bin(self):
+        """PR82-R11. Shared empty bins do not authorize overlapping writes."""
+        self.manager(self.uv)
+        self.manager(self.bun)
+        self.uv_bin.mkdir()
+        self.env['BUN_INSTALL_BIN'] = str(self.uv_bin)
+        self.check('', ['uv: EMPTY', 'bun: EMPTY'], [], 0)
+        self.assertFalse(self.tools.exists())
+        self.assertFalse(self.global_dir.exists())
+        self.uv_bin.chmod(0o777)
+        self.check('', ['uv: FAIL', 'bun: FAIL'], [], 1)
+        self.uv_bin.chmod(0o755)
+        orphan = self.uv_bin / 'orphan'
+        orphan.symlink_to(self.global_dir / 'node_modules/missing')
+        self.check('', ['uv: EMPTY', 'bun: FAIL'], [], 1)
+        orphan.unlink()
+        self.uv_package()
+        self.check('', ['uv: NOT RUN', 'bun: FAIL'], [], 1)
+
+    def test_cli_resolution_and_mixed_bin_diagnostics(self):
+        """PR82-R09. Report the actual active file for each competing command."""
+        self.uv_package()
+        self.bun_package()
+        aliases = self.home / 'aliases'
+        aliases.mkdir()
+        (aliases / 'ffs').symlink_to(self.uv_bin / 'ffs')
+        (aliases / 'subsync').symlink_to('gone')
+        self.env.update(ALIASES=str(aliases), BUN_LINKS=str(self.bun_bin))
+        before = snapshot_tree(self.root)
+        for first, second, active in (('UV_TOOL_BIN_DIR', 'BUN_LINKS', '~/tool bin/ffs'),
+                                      ('BUN_LINKS', 'UV_TOOL_BIN_DIR', '~/.local/share/bun/bin/ffs')):
+            report = self.invoke(f'path=("${first}" "${second}" "$ALIASES" $path); show-package-status').stdout
+            self.assertIn(f'ffs active={active}', report)
+            self.assertIn('shadowed=', report)
+            self.assertIn('dangling=~/aliases/subsync', report)
+            self.assertIn('conflict=ffs', report)
+        report = self.invoke('path=("$ALIASES" "$UV_TOOL_BIN_DIR" "${(@)path:#$BUN_LINKS}"); show-package-status').stdout
+        self.assertIn('alias=~/tool bin/ffs', report)
+        self.assertIn('off-PATH=~/.local/share/bun/bin/ffs', report)
+        report = self.invoke('alias ffs="echo private"; show-package-status').stdout
+        self.assertIn('ffs active=alias', report)
+        self.assertNotIn('private', report)
+        self.assertEqual(before, snapshot_tree(self.root))
+        self.assertFalse(self.calls.exists())
+        (self.uv_bin / 'mine').touch()
+        before = snapshot_tree(self.root)
+        report = self.invoke('show-package-status').stdout
+        self.assertEqual(before, snapshot_tree(self.root))
+        for output in (report, self.check('', ['uv: FAIL'], [], 1, 'uv').stderr):
+            self.assertIn('~/tool bin/mine', output)
+            self.assertIn('mixed bin', output)
+        (self.uv_bin / 'mine').rename(self.uv_bin / 'token=private\n')
+        self.assertNotIn('private', self.invoke('show-package-status').stdout)
+        self.assertNotIn('private', self.check('', ['uv: FAIL'], [], 1, 'uv').stderr)
+
+    def test_custom_bun_links_are_never_automatic_providers(self):
+        """PR82-R02. Resolve custom Bun links without changing manual lookup."""
+        custom = self.home / 'mybin'
+        custom.mkdir()
+        package = self.home / 'my-global/node_modules/dpm-demo'
+        self.write_executable(package / 'cli.js', 'echo unsafe >> "$HOME/calls"')
+        (package / 'package.json').write_text('{"name":"dpm-demo"}')
+        (self.home / '.bunfig.toml').write_text('[install]\nglobalDir="~/my-global"\nglobalBinDir="~/mybin"\n')
+        names = ('brew', 'mise', 'uv', 'uvx', 'bun', 'jq', 'python3')
+        for name in names:
+            (custom / name).symlink_to('../my-global/node_modules/dpm-demo/cli.js')
+        (self.uv.parent / 'python3').unlink()
+        self.isolate_startup()
+        self.startup_shell('''
+source "$HOME/.zshenv"
+path=("$HOME/mybin" $path)
+source "$ZDOTDIR/.zshrc" || exit 90
+for hook in $precmd_functions; do "$hook"; done
+update-packages || exit 91
+for name in brew mise uv uvx bun jq python3; do
+    [[ $commands[$name] == "$HOME/mybin/$name" ]] || exit 92
+    ! __dotfiles_auto_tool "$name" || exit 93
+done
+''', flags='-dfic')
+        self.assertFalse(self.calls.exists())
+        for name in names:
+            self.write_executable(self.home / 'wrappers' / name, 'exit 0')
+        self.invoke('''
+path=("$HOME/mybin" "$HOME/wrappers" $path)
+for name in brew mise uv uvx bun jq python3; do
+    __dotfiles_auto_tool "$name" && [[ $REPLY == "$HOME/wrappers/$name" ]] || exit 94
+done
+''')
+        self.assertFalse(self.calls.exists())
+
+    def mise_install(self, name):
+        root = self.home / '.local/share/mise/installs' / name / '1.0'
+        (root / 'bin').mkdir(parents=True)
+        metadata = {name: [dict(version='1.0', install_path=str(root), active=True,
+                                installed=True, requested_version='1.0')]}
+        self.write_executable(self.home / 'test-mise/mise',
+                              'echo ' + shlex.quote(json.dumps(metadata)))
+        self.env['TEST_MISE_ROOT'] = str(root)
+        self.start += r'''
+source "$ZDOTDIR/runtime/integrations/mise.zsh"
+path=("$TEST_MISE_ROOT/bin" "$HOME/.cargo/bin" $path)
+[[ -z ${WITH_SHIMS-} ]] || path+=("$HOME/.local/share/mise/shims")
+_dotfiles_mise[exe]=$HOME/test-mise/mise
+__dotfiles_mise_discover || exit 75
+__dotfiles_mise_identity "$_dotfiles_mise[exe]" || exit 76
+id=$REPLY
+__dotfiles_mise_signature base
+_dotfiles_mise[good]=$REPLY$'\0'$id
+chpwd() { exit 96 }
+'''
+        return root
+
+    def test_mise_bun_after_uv(self):
+        '''PR82-R05. Keep the live discovery signature even with shims on PATH.'''
+        self.uv_package()
+        self.bun_package()
+        target = self.mise_install('bun') / 'bin/bun'
+        self.bun.rename(target)
+        self.env['TEST_BUN'] = str(target)
+        self.check('', ['uv: OK', 'bun: OK'], ['uv', 'bun'], 0)
+        self.env['WITH_SHIMS'] = 'yes'
+        self.check('', ['uv: OK', 'bun: OK'], ['uv', 'bun'], 0)
+        self.check('replace', ['uv: OK', 'bun: FAIL'], ['uv'], 1)
+        self.check('lock', ['uv: OK', 'bun: NOT RUN'], ['uv'], 1)
+
+    def test_xdg_uv_generated_destination(self):
+        '''PR82-R06. Only uv's verified data sibling spelling is equivalent.'''
+        self.uv_package()
+        self.uv.rename(self.mise_install('uv') / 'bin/uv')
+        parser = self.home / '.cargo/bin/python3'
+        parser.parent.mkdir(parents=True, exist_ok=True)
+        (self.uv.parent / 'python3').rename(parser)
+        self.env.pop('UV_TOOL_BIN_DIR')
+        self.env.pop('XDG_BIN_HOME', None)
+        data = self.home / '.local/share'
+        self.env['XDG_DATA_HOME'] = str(data)
+        for link in self.uv_bin.iterdir():
+            link.rename(self.uv.parent / link.name)
+        receipt = self.receipt.read_text().replace(str(self.uv_bin), f'{data}/../bin')
+        self.receipt.write_text(receipt)
+        self.check('', ['uv: OK'], ['uv'], 0, 'uv')
+        self.receipt.write_text(receipt.replace('share/../bin', 'share/uv/../../bin'))
+        self.check('', ['uv: FAIL'], [], 1, 'uv')
+        self.receipt.write_text(receipt)
+        (self.uv.parent / 'mine').touch()
+        self.check('', ['uv: FAIL'], [], 1, 'uv')
+
+    def test_mise_node_npm_link(self):
+        '''PR82-R13. The Node version is not the npm version.'''
+        root = self.mise_install('node')
+        self.write_executable(root / 'bin/node', 'exit 94')
+        cli = 'lib/node_modules/npm/bin/npm-cli.js'
+        self.write_executable(root / cli, 'echo npm >> "$HOME/calls"')
+        npm = root / 'bin/npm'
+        npm.symlink_to('../' + cli)
+        self.assertRegex(self.invoke('show-package-status').stdout,
+                         'npm resolution=.*provider=mise version=unknown')
+        self.assertNotRegex(self.invoke('path+=("$HOME"); show-package-status').stdout,
+                            'npm resolution=.*provider=mise')
+        npm.unlink()
+        npm.symlink_to(root.parent / '2.0' / cli)
+        self.assertNotRegex(self.invoke('show-package-status').stdout, 'npm resolution=.*provider=mise')
+        self.write_executable(npm.readlink(), 'echo npm >> "$HOME/calls"')
+        self.assertNotRegex(self.invoke('show-package-status').stdout, 'npm resolution=.*provider=mise')
+        self.assertFalse(self.calls.exists())

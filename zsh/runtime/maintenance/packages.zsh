@@ -11,6 +11,42 @@ function __dotfiles_package_display()
 	fi
 }
 
+function __dotfiles_package_command_status()
+{
+	local dir file first='' label REPLY found=0
+	if (( $+aliases[$1] || $+galiases[$1] )); then
+		extra+=" active=alias"
+		first=alias
+	elif (( $+functions[$1] || $+builtins[$1] )); then
+		extra+=" active=shell"
+		first=shell
+	fi
+	for dir in "${search[@]}"; do
+		file=${dir:-.}/$1
+		[[ -L $file || ( -f $file && -x $file ) ]] || continue
+		__dotfiles_package_display "$file"
+		label=$REPLY
+		if [[ ! -e $file ]]; then
+			extra+=" dangling=$label"
+			continue
+		fi
+		[[ -f $file && -x $file ]] || continue
+		[[ $file != "$bin/$1" ]] || found=1
+		if [[ -z $first ]]; then
+			first=$file
+			extra+=" active=$label"
+		elif [[ $first != (alias|shell) && $file -ef $first ]]; then
+			extra+=" alias=$label"
+		else
+			extra+=" shadowed=$label"
+		fi
+	done
+	if (( ! found )); then
+		__dotfiles_package_display "$bin/$1"
+		extra+=" off-PATH=$REPLY"
+	fi
+}
+
 function __dotfiles_package_status()
 {
 	local name dir active provider identity version setting state kind extra first candidate label alternate
@@ -30,7 +66,7 @@ function __dotfiles_package_status()
 			label=$REPLY
 			if [[ -z $first ]]; then
 				first=$candidate active=$label kind=external
-				__dotfiles_tool_provider "$name" "$candidate" || :
+				__dotfiles_tool_provider "$name" "$candidate" status || :
 				[[ $provider != unknown || $candidate != (/usr/bin|/bin)/* ]] || provider=system
 				[[ $version == [a-zA-Z0-9_.+-]## ]] || version=unknown
 			elif [[ $first -ef $candidate ]]; then
@@ -38,7 +74,7 @@ function __dotfiles_package_status()
 			else
 				() {
 					local provider version identity
-					__dotfiles_tool_provider "$name" "$candidate" || :
+					__dotfiles_tool_provider "$name" "$candidate" status || :
 					extra+=" shadowed=$label($provider)"
 				}
 			fi
@@ -93,6 +129,7 @@ function __dotfiles_package_status()
 					extra+=" $owners[$candidate]/$candidate"
 					[[ -z ${seen[$candidate]-} ]] || extra+=" conflict=$candidate"
 					seen[$candidate]=$name
+					__dotfiles_package_command_status "$candidate"
 				done
 				__dotfiles_package_display "$bin"
 				extra+=" bin=$REPLY"
@@ -184,6 +221,11 @@ function __dotfiles_package_preflight()
 				destinations=(store "$store" bin "$bin" cache "$cache")
 			else
 				for key in "${(@v)destinations}"; do
+					if [[ $results[uv] == EMPTY && $results[bun] == EMPTY &&
+						  $key == "$destinations[bin]" && $bin == "$key" ]]; then
+						local -a contents=("$bin"/*(ND))
+						(( $#contents )) || continue
+					fi
 					if [[ $bin/ == "$key/"* || $key/ == "$bin/"* ||
 						  $store/ == "$key/"* || $key/ == "$store/"* ||
 						  $cache/ == "$key/"* || $key/ == "$cache/"* ]]; then
@@ -221,11 +263,13 @@ function __dotfiles_package_run()
 		else
 			args=(update --global --no-env-file)
 		fi
-		builtin cd -q / || return 1
 		# Keep the supervisor alive. Zsh defers traps while it waits for
 		# this synchronous child, including when the child is interrupted.
 		rc=0
-		PATH=/usr/bin:/bin MISE_AUTO_INSTALL=false command "$selected" "${args[@]}" || rc=$?
+		(
+			builtin cd -q / || exit 1
+			PATH=/usr/bin:/bin MISE_AUTO_INSTALL=false exec "$selected" "${args[@]}"
+		) || rc=$?
 		if ! __dotfiles_package_inventory "$name" || (( ! count )) || [[ $layout != "$layouts[$name]" ]]; then
 			(( rc )) || rc=1
 		else
@@ -261,7 +305,12 @@ function __dotfiles_update_tools()
 		fi
 		executables[$name]=$selected needed=1
 	done
-	if (( ! needed )); then (( $#scope == 2 )); return; fi
+	if (( ! needed )); then
+		(( $#scope == 2 )) && return 0
+		results[$name]=FAIL
+		print -ru2 -- "update-tools: $name is not installed on PATH."
+		return 1
+	fi
 	[[ -s $runtime/maintenance/lock.zsh ]] && builtin source "$runtime/maintenance/lock.zsh" &&
 		zmodload -F zsh/system b:sysopen || return 1
 	if ! __dotfiles_mise_account || ! __dotfiles_cache_directory "$HOME" ||

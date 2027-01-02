@@ -156,14 +156,16 @@ function __dotfiles_tool_provider()
 	setopt extendedglob
 	local name=$1 exe=$2 REPLY mise_file record prefix version_id
 	local -a fields
+	local -i npm_link=0
+	[[ $name == npm && ${3-} == status && -L $exe ]] && npm_link=1
 	provider=unknown version=unknown identity=''
 	(( $+functions[__dotfiles_mise_identity] && $+functions[__dotfiles_mise_trusted] &&
 	   $+functions[__dotfiles_bun_package] )) || return 1
 	[[ $exe == /* && $exe != */shims/* ]] &&
-		{ [[ $exe == "$HOME/.local/bin/uv" && ! -L $exe ]] || ! __dotfiles_bun_package "$exe"; } &&
+		{ (( npm_link )) || [[ $exe == "$HOME/.local/bin/uv" && ! -L $exe ]] || ! __dotfiles_bun_package "$exe"; } &&
 		__dotfiles_mise_identity "$exe" resolve || return 1
 	identity=$REPLY
-	[[ $mise_file != */(node_modules|shims)/* &&
+	[[ $mise_file != */shims/* && ( $npm_link == 1 || $mise_file != */node_modules/* ) &&
 	   ( $name == mise || -z ${_dotfiles_mise+x} || ! $exe -ef $_dotfiles_mise[exe] ) ]] || return 1
 	# Script entry points such as npm can have a different resolved basename.
 	[[ $name != (uv|bun|mise) || ${mise_file:t} == "$name" ]] || return 1
@@ -194,6 +196,12 @@ function __dotfiles_tool_provider()
 		if [[ ( $fields[2] == "$name" || ${fields[2]}:$name == (node:npm|python:pip|python:python3|rust:rustc) ) &&
 			  $fields[6] == PATH && ${fields[4]:A} == "$fields[5]" &&
 			  $mise_file == "$fields[5]"/* && $exe == "$fields[4]"/* ]]; then
+			if [[ $name == npm ]]; then
+				(( npm_link )) && [[ $fields[2] == node && $exe == "$fields[4]/bin/npm" &&
+					$mise_file == "$fields[5]/lib/node_modules/npm/bin/npm-cli.js" ]] || continue
+				provider=mise
+				return 0
+			fi
 			provider=mise version=$fields[3]
 			return 0
 		fi

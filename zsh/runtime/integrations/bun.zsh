@@ -5,13 +5,13 @@
 
 function __dotfiles_bun_direct()
 {
-	local exe provider version identity script
+	local exe REPLY provider version identity script
 	local definition='(^|[[:space:]])(function[[:space:]]+_bun([[:space:]]|[(])|_bun[[:space:]]*[(][[:space:]]*[)])'
 	[[ ${_comps[bun]-} == __dotfiles_bun_complete ]] || return 1
 	local -x SHELL=zsh MISE_AUTO_INSTALL=false MISE_OFFLINE=true
 	(( ! $+aliases[bun] && ! $+galiases[bun] && ! $+functions[bun] )) || return 1
-	exe=$(builtin whence -p bun) || return 1
-	[[ $exe == "${commands[bun]-}" ]] || return 1
+	(( $+functions[__dotfiles_auto_tool] )) && __dotfiles_auto_tool bun || return 1
+	exe=$REPLY
 	if [[ -z ${_dotfiles_bun_id-} ]]; then
 		(( ! $+functions[_bun] && ! $+functions[__dotfiles_bun_load] && ! ${+_dotfiles_bun_attempted} )) || return 1
 		typeset -g _dotfiles_bun_attempted=1
@@ -27,6 +27,7 @@ function __dotfiles_bun_direct()
 		# local to the loader, including a generated registration for bun.
 		() {
 			setopt localoptions noaliases
+			local PATH=${exe:h}:$PATH
 			local -A _comps=("${(@kv)_comps}")
 			functions[__dotfiles_bun_load]=$script
 			(( $+functions[__dotfiles_bun_load] )) || return 1
@@ -52,6 +53,7 @@ function __dotfiles_bun_direct()
 	valid=1
 	local FUNCNEST=$(( $#funcstack + 64 ))
 	local -A _comps=("${(@kv)_comps}")
+	local PATH=${exe:h}:$PATH
 	_bun "$@"
 }
 

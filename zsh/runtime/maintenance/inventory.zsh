@@ -29,7 +29,7 @@ function __dotfiles_read_metadata()
 	local parser filter output
 	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true
 	if __dotfiles_package_parser python3 && [[ -f $runtime/maintenance/metadata.py ]]; then
-		output=$(command "$parser" -I -S -B "$runtime/maintenance/metadata.py" "$1" 2>/dev/null < "$2") || return 1
+		output=$(command "$parser" -I -S -B "$runtime/maintenance/metadata.py" "$1" "${2:h:t}" 2>/dev/null < "$2") || return 1
 		reply=("${(@f)output}")
 		[[ -n $output ]] || reply=()
 		return 0
@@ -37,10 +37,13 @@ function __dotfiles_read_metadata()
 	case $1 in
 		(dependencies) filter='if (.devDependencies or .optionalDependencies or .peerDependencies) then error("unsupported") end |
 			if has("dependencies") then .dependencies else {} end |
-			if type!="object" then error("invalid") end | to_entries[] | (.value | field) as $v | .key | field' ;;
-		(bin) filter='.name as $p | if has("bin") then .bin else {} end |
+			if type!="object" then error("invalid") end | to_entries[] | (.value | field) as $v |
+			(.key|field) + "\t" + (if ($v|endswith(".tgz") or endswith(".tar.gz")) then "archive" else "registry" end)' ;;
+		(bin) filter='((if has("name") then .name else "-" end | field) + "\t" +
+			(if has("version") then .version else "-" end | field)),
+			(.name as $p | if has("bin") then .bin else {} end |
 			if type=="string" then {($p|split("/")|last):.} elif type=="object" then . else error("invalid") end |
-			to_entries[] | (.key|field) + "\t" + (.value|field)' ;;
+			to_entries[] | (.key|field) + "\t" + (.value|field))' ;;
 		(*) return 1 ;;
 	esac
 	__dotfiles_package_parser jq || return 1
@@ -149,7 +152,7 @@ function __dotfiles_package_settings()
 	fi
 	layout=$snapshot
 	for item in store bin cache; do
-		if [[ ${(P)item} == '~/'* ]]; then
+		if [[ $1 == bun && ${(P)item} == '~/'* ]]; then
 			printf -v "$item" '%s' "$HOME/${${(P)item}#\~/}"
 		fi
 		layout+=$'\n'"${(P)item}"
@@ -163,8 +166,13 @@ function __dotfiles_package_claim()
 {
 	local owner=$1 name=$2 target=$3 link=$bin/$2 REPLY
 	local -A info
-	[[ $name == [a-zA-Z0-9_@][a-zA-Z0-9_.+@-]# && -z ${owners[$name]-} &&
-	   -L $link && -f $target && -x $target && ${link:A} == "${target:A}" &&
+	[[ $name == [a-zA-Z0-9_@][a-zA-Z0-9_.+@-]# && -z ${owners[$name]-} ]] || return 1
+	if [[ -L $link && ! -e $link ]]; then
+		__dotfiles_package_display "$link"
+		conflict="dangling=$REPLY, inspect package links"
+		return 1
+	fi
+	[[ -L $link && -f $target && -x $target && ${link:A} == "${target:A}" &&
 	   ${target:A} == "${store:A}"/* ]] || return 1
 	builtin zstat -L -H info -- "$link" 2>/dev/null && (( info[uid] == EUID )) &&
 		__dotfiles_package_stamp "$link" || return 1
@@ -175,6 +183,7 @@ function __dotfiles_package_claim()
 function __dotfiles_uv_inventory()
 {
 	local dir receipt row name destination
+	local -i invalid=0
 	local -a reply
 	for dir in "$store"/*(ND); do
 		case ${dir:t} in
@@ -192,22 +201,106 @@ function __dotfiles_uv_inventory()
 		esac
 		[[ ${dir:t} == [a-zA-Z0-9][a-zA-Z0-9._-]# ]] || return 1
 		receipt=$dir/uv-receipt.toml
-		__dotfiles_package_path "$receipt" required || return 1
+		if ! __dotfiles_package_path "$receipt" required || ! __dotfiles_metadata receipt "$receipt" || (( ! $#reply )); then
+			[[ $1 == status ]] || return 1
+			invalid=1
+			continue
+		fi
 		(( ++count ))
-		__dotfiles_metadata receipt "$receipt" && (( $#reply )) || return 1
 		for row in "${reply[@]}"; do
 			name=${row%%$'\t'*} destination=${row#*$'\t'}
-			[[ $destination == "$bin/$name" ]] &&
-				__dotfiles_package_path "$dir/bin/$name" required &&
-				__dotfiles_package_claim "${dir:t}" "$name" "$dir/bin/$name" || return 1
+			if [[ $destination != "$bin/$name" ]]; then
+				# uv retains this literal sibling path when XDG_DATA_HOME is explicit.
+				[[ -n ${XDG_DATA_HOME-} && -z ${UV_TOOL_BIN_DIR+x}${XDG_BIN_HOME+x} &&
+				   $destination == "$XDG_DATA_HOME/../bin/$name" && -d $XDG_DATA_HOME &&
+				   $XDG_DATA_HOME/../bin -ef $bin && -L $destination && $destination -ef "$bin/$name" ]] ||
+					{ invalid=1; continue; }
+			fi
+			__dotfiles_package_path "$dir/bin/$name" required &&
+				__dotfiles_package_claim "${dir:t}" "$name" "$dir/bin/$name" || invalid=1
 		done
+	done
+	return $invalid
+}
+
+# Bun names local tarball directories by URL hash. Index only their
+# manifests, once per inventory, and require the installed manifest inode.
+function __dotfiles_bun_archive_cache()
+{
+	local entry key REPLY
+	local -A stat
+	if (( ! indexed )); then
+		indexed=1
+		for entry in "$cache"/@T@[0-9a-f]##(|@@@1)(N/); do
+			__dotfiles_cache_directory "$entry" &&
+				builtin zstat -L -H stat -- "$entry/package.json" 2>/dev/null || continue
+			archives[$stat[device]:$stat[inode]]=$entry
+		done
+	fi
+	builtin zstat -L -H stat -- "$directory/package.json" 2>/dev/null || return 1
+	key=$stat[device]:$stat[inode]
+	cache_root=${archives[$key]-}
+	[[ -n $cache_root && $cache_root/package.json -ef $directory/package.json ]]
+}
+
+# Only a dependency may share an inode with its exact cache counterpart.
+# The global manifest, locks, settings and receipts remain single-link files.
+function __dotfiles_bun_file()
+{
+	local file=$directory/$1 cached REPLY
+	local -A info
+	[[ $1 != /* && $1 != */ && $1 != *[[:cntrl:]:]* && /$1/ != */(\.\.|\.)/* ]] &&
+		__dotfiles_package_path "${file:h}" && [[ -r $file ]] &&
+		builtin zstat -L -H info -- "$file" 2>/dev/null || return 1
+	if (( info[nlink] == 1 )); then
+		__dotfiles_cache_object "$file" file || return 1
+	else
+		(( info[nlink] == 2 && info[uid] == EUID && !(info[mode] & 8#22) &&
+			(info[mode] & 8#170000) == 8#100000 )) || return 1
+		[[ $package == "$owner" && $release == [0-9][a-zA-Z0-9.+-]# ]] || return 1
+		if [[ -z $cache_root ]]; then
+			if [[ $source_kind == archive ]]; then
+				__dotfiles_bun_archive_cache || return 1
+			else
+				cache_root=$cache/$owner@$release
+				[[ -d $cache_root ]] || cache_root+=@@@1
+			fi
+		fi
+		cached=$cache_root/$1
+		__dotfiles_package_path "${cached:h}" && [[ ! -L $cached && $file -ef $cached ]] || return 1
+		snapshot+=$'\n'"cache $cached $info[device]:$info[inode]"
+	fi
+	__dotfiles_package_stamp "$file" || return 1
+	snapshot+=$'\n'"$file $REPLY"
+}
+
+function __dotfiles_bun_dependency()
+{
+	local directory row name relative package release cache_root=''
+	local -A info
+	local -a reply
+	directory=$store/node_modules/$owner
+	__dotfiles_package_path "$directory" &&
+		builtin zstat -L -H info -- "$directory/package.json" 2>/dev/null &&
+		(( info[uid] == EUID && !(info[mode] & 8#22) && (info[mode] & 8#170000) == 8#100000 &&
+		   info[nlink] <= 2 )) && __dotfiles_metadata bin "$directory/package.json" || return 1
+	package=${reply[1]%%$'\t'*} release=${reply[1]#*$'\t'}
+	shift reply
+	__dotfiles_bun_file package.json || return 1
+	for row in "${reply[@]}"; do
+		name=${row%%$'\t'*} relative=${row#*$'\t'}
+		relative=${relative#./}
+		__dotfiles_bun_file "$relative" &&
+			__dotfiles_package_claim "$owner" "$name" "$directory/$relative" || return 1
 	done
 }
 
 function __dotfiles_bun_inventory()
 {
-	local manifest=$store/package.json owner directory row name relative entry
+	local manifest=$store/package.json owner entry dependency source_kind
 	local -a reply dependencies
+	local -A archives
+	local -i indexed=0 invalid=0
 	for entry in "$store"/(bun.lock|bun.lockb|package-lock.json|bunfig.toml|.npmrc)(ND); do
 		__dotfiles_package_path "$entry" required || return 1
 	done
@@ -223,18 +316,15 @@ function __dotfiles_bun_inventory()
 		local -a installed=("$store"/node_modules/*(N))
 		(( ! $#installed )) || return 1
 	fi
-	for owner in "${dependencies[@]}"; do
+	for dependency in "${dependencies[@]}"; do
+		owner=${dependency%%$'\t'*} source_kind=${dependency#*$'\t'}
 		[[ $owner == (@[a-zA-Z0-9_-][a-zA-Z0-9_.-]#/|)[a-zA-Z0-9_-][a-zA-Z0-9_.-]# ]] || return 1
-		directory=$store/node_modules/$owner
-		__dotfiles_package_path "$directory/package.json" required &&
-			__dotfiles_metadata bin "$directory/package.json" || return 1
-		for row in "${reply[@]}"; do
-			name=${row%%$'\t'*} relative=${row#*$'\t'}
-			relative=${relative#./}
-			__dotfiles_package_path "$directory/$relative" required &&
-				__dotfiles_package_claim "$owner" "$name" "$directory/$relative" || return 1
-		done
+		if ! __dotfiles_bun_dependency; then
+			[[ $1 == status ]] || return 1
+			invalid=1
+		fi
 	done
+	return $invalid
 }
 
 function __dotfiles_package_inventory()
@@ -245,7 +335,10 @@ function __dotfiles_package_inventory()
 	count=0 owners=() snapshot='' conflict='' store='' bin='' cache='' config=''
 	__dotfiles_package_settings "$manager" || { conflict='unsafe or unknown settings or paths'; return 1; }
 	before=("$store"/*(ND) "$bin"/*(ND))
-	__dotfiles_${manager}_inventory || { conflict='unknown metadata, duplicate claim or invalid link'; return 1; }
+	__dotfiles_${manager}_inventory "${2-}" || {
+		[[ -n $conflict ]] || conflict='unknown metadata, duplicate claim or invalid link'
+		return 1
+	}
 	for entry in "$bin"/*(ND); do
 		[[ -z ${owners[${entry:t}]-} ]] || continue
 		if [[ -L $entry ]]; then
@@ -260,11 +353,15 @@ function __dotfiles_package_inventory()
 			fi
 		fi
 		if (( count )); then
-			conflict='mixed bin, preserve unrelated files and inspect ownership'
-			[[ ${2-} == status ]] || return 1
+			__dotfiles_package_display "$entry"
+			if [[ -z $conflict ]]; then
+				conflict="mixed bin, preserve unrelated files and inspect ownership: $REPLY"
+			else
+				conflict+=", $REPLY"
+			fi
 		fi
 	done
 	after=("$store"/*(ND) "$bin"/*(ND))
 	[[ "${(pj:\0:)before}" == "${(pj:\0:)after}" ]] || { conflict='inventory changed'; return 1; }
-	return 0
+	[[ -z $conflict || ${2-} == status ]]
 }

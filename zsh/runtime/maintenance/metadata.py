@@ -1,6 +1,7 @@
 """Read one package metadata file. Emit only validated fields for Zsh."""
 
 import json
+import re
 import sys
 
 
@@ -26,6 +27,12 @@ def unique(pairs):
     return result
 
 
+def package_name(value):
+    if not re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?', field(value)):
+        raise ValueError
+    return re.sub(r'[-_.]+', '-', value).lower()
+
+
 def records(kind, stream):
     if kind in ('dependencies', 'bin'):
         data = json.load(stream, object_pairs_hook=unique)
@@ -33,9 +40,10 @@ def records(kind, stream):
             if any(data.get(key) for key in ('devDependencies', 'optionalDependencies', 'peerDependencies')):
                 raise ValueError
             for name, request in data.get('dependencies', {}).items():
-                field(request)
-                yield field(name)
+                archive = field(request).endswith(('.tgz', '.tar.gz'))
+                yield field(name) + '\t' + ('archive' if archive else 'registry')
         else:
+            yield field(data.get('name', '-')) + '\t' + field(data.get('version', '-'))
             bins = data.get('bin', {})
             if isinstance(bins, str):
                 bins = {field(data['name']).split('/')[-1]: bins}
@@ -47,6 +55,23 @@ def records(kind, stream):
 
     data = tomllib.load(stream)
     if kind == 'receipt':
+        requirements = data['tool']['requirements']
+        if not isinstance(requirements, list) or not requirements:
+            raise ValueError
+        names = set()
+        for requirement in requirements:
+            names.add(package_name(requirement['name']))
+            for key in ('specifier', 'path', 'url', 'git', 'directory', 'marker', 'index'):
+                if key in requirement:
+                    field(requirement[key])
+            for key in ('extras', 'groups'):
+                values = requirement.get(key, [])
+                if not isinstance(values, list):
+                    raise ValueError
+                for value in values:
+                    package_name(value)
+        if package_name(sys.argv[2]) not in names:
+            raise ValueError
         entries = data['tool']['entrypoints']
         if not isinstance(entries, list) or not entries:
             raise ValueError
@@ -70,5 +95,5 @@ if __name__ == '__main__':
     try:
         for row in records(sys.argv[1], sys.stdin.buffer):
             print(row)
-    except (ImportError, ValueError, KeyError, TypeError, AttributeError, OSError):
+    except (ImportError, IndexError, ValueError, KeyError, TypeError, AttributeError, OSError):
         sys.exit(1)
