@@ -1,0 +1,12 @@
+brew "mise"
+brew "tmux"
+brew "fzf"
+brew "zoxide"
+brew "bat"
+brew "eza"
+brew "jq"
+brew "wget"
+brew "ripgrep"
+brew "fd"
+
+# cask "iterm2"

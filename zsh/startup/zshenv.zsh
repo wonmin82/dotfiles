@@ -40,6 +40,35 @@ function __dotfiles_name_available()
 	   ! $+builtins[$1] && ! $+commands[$1] ))
 }
 
+# Keep ordinary shell lookup intact. Automatic calls may skip a global Bun
+# package and use the next provider, including an existing user wrapper.
+function __dotfiles_bun_package()
+{
+	local file=$1 bin real=${1:A}
+	for bin in "$HOME/.local/share/bun/bin" "${BUN_INSTALL_BIN-}" "${BUN_INSTALL:-$HOME/.bun}/bin"; do
+		[[ -n $bin ]] || continue
+		if [[ ${1:h:A} == ${bin:A} ]]; then
+			[[ $bin != "${BUN_INSTALL:-$HOME/.bun}/bin" || ${file:t} != (bun|bunx) ||
+			   $real == */node_modules/* ]] && return 0
+		fi
+	done
+	[[ $real == */install/global/node_modules/* ||
+	   $real == "${BUN_INSTALL_GLOBAL_DIR:-$HOME/.local/share/bun/install/global}"/node_modules/* ]]
+}
+
+function __dotfiles_auto_tool()
+{
+	local dir
+	# A cached name can be stale or lack execute permission.
+	for dir in "${path[@]}"; do
+		[[ -x $dir/$1 && -f $dir/$1 ]] && ! __dotfiles_bun_package "$dir/$1" || continue
+		REPLY=$dir/$1
+		return 0
+	done
+	REPLY=''
+	return 1
+}
+
 # function: __ensure_dir_exists
 # $1: directory name to make if doesn't exist
 function __ensure_dir_exists()
@@ -141,6 +170,8 @@ if (( ! ${+_dotfiles_base_initialized} )); then
 	if [[ -r $ZDOTDIR/runtime/integrations/kervlo.zsh ]]; then
 		source "$ZDOTDIR/runtime/integrations/kervlo.zsh"
 	fi
+
+	__dotfiles_path_insert "$HOME/.local/share/bun/bin" "$HOME/.local/share/bun/bin"
 
 	# The user's file runs once per shell, and its paths are final. Compare PATH
 	# and INFOPATH, including whether each is set, so later stages keep changed

@@ -30,7 +30,10 @@ export LESS_TERMCAP_us=$'\E[01;32m'
 
 # python configurations
 # The interpreter and virtualenvwrapper are initialized after mise below.
-export PIP_CONFIG_FILE="$HOME/.config/pip/pip.conf"
+if (( ! ${+PIP_CONFIG_FILE} )) && [[ ${XDG_CONFIG_HOME:-$HOME/.config} == "$HOME/.config"(|/) &&
+		-f $HOME/.config/pip/pip.conf && -r $HOME/.config/pip/pip.conf ]]; then
+	export PIP_CONFIG_FILE="$HOME/.config/pip/pip.conf"
+fi
 export WORKON_HOME="$HOME/.virtualenvs"
 
 # homebrew configurations

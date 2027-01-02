@@ -92,8 +92,12 @@ read_link_target() {
 # Case-fold the ASCII managed names even when a path is absent. Existing
 # ancestors are compared by identity to catch equivalent filesystem spellings.
 paths_overlap() (
-    local path=$1 other=$2 ancestor
     shopt -s nocasematch
+    paths_overlap_folded "$@"
+)
+
+paths_overlap_folded() {
+    local path=$1 other=$2 ancestor
     [[ $path == "$other" || $path == "$other/"* || $other == "$path/"* ]] && return 0
     for ancestor in "$path" "$other"; do
         local peer=$other
@@ -109,7 +113,7 @@ paths_overlap() (
         if [[ -n $path && -n $other && $path -ef $other ]]; then return 0; fi
     done
     return 1
-)
+}
 
 internal_path() (
     local path="$1/"
@@ -155,6 +159,7 @@ inspect_source() {
 plan_entry() {
     local section=$1 kind=$2 source=$3 target=$4 index case_sensitive=0
     validate_destination_path "$target" || return 1
+    validate_package_destination "$kind" "$source" "$target" || return 1
     # Do not compare the identities of static links with their managed referents.
     if ! shopt -q nocasematch; then case_sensitive=1; shopt -s nocasematch; fi
     for ((index = 0; index < plan_size; index++)); do
@@ -378,6 +383,13 @@ publish_entry() {
         selection=$(atuin_install_selection) && [[ $selection == "$atuin_selection" ]] || return 1
     fi
     verify_original "$index" || return 1
+    if [[ $kind == initial && $target == "$HOME/.Brewfile" ]]; then
+        package_settings || return 1
+    fi
+    if [[ $kind == initial && $source == "$repo_dir/common/"* ]] && skip_package_template "$target"; then
+        file_error="Package layout changed during installation. Inspect your existing configuration."
+        return 1
+    fi
     if [[ $action == NEW ]]; then
         # Link by basename into the parent. An existing destination, including
         # a directory or a dangling symlink, makes ln fail without overwriting.

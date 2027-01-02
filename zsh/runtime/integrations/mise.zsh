@@ -9,6 +9,11 @@
 # Sourcing the file again keeps the hooks, state and commands of the first run.
 (( ! ${+_dotfiles_mise} )) || return 0
 
+if ! builtin source "${${(%):-%x}:h:h}/environment/trust.zsh"; then
+	print -ru2 -- 'dotfiles: restore environment/trust.zsh before activating mise.'
+	return 1
+fi
+
 # Facts of this shell. Only the path ownership records are exported.
 #   exe, source, note: the mise executable that dotfiles runs, where it came
 #     from (activation, DOTFILES_MISE_BIN or PATH), and why there is none.
@@ -123,106 +128,6 @@ function __dotfiles_mise_warn()
 	print -ru2 -- "dotfiles: $2"
 }
 
-# function: __dotfiles_mise_trusted
-# $1: path
-# $2: directory for a searchable PATH entry, otherwise an executable file
-# Succeed when $1 is an absolute path to the requested object that only
-# trusted users can change or redirect, and set REPLY to the file with links
-# resolved. The system must resolve $1 to that file, so a file used as a
-# directory, as in FILE/ or FILE/../NAME, fails. The path is then followed one
-# name at a time, as the system follows it. Every directory on the way and the
-# file need a trusted owner, no group write by another group and no write by
-# others, except a root-owned sticky directory such as /tmp, and every link
-# needs a trusted owner. Trusted are root and the current user, and for group
-# write also the root group and the groups of the current user, as in a
-# Homebrew prefix. A broken link or more than 40 links fail. This checks one
-# moment and cannot rule out later changes.
-function __dotfiles_mise_trusted()
-{
-	emulate -L zsh
-	setopt extended_glob
-	local rest=$1 entry=/ name gid
-	local -i links=0
-	local -a match target
-	REPLY=''
-	[[ $rest == /* ]] || return 1
-	if [[ ${2-} == directory ]]; then
-		[[ -d $rest && -x $rest ]] || return 1
-	else
-		[[ -f $rest && -x $rest ]] || return 1
-	fi
-	while :; do
-		# entry exists and is no link.
-		match=($entry(N^u0U))
-		(( ! $#match )) || return 1
-		match=($entry(Nf:o+w:))
-		if (( $#match )); then
-			match=($entry(N/u0t))
-			(( $#match )) || return 1
-		fi
-		match=($entry(Nf:g+w:))
-		if (( $#match )); then
-			for gid in 0 $GID ${(v)usergroups}; do
-				match=($entry(Ng$gid))
-				(( ! $#match )) || break
-			done
-			(( $#match )) || return 1
-		fi
-		# Go on to the next name that is no link. Directories above entry
-		# and / are checked already.
-		# Some systems accept FILE/../NAME in the initial file test.
-		[[ -z $rest || -d $entry ]] || return 1
-		while :; do
-			rest=${rest##/#}
-			[[ -n $rest ]] || break 2
-			name=${rest%%/*} rest=${rest:$#name}
-			if [[ $name == . ]]; then
-				continue
-			elif [[ $name == .. ]]; then
-				entry=${entry:h}
-			elif [[ -L ${entry%/}/$name ]]; then
-				(( ++links <= 40 )) || return 1
-				match=(${entry%/}/$name(N^u0U))
-				(( ! $#match )) || return 1
-				zmodload -F zsh/stat b:zstat 2>/dev/null &&
-					zstat -L -A target +link -- "${entry%/}/$name" 2>/dev/null || return 1
-				[[ $target[1] != /* ]] || entry=/
-				rest=$target[1]$rest
-			else
-				entry=${entry%/}/$name
-				[[ -e $entry ]] || return 1
-				break
-			fi
-		done
-	done
-	if [[ ${2-} == directory ]]; then
-		[[ -d $entry && -x $entry ]] || return 1
-	else
-		[[ -f $entry && -x $entry ]] || return 1
-	fi
-	REPLY=$entry
-}
-
-# function: __dotfiles_mise_identity
-# $1: path
-# With a second argument, also set the caller's local mise_file to the
-# trusted, resolved path.
-# Succeed when __dotfiles_mise_trusted accepts the path, and set REPLY to the
-# identity of the file with links resolved: device, inode, size, modification
-# and change time. Another link to the same unchanged file has the same
-# identity. A replaced file or one whose metadata changed has another, but a
-# change within the same second that keeps the size can go unnoticed. Like
-# the trust check, it describes one moment.
-function __dotfiles_mise_identity()
-{
-	emulate -L zsh
-	local -A stat
-	__dotfiles_mise_trusted "$1" && zmodload -F zsh/stat b:zstat 2>/dev/null &&
-		zstat -H stat -- "$REPLY" 2>/dev/null || { REPLY=''; return 1; }
-	(( $# < 2 )) || mise_file=$REPLY
-	REPLY=$stat[device]:$stat[inode]:$stat[size]:$stat[mtime]:$stat[ctime]
-}
-
 # function: __dotfiles_mise_resolve
 # $1: activation, once mise is active
 # Calculate the executable, source and diagnostics in caller-local variables.
@@ -252,7 +157,7 @@ function __dotfiles_mise_resolve()
 		exe=$2 source=activation
 	fi
 	if [[ -n ${DOTFILES_MISE_BIN-} ]]; then
-		if ! __dotfiles_mise_trusted "$DOTFILES_MISE_BIN"; then
+		if __dotfiles_bun_package "$DOTFILES_MISE_BIN" || ! __dotfiles_mise_trusted "$DOTFILES_MISE_BIN"; then
 			mise_note="DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN is not a trusted absolute executable"
 			mise_warning="DOTFILES_MISE_BIN=$DOTFILES_MISE_BIN is not an absolute path to an executable that only trusted users can change, so dotfiles does not use it. Fix or unset it, then run refresh-mise where mise is active or start a new Zsh session."
 			return 1
@@ -265,9 +170,9 @@ function __dotfiles_mise_resolve()
 			return 1
 		fi
 	elif [[ -z $exe ]]; then
-		exe=${commands[mise]-}
+		__dotfiles_auto_tool mise && exe=$REPLY
 	fi
-	if __dotfiles_mise_trusted "$exe"; then
+	if ! __dotfiles_bun_package "$exe" && __dotfiles_mise_trusted "$exe"; then
 		mise_exe=$exe mise_source=$source
 		return 0
 	fi
@@ -307,7 +212,7 @@ function __dotfiles_mise_run()
 	local -x MISE_AUTO_INSTALL=false MISE_OFFLINE=true MISE_YES=false
 	local exe=$1
 	shift
-	if ! __dotfiles_mise_trusted "$exe"; then
+	if __dotfiles_bun_package "$exe" || ! __dotfiles_mise_trusted "$exe"; then
 		unverified="the mise executable $exe can no longer be verified as a trusted file before running mise $*"
 		return 1
 	fi
@@ -389,32 +294,6 @@ function __dotfiles_mise_update_selection()
 	else
 		(( ! $+functions[mise] )) && __dotfiles_mise_resolve
 	fi
-}
-
-# Ask the platform account database by effective UID. Neither USER nor a
-# named directory (which the shell can redefine) establishes that binding.
-function __dotfiles_mise_account()
-{
-	local REPLY record
-	local -a fields homes ids
-	if [[ $_SYSENV_OS == macos ]]; then
-		__dotfiles_mise_trusted /usr/bin/dscacheutil || return 1
-		record=$(exec -c /usr/bin/dscacheutil -q user -a uid "$EUID") || return $?
-		fields=("${(@f)record}")
-		homes=("${(@M)fields:#dir: *}")
-		ids=("${(@M)fields:#uid: *}")
-		[[ $#homes == 1 && $#ids == 1 && $ids[1] == "uid: $EUID" ]] || return 1
-		account_home=${homes[1]#dir: }
-	else
-		__dotfiles_mise_trusted /usr/bin/getent || return 1
-		record=$(exec -c /usr/bin/getent passwd "$EUID") || return $?
-		[[ $record != *$'\n'* ]] || return 1
-		fields=("${(@s.:.)record}")
-		[[ $#fields == 7 && $fields[3] == "$EUID" ]] || return 1
-		account_home=$fields[6]
-	fi
-	[[ $account_home == /* && $account_home != *[:[:cntrl:]]* &&
-	   $account_home == "$HOME" && -d $account_home && -x $account_home ]]
 }
 
 # Inspect only these exports, before adding any probe settings. Never
@@ -517,7 +396,7 @@ function __dotfiles_mise_target()
 	for directory in "${standard_path[@]}"; do
 		__dotfiles_mise_trusted "$directory" directory || return 1
 		candidate=$directory/mise
-		[[ -f $candidate && -x $candidate ]] || continue
+		[[ -f $candidate && -x $candidate ]] && ! __dotfiles_bun_package "$candidate" || continue
 		__dotfiles_mise_trusted "$candidate" && [[ $candidate -ef $mise_exe ]] || return 1
 		break
 	done
@@ -626,29 +505,6 @@ function __dotfiles_mise_prune()
 	ARGV0=$mise_exe command "$mise_file" prune --tools "$@"
 )
 
-# function: __dotfiles_mise_parser_file
-# $1: parser path
-# Succeed when $1 is a JSON parser that dotfiles may run, and set REPLY to the
-# file to run. It must be a trusted executable in a standard user, Homebrew or
-# system directory, and not mise, as a mise shim is. A file that is not owned
-# by root must lie in the prefix of that directory, such as Homebrew's Cellar
-# or ~/.local/share, never in a project or another tree.
-function __dotfiles_mise_parser_file()
-{
-	emulate -L zsh
-	local -a reply standard match
-	# .zshenv provides the standard directories.
-	(( $+functions[__dotfiles_path_order] )) || return 1
-	__dotfiles_path_order
-	standard=("${reply[@]}")
-	[[ ${HOMEBREW_PREFIX-} != /* ]] || standard+=("$HOMEBREW_PREFIX/bin")
-	(( ${standard[(Ie)${1:h}]} )) && __dotfiles_mise_trusted "$1" || return 1
-	# mise runs as itself under these names.
-	[[ ${REPLY:t} != mise(|-*) && ! $REPLY -ef $_dotfiles_mise[exe] ]] || return 1
-	match=($REPLY(Nu0))
-	(( $#match )) || [[ $REPLY == ${${1:h:h:A}%/}/* ]]
-}
-
 # function: __dotfiles_mise_parser
 # Select a JSON parser once: the first jq, then the first python3, on PATH
 # that __dotfiles_mise_parser_file accepts.
@@ -727,7 +583,7 @@ function __dotfiles_mise_discover()
 	if [[ ${_dotfiles_mise[parser]:t} == jq ]]; then
 		output=$(command "$REPLY" -r "$_dotfiles_mise_jq" <<< "$json" 2>/dev/null)
 	else
-		output=$(command "$REPLY" -I -S -c "$_dotfiles_mise_python" <<< "$json" 2>/dev/null)
+		output=$(command "$REPLY" -I -S -B -c "$_dotfiles_mise_python" <<< "$json" 2>/dev/null)
 	fi || {
 		_dotfiles_mise[discovery]=failed
 		return 1

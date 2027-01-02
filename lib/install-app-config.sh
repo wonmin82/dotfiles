@@ -28,7 +28,7 @@ ensure_declared_targets() {
 
 validate_app_file() {
     local target=$1 declaration=${2-} index declared
-    validate_destination_path "$target" || return 1
+    validate_destination_path "$target" && validate_package_destination app "" "$target" || return 1
     if (( EUID == 0 )) && [[ $target != "$HOME/"* ]]; then
         install_log ERROR "Application paths outside HOME require a regular user: $target"
         return 1
@@ -73,7 +73,9 @@ atuin_direct_tool() (
             parent=$(cd -P -- "${parent:-/}" 2>/dev/null && pwd -P) || continue 2
             [[ $parent != "$user_shims" && $parent != "$system_shims" ]] || continue 2
             tool="${parent%/}/${tool##*/}"
-            case $tool in */shims/*|*/mise|*/mise-*) continue 2 ;; esac
+            case $tool in
+                */shims/*|*/mise|*/mise-*|*/install/global/node_modules/*|"$HOME/.local/share/bun/bin/"*|"${BUN_INSTALL_BIN:-$HOME/.bun/bin}/"*|"${BUN_INSTALL_GLOBAL_DIR:-$HOME/.bun/install/global}/"*) continue 2 ;;
+            esac
             [[ $tool != "$excluded" && ( -z $mise || ! $tool -ef $mise ) ]] || continue 2
             [[ -z $configured_mise || ! $tool -ef $configured_mise ]] || continue 2
             [[ -L $tool ]] || break

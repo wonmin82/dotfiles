@@ -2099,6 +2099,12 @@ class ItermScriptEnvironment(IsolatedTest):
                            f'{info}/WHEEL,,\n{info}/RECORD,,\n')
         return directory
 
+    def test_uv_sdk_setup_with_user_preference(self):
+        config = self.home / '.config/uv/uv.toml'
+        config.parent.mkdir(parents=True)
+        config.write_bytes((ROOT / 'common/.config/uv/uv.toml').read_bytes())
+        self.test_uv_sdk_setup_and_guarded_offline_reuse()
+
     def test_uv_sdk_setup_and_guarded_offline_reuse(self):
         uv = self.require_command('uv')
         libexec = self.home / '.local/libexec/dotfiles'

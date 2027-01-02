@@ -605,3 +605,19 @@ ptrace denial disables this cross-check. The shell controls still run.
 The disposable Linux global test always requires strace. On macOS the
 trace covers observed shell calls and the instrumented fixture paths.
 It is not a system-wide trace of all descendants or arbitrary shell syntax.
+
+## Issue #81 package coverage
+
+| Issue #81 | Tests and evidence |
+| --- | --- |
+| T01–T03 | `test_manifests`, `test_platforms`, installer safety and application configuration cases cover initial files, alternate paths, dry runs and backups. |
+| T04–T06 | `test_packages` and `test_zsh` cover pip exports. Compare effective pip cache, virtualenv enforcement and uv interpreter choices in disposable offline homes. `ItermScriptEnvironment` uses local wheels on macOS with and without uv.toml. |
+| T07–T11 | PATH, Kervlo, simulated macOS login, optional modules, ownership, loader and suggestion cases in `test_zsh` and `test_packages`. |
+| T12–T15 | `test_packages` compares filesystem snapshots and call logs, checks CLI usage, partial inventory, isolated parsers and absence versus damage. |
+| T16–T18 | Manager doubles exercise status codes, interruptions, link changes, shared lock contention and scoped settings. Existing plugin, system, theme and mise tests check maintenance order. |
+| T19 | Report actual host and available native tests separately from simulated platform checks and hosted CI. |
+| T20 | `test_bun_tab_in_private_terminal` checks generation and direct queries using a private tmux PTY. Compare identical isolated baseline and candidate shells with and without Bun, separating startup, first prompt, project changes and first and repeated Tab. Use the revision benchmark only on a clean candidate with a different baseline. |
+
+The new runtime tests use disposable homes, fixture account lookup, explicit
+PATH entries and local command logs. No live registry or actual package upgrade
+is needed. Do not use a personal HOME for the update or recovery cases.

@@ -1,6 +1,9 @@
 # Select an installer scope for either the live plan or the destination catalog.
 collect_targets() {
     local manifest_collection=$1 manifest_scope=$2 manifest_platform=${3-$platform} manifest_home=$HOME
+    if [[ $manifest_collection == plan ]]; then
+        package_settings || return 1
+    fi
     case $manifest_scope in
         macos)
             load_manifest common 'Common configuration' &&
@@ -147,6 +150,11 @@ manifest_entry() {
             (( install_profile )) || return 0
             ;;
     esac
+    if [[ $kind == initial && $manifest_name == common ]] && skip_package_template "$destination"; then
+        install_log INFO "Skipping $destination because of an alternate configuration or existing package layout."
+        skipped_files=$((skipped_files + 1))
+        return 0
+    fi
     if ! plan_entry "$manifest_section" "$kind" "$source" "$destination"; then
         manifest_failed=1
         return 1
@@ -255,4 +263,107 @@ tree() {
     while IFS= read -r relative; do
         manifest_entry file "$source/$relative" "$destination/$relative" || return 1
     done <<< "$entries"
+}
+
+# Keep reservations even when a template is skipped or outside this scope.
+package_settings() {
+    local xdg=${XDG_CONFIG_HOME:-$HOME/.config} location
+    xdg=${xdg%/}
+    # Existing application declarations diagnose unsafe XDG paths when needed.
+    if ! absolute_path "$xdg"; then xdg=$HOME/.config; fi
+    package_defaults=("$HOME/.config/uv/uv.toml" "$HOME/.bunfig.toml" "$HOME/.config/mise/config.toml"
+        "$HOME/.Brewfile" "$HOME/.config/pip/pip.conf")
+    local mise_dir=${MISE_CONFIG_DIR:-$xdg/mise} brewfile alternate
+    brewfile=$HOME/.Brewfile
+    package_alternates=()
+    for alternate in "$HOME/.brewfile" "$HOME/.homebrew/Brewfile" "$xdg/homebrew/Brewfile"; do
+        if [[ -e $alternate || -L $alternate ]]; then
+            brewfile=$alternate
+            package_alternates+=("$alternate")
+        fi
+    done
+    if [[ $xdg != "$HOME/.config" ]]; then package_alternates+=("$xdg/pip/pip.conf"); fi
+    package_active=("${UV_CONFIG_FILE-$xdg/uv/uv.toml}" "${XDG_CONFIG_HOME:+$xdg/}.bunfig.toml"
+        "${MISE_GLOBAL_CONFIG_FILE-${mise_dir%/}/config.toml}"
+        "${HOMEBREW_BUNDLE_FILE_GLOBAL-${HOMEBREW_BUNDLE_FILE-$brewfile}}"
+        "${PIP_CONFIG_FILE:-$xdg/pip/pip.conf}")
+    if [[ -z ${XDG_CONFIG_HOME-} ]]; then package_active[1]=$HOME/.bunfig.toml; fi
+    for location in "${package_active[@]}"; do
+        if ! absolute_path "$location"; then
+            install_log ERROR 'Cannot protect a relative or ambiguous package configuration path.'
+            return 1
+        fi
+    done
+}
+
+validate_package_destination() (
+    local kind=$1 source=$2 target=$3 i destination location
+    shopt -s nocasematch
+    for location in ${package_alternates[@]+"${package_alternates[@]}"}; do
+        if paths_overlap_folded "$target" "$location"; then
+            install_log ERROR "Installation target overlaps a declared destination for package settings: $target"
+            return 1
+        fi
+    done
+    for i in ${package_defaults[@]+"${!package_defaults[@]}"}; do
+        destination=${package_defaults[i]}
+        for location in "$destination" "${package_active[i]}"; do
+            if [ "$location" = "$destination" ] && [ "$target" = "$destination" ] &&
+                [ "$source" = "$repo_dir/common/${destination#"$HOME/"}" ] &&
+                { [[ $kind == initial && $i != 4 ]] || [[ $kind == file && $i == 4 ]]; }; then
+                continue
+            fi
+            if paths_overlap_folded "$target" "$location"; then
+                install_log ERROR "Installation target overlaps a declared destination for package settings: $target"
+                return 1
+            fi
+            [ "$destination" != "${package_active[i]}" ] || break
+        done
+    done
+)
+
+bun_layout_in_use() {
+    local tree entry link_target bin data=${XDG_DATA_HOME:-$HOME/.local/share}
+    data=${data%/}
+    absolute_path "$data" || return 0
+    [[ ! ${BUN_INSTALL+x}${BUN_INSTALL_GLOBAL_DIR+x}${BUN_INSTALL_BIN+x}${BUN_INSTALL_CACHE_DIR+x} ]] || return 0
+    for tree in "$HOME/.bun/install/global" "$HOME/.local/share/bun/install/global" "$data/bun/install/global"; do
+        [[ ! -L $tree && ( ! -e $tree || ( -d $tree && -r $tree && -x $tree ) ) ]] || return 0
+        for entry in "$tree"/* "$tree"/.[!.]* "$tree"/..?*; do
+            if [[ $entry == "$tree/node_modules" && -d $entry && ! -L $entry && -r $entry && -x $entry ]]; then
+                local member
+                for member in "$entry"/* "$entry"/.[!.]* "$entry"/..?*; do
+                    if [[ -e $member || -L $member ]]; then return 0; fi
+                done
+                continue
+            fi
+            if [[ -e $entry || -L $entry ]]; then return 0; fi
+        done
+    done
+    for bin in "$HOME/.bun/bin" "$HOME/.local/bin" "$HOME/.local/share/bun/bin" "$data/bun/bin" \
+        "${XDG_BIN_HOME:-$HOME/.local/bin}" "${UV_TOOL_BIN_DIR:-$HOME/.local/bin}" "${data%/*}/bin"; do
+        bin=${bin%/}
+        absolute_path "$bin" && [[ ! -L $bin ]] || return 0
+        for entry in "$bin"/*; do
+            [[ -L $entry ]] || continue
+            read_link_target "$entry" || return 0
+            [[ $link_target != */install/global/* && $link_target != *node_modules/* ]] || return 0
+        done
+    done
+    for entry in "${UV_TOOL_BIN_DIR:-${XDG_BIN_HOME:-${data%/*}/bin}}" "${UV_TOOL_DIR:-$data/uv/tools}"; do
+        entry=${entry%/}
+        absolute_path "$entry" && ! paths_overlap "$entry" "$HOME/.local/share/bun" || return 0
+    done
+    return 1
+}
+
+skip_package_template() {
+    if [[ -n ${XDG_CONFIG_HOME-} && $1 != "$HOME/.Brewfile" && $1 != "$HOME/.gitconfig.local" ]] && ! absolute_path "${XDG_CONFIG_HOME%/}"; then return 0; fi
+    case $1 in
+        "$HOME/.config/uv/uv.toml") [[ ${package_active[0]} != "$1" || ${UV_CONFIG_FILE+x} ]] ;;
+        "$HOME/.bunfig.toml") [[ ${package_active[1]} != "$1" ]] || bun_layout_in_use ;;
+        "$HOME/.config/mise/config.toml") [[ ${package_active[2]} != "$1" || ${MISE_CONFIG_DIR+x}${MISE_GLOBAL_CONFIG_FILE+x} ]] ;;
+        "$HOME/.Brewfile") [[ ${package_active[3]} != "$1" || -e $HOME/.brewfile || -e ${XDG_CONFIG_HOME:-$HOME/.config}/homebrew/Brewfile ]] ;;
+        *) return 1 ;;
+    esac
 }

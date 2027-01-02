@@ -674,8 +674,8 @@ class ParallelRunner(IsolatedTest):
                 def test_not_selected(self):
                     self.fail('native mode must not run the entire module')
         '''))
-        for module in ('vim', 'zsh', 'zsh_completion', 'tmux', 'tmux_input', 'themes'):
-            self.fixture(module, probe)
+        for module in run_suite.RUNTIME_GROUPS:
+            self.fixture(module.removeprefix('test_'), probe)
 
         def check():
             events = self.work / 'events'

@@ -1,0 +1,384 @@
+"""Issue #81. Exercise only disposable package stores and manager doubles."""
+
+import json
+import shlex
+import shutil
+import sys
+import time
+
+from support import ROOT, snapshot_tree
+from test_zsh import ZshFixture
+
+
+class Packages(ZshFixture):
+    def setUp(self):
+        super().setUp()
+        for key in ('XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME'):
+            self.env.pop(key)
+        self.env.update(UV_TOOL_BIN_DIR=str(self.home / 'tool bin'),
+                        UV_PYTHON='project', VIRTUAL_ENV=str(self.work), CONDA_PREFIX=str(self.work))
+        self.package_lock = self.home / '.local/state/dotfiles/update-tools.lock'
+        self.calls = self.home / 'calls'
+        self.uv = self.home / '.local/bin/uv'
+        self.bun = self.home / '.bun/bin/bun'
+        self.uv_bin = self.home / 'tool bin'
+        self.bun_bin = self.home / '.local/share/bun/bin'
+        self.global_dir = self.home / '.local/share/bun/install/global'
+        self.tools = self.home / '.local/share/uv/tools'
+        self.account = self.mock_command('getent', f'''
+[[ $* == "passwd $EUID" && -z ${{HOME-}} ]]
+printf 'fixture:x:%s:1::%s:/bin/zsh\\n' "$EUID" {shlex.quote(str(self.home))}
+''')
+        self.redirect_fixture_paths('runtime/environment/trust.zsh', (('/usr/bin/getent', str(self.account)),))
+        self.write_executable(self.uv.parent / 'python3', f'exec {shlex.quote(sys.executable)} "$@"')
+        self.start = '''
+source "$HOME/.zshenv"
+path=("$HOME/.bun/bin" "$HOME/.local/bin" $path)
+_SYSENV_OS=linux _SYSENV_DIST=''
+source "$ZDOTDIR/runtime/commands/maintenance.zsh"
+umask 027
+'''
+
+    @staticmethod
+    def write_executable(path, code):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('#!/bin/bash\nset -eu\n' + code + '\n')
+        path.chmod(0o755)
+
+    def manager(self, path):
+        self.write_executable(path, r'''
+lock=$HOME/.local/state/dotfiles/update-tools.lock
+printf '%s %s\n' "${0##*/}" "$*" >> "$HOME/calls"
+[[ $PWD == / && -d $lock && $PATH == /usr/bin:/bin && $(umask) == 0027 ]]
+[[ -z ${VIRTUAL_ENV+x}${UV_PYTHON+x}${CONDA_PREFIX+x} ]]
+case "${0##*/}:${MODE-}" in
+    uv:partial) exit 7 ;;
+    bun:partial-bun) exit 9 ;;
+    uv:break) echo script > "$UV_TOOL_BIN_DIR/alien" ;;
+    uv:replace) mv "$HOME/.bun/bin/bun" "$HOME/old"; cp "$HOME/old" "$HOME/.bun/bin/bun" ;;
+    uv:lock) mv "$lock" "$HOME/old-lock"; mkdir "$lock" ;;
+    uv:residue) touch "$lock/residue" ;;
+    uv:term) kill -TERM "$PPID"; sleep 0.05; [[ -d $lock ]] ;;
+    bun:move|bun:remove)
+        store=$HOME/.local/share/bun/install/global
+        echo '{"name":"other"}' > "$store/node_modules/other/package.json"
+        rm "$HOME/.local/share/bun/bin/ffs"
+        if [[ $MODE == move ]]; then
+            echo '{"dependencies":{"other":"1","new":"1"}}' > "$store/package.json"
+            mkdir "$store/node_modules/new"
+            cp "$store/node_modules/other/bin.js" "$store/node_modules/new/bin.js"
+            echo '{"name":"new","bin":{"ffs":"bin.js"}}' > "$store/node_modules/new/package.json"
+            ln -s "$store/node_modules/new/bin.js" "$HOME/.local/share/bun/bin/ffs"
+        fi ;;
+    uv:wait) while [[ ! -e $HOME/release ]]; do sleep 0.05; done ;;
+
+esac
+''')
+
+    def uv_package(self):
+        self.manager(self.uv)
+        self.uv_bin.mkdir(exist_ok=True)
+        self.receipt = self.tools / 'ffsubsync/uv-receipt.toml'
+        entries = []
+        for name in ('ffsubsync', 'ffs', 'subsync'):
+            target = self.receipt.parent / 'bin' / name
+            self.write_executable(target, 'exit 91')
+            (self.uv_bin / name).symlink_to(target)
+            entries.append(f'{{name="{name}", install-path="{self.uv_bin / name}"}}')
+        self.receipt.write_text('[tool]\nentrypoints = [' + ','.join(entries) + ']\n')
+
+    def bun_package(self):
+        self.manager(self.bun)
+        self.bun_bin.mkdir(parents=True)
+        target = self.global_dir / 'node_modules/other/bin.js'
+        self.write_executable(target, 'exit 92')
+        (target.parent / 'package.json').write_text(json.dumps({'name': 'other', 'bin': {'ffs': 'bin.js'}}))
+        (self.global_dir / 'package.json').write_text(json.dumps({'dependencies': {'other': '1'}}))
+        (self.bun_bin / 'ffs').symlink_to(target)
+
+    def invoke(self, script, code=0):
+        return self.startup_shell(self.start + script, code=code)
+
+    def check(self, mode, expected, calls, code, args=''):
+        self.env['MODE'] = mode
+        self.calls.unlink(missing_ok=True)
+        result = self.invoke(f'''
+before="$PWD|$PATH|$(umask)"
+update-tools {args}
+ret=$?
+[[ "$PWD|$PATH|$(umask)" == "$before" && $UV_PYTHON == project ]] || exit 95
+exit $ret
+''', code)
+        self.assertEqual(result.stdout.splitlines(), expected, result.stderr)
+        lines = self.calls.read_text().splitlines() if self.calls.exists() else []
+        commands = {'uv': 'uv tool upgrade --all --no-python-downloads',
+                    'bun': 'bun update --global --no-env-file'}
+        self.assertEqual(lines, [commands[name] for name in calls])
+        self.assertEqual(self.package_lock.exists(), mode in ('lock', 'residue'))
+        return result
+
+    def test_usage_absence_and_empty(self):
+        """Issue #81 / T09, T14–T15. No manager or lock for help and absence."""
+        for command in ('show-package-status', 'update-tools'):
+            self.invoke(command + ' --help')
+            self.invoke(command + ' --latest', 2)
+            self.invoke(command + ' uv bun', 2)
+        self.check('', ['uv: SKIP', 'bun: SKIP'], [], 0)
+        self.check('', ['uv: SKIP'], [], 1, 'uv')
+        self.assertFalse(self.package_lock.parent.exists())
+        self.manager(self.uv)
+        self.check('', ['uv: EMPTY', 'bun: SKIP'], [], 0)
+        self.assertFalse(self.tools.exists())
+        self.manager(self.bun)
+        self.global_dir.mkdir(parents=True)
+        self.check('', ['bun: EMPTY'], [], 0, 'bun')
+        self.assertEqual(list(self.global_dir.iterdir()), [])
+        manifest = self.global_dir / 'package.json'
+        for text, code in (('{}', 0), ('{"dependencies":{}}', 0), ('', 1), ('{"dependencies":false}', 1)):
+            manifest.write_text(text)
+            self.check('', ['bun: FAIL' if code else 'bun: EMPTY'], [], code, 'bun')
+        self.bun_bin.mkdir()
+        (self.bun_bin / 'orphan').symlink_to(self.global_dir / 'node_modules/gone')
+        self.check('', ['bun: FAIL'], [], 1, 'bun')
+
+    def test_update_interlocks_and_postchecks(self):
+        """Issue #81 / T08, T14–T17. All nonempty outcomes in section 6."""
+        self.uv_package()
+        self.bun_package()
+        self.env['BUN_INSTALL_BIN'] = 'relative'
+        self.check('', ['uv: NOT RUN', 'bun: FAIL'], [], 1)
+        self.check('', ['uv: OK'], ['uv'], 0, 'uv')
+        del self.env['BUN_INSTALL_BIN']
+        for mode, uv, bun, calls, code in (
+                ('', 'OK', 'OK', ['uv', 'bun'], 0),
+                ('partial', 'FAIL', 'NOT RUN', ['uv'], 7),
+                ('partial-bun', 'OK', 'FAIL', ['uv', 'bun'], 9),
+                ('term', 'FAIL', 'NOT RUN', ['uv'], 143),
+                ('replace', 'OK', 'FAIL', ['uv'], 1),
+                ('break', 'FAIL', 'NOT RUN', ['uv'], 1),
+                ('residue', 'OK', 'NOT RUN', ['uv'], 1),
+                ('lock', 'OK', 'NOT RUN', ['uv'], 1)):
+            with self.subTest(mode=mode):
+                if mode == 'residue':
+                    for args, expected in (('uv', ['uv: OK']), ('', ['uv: OK', 'bun: NOT RUN'])):
+                        self.check(mode, expected, ['uv'], 1, args)
+                        (self.package_lock / 'residue').unlink()
+                        self.package_lock.rmdir()
+                    continue
+                result = self.check(mode, [f'uv: {uv}', f'bun: {bun}'], calls, code)
+                if mode == 'break':
+                    self.assertIn('partially', result.stderr)
+                    (self.uv_bin / 'alien').unlink()
+        self.assertTrue((self.home / 'old-lock').exists())
+
+    def test_uv_native_lock_and_changing_receipt(self):
+        """Issue #81 / T12–T16. Separate uv's advisory file from trusted metadata."""
+        self.uv_package()
+        self.bun_package()
+        advisory = self.tools / '.lock'
+        advisory.touch()
+        advisory.chmod(0o666)
+        self.check('', ['uv: OK'], ['uv'], 0, 'uv')
+        advisory.write_text('unexpected contents')
+        self.check('', ['uv: FAIL'], [], 1, 'uv')
+        advisory.unlink()
+        advisory.symlink_to(self.receipt)
+        self.check('', ['uv: FAIL'], [], 1, 'uv')
+        advisory.unlink()
+        self.env['UV_CONFIG_FILE'] = str(self.home / 'missing')
+        self.check('', ['uv: FAIL', 'bun: NOT RUN'], [], 1)
+        self.check('', ['bun: OK'], ['bun'], 0, 'bun')
+        del self.env['UV_CONFIG_FILE']
+        # Replace the file while the parser still has the old one open.
+        self.write_executable(self.uv.parent / 'python3', f'''
+if [[ $5 == receipt ]]; then
+    receipt=$HOME/.local/share/uv/tools/ffsubsync/uv-receipt.toml
+    cp "$receipt" "$HOME/new"
+    mv "$HOME/new" "$receipt"
+fi
+exec {shlex.quote(sys.executable)} "$@"
+''')
+        status = self.invoke('show-package-status').stdout
+        self.assertRegex(status, r'uv resolution=.*inventory=unknown')
+        self.assertRegex(status, r'bun resolution=.*inventory=installed')
+        self.check('', ['uv: FAIL', 'bun: NOT RUN'], [], 1)
+
+    def test_command_removal_and_owner_change(self):
+        """Issue #81 / T08. A valid new link can still displace a previous owner."""
+        self.bun_package()
+        self.check('move', ['bun: FAIL'], ['bun'], 1, 'bun')
+        self.assertIn('new/ffs', self.invoke('show-package-status').stdout)
+        shutil.rmtree(self.global_dir)
+        (self.bun_bin / 'ffs').unlink()
+        self.bun_bin.rmdir()
+        self.bun_package()
+        self.check('remove', ['bun: OK'], ['bun'], 0, 'bun')
+
+    def test_shared_lock_and_custom_paths(self):
+        """Issue #81 / T16–T17. All three forms contend across shell settings."""
+        self.uv_package()
+        self.bun_package()
+        self.env['MODE'] = 'wait'
+        proc = self.start_command([self.zsh, '-dfc', self.start + 'update-tools uv'])
+        try:
+            deadline = time.monotonic() + 5
+            while proc.poll() is None and not self.calls.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(self.calls.exists())
+            self.env.update(ZSHDATADIR=str(self.work), XDG_STATE_HOME=str(self.work))
+            for args in ('', ' uv', ' bun'):
+                self.invoke('update-tools' + args, 1)
+                self.assertTrue(self.package_lock.is_dir())
+            self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+        finally:
+            (self.home / 'release').touch()
+            self.wait_command(proc, 10)
+        self.assertEqual(proc.returncode, 0)
+        self.assertFalse(self.package_lock.exists())
+        self.package_lock.parent.rename(self.home / 'renamed')
+        self.package_lock.parent.symlink_to(self.home / 'renamed')
+        self.invoke('update-tools', 1)
+        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+
+    def test_project_paths_and_overrides(self):
+        """Issue #81 / T17. Reject project, relative, linked and unexported targets."""
+        self.uv_package()
+        project = self.home / 'project'
+        project.mkdir()
+        (project / '.git').mkdir()
+        for name in ('git', 'node', 'python3'):
+            self.write_executable(project / 'bin' / name, 'echo unexpected >> "$HOME/calls"')
+        (self.home / 'redirect').symlink_to(self.uv_bin)
+        before = snapshot_tree(project)
+        for directory in (project / 'bin', self.home / 'redirect', 'relative'):
+            self.env['UV_TOOL_BIN_DIR'] = str(directory)
+            self.check('', ['uv: FAIL'], [], 1, 'uv')
+        del self.env['UV_TOOL_BIN_DIR']
+        self.invoke('UV_TOOL_BIN_DIR="$HOME/tool bin"; update-tools uv', 1)
+        self.assertFalse(self.calls.exists())
+        self.env['UV_TOOL_BIN_DIR'] = str(self.uv_bin)
+        self.invoke('cd "$HOME/project"; path=("$PWD/bin" $path); chpwd() { exit 92 }; update-tools uv')
+        self.assertEqual(snapshot_tree(project), before)
+        self.assertEqual(self.calls.read_text().splitlines(), ['uv tool upgrade --all --no-python-downloads'])
+
+    def test_read_only_status_and_conflicts(self):
+        """Issue #81 / T08, T12–T13. Count packages separately and preserve both providers."""
+        self.uv_package()
+        self.bun_package()
+        self.env['UV_INDEX_URL'] = 'https://secret:token@example.invalid/'
+        before = snapshot_tree(self.root)
+        result = self.invoke('alias uv="echo secret"; show-package-status')
+        self.assertEqual(before, snapshot_tree(self.root))
+        for name in ('brew', 'mise', 'uv', 'bun', 'npm', 'pip'):
+            self.assertIn(name + ' resolution=', result.stdout)
+        for expected in ('packages=1 commands=3', 'ffsubsync/ffs', 'conflict=ffs', 'uv resolution=alias'):
+            self.assertIn(expected, result.stdout, result.stderr)
+        self.assertNotIn('secret', result.stdout + result.stderr)
+        (self.uv_bin / 'mine').touch()
+        self.check('', ['uv: FAIL'], [], 1, 'uv')
+        (self.uv_bin / 'mine').unlink()
+        self.receipt.write_text(self.receipt.read_text().replace(str(self.uv_bin), '/outside'))
+        self.check('', ['uv: FAIL', 'bun: NOT RUN'], [], 1)
+        (self.uv.parent / 'python3').unlink()
+        self.check('', ['uv: FAIL'], [], 1, 'uv')
+        self.assertIn('inventory=unknown', self.invoke('show-package-status').stdout)
+        if shutil.which('jq'):
+            self.write_executable(self.uv.parent / 'jq', f'exec {shlex.quote(shutil.which("jq"))} "$@"')
+            self.check('', ['bun: OK'], ['bun'], 0, 'bun')
+
+    def test_lazy_bun_and_dynamic_queries(self):
+        """Issue #81 / T10–T11. Autosuggestion capture cannot consume the loader."""
+        self.write_executable(self.bun, r'''
+[[ $SHELL == zsh && $MISE_AUTO_INSTALL == false && $MISE_OFFLINE == true ]]
+echo "$*" >> "$HOME/calls"
+if [[ $* == "completions zsh" ]]; then
+    printf '%s\n' '#compdef bun' '_bun() { bun getcompletes; }' 'compdef _bun bun'
+fi
+''')
+        for shell in (None, '/bin/sh', '/bin/bash'):
+            if shell is None:
+                self.env.pop('SHELL', None)
+            else:
+                self.env['SHELL'] = shell
+            self.calls.unlink(missing_ok=True)
+            self.startup_shell(self.start + '''
+typeset -A _comps
+compdef() { _comps[$2]=$1 }
+source "$ZDOTDIR/runtime/integrations/bun.zsh"
+for capture in 1 0 1 0; do
+    comppostfuncs=()
+    (( ! capture )) || comppostfuncs=(_zsh_autosuggest_capture_postcompletion)
+    [[ ${_comps[bun]-} == __dotfiles_bun_complete ]] || exit 81
+    __dotfiles_bun_complete
+done
+print '# changed' >> "$HOME/.bun/bin/bun"
+__dotfiles_bun_complete
+(( ! $+_comps[bun] ))
+''', flags='-dfic')
+            self.assertEqual(self.calls.read_text().splitlines(),
+                             ['completions zsh', 'getcompletes', 'getcompletes'])
+
+    def test_pip_override_and_bun_path(self):
+        """Issue #81 / T04, T07. Preserve explicit settings and user PATH removal."""
+        pip = self.home / '.config/pip/pip.conf'
+        script = '''
+source "$ZDOTDIR/runtime/environment/variables.zsh"
+print -r -- "${PIP_CONFIG_FILE-unset}"
+dir=$HOME/.local/share/bun/bin
+(( ${path[(Ie)$dir]} == $#path )) || exit 91
+path=("${(@)path:#$dir}")
+source "$HOME/.zshenv"
+(( ! ${path[(Ie)$dir]} ))
+'''
+        self.assertEqual(self.invoke(script).stdout, 'unset\n')
+        pip.parent.mkdir()
+        pip.write_bytes((ROOT / 'common/.config/pip/pip.conf').read_bytes())
+        self.assertEqual(self.invoke(script).stdout, f'{pip}\n')
+        pip.chmod(0)
+        self.assertEqual(self.invoke(script).stdout, 'unset\n')
+        pip.chmod(0o600)
+        self.env['XDG_CONFIG_HOME'] = str(self.home / 'custom')
+        self.assertEqual(self.invoke(script).stdout, 'unset\n')
+        for value in ('', '/dev/null', '/custom'):
+            self.env['PIP_CONFIG_FILE'] = value
+            self.assertEqual(self.invoke(script).stdout, value + '\n')
+
+    def test_names_and_automatic_dispatch(self):
+        """Issue #81 / T09, T11, T18. Never execute a global Bun lookalike."""
+        for name in ('mise', 'brew', 'uv', 'uvx', 'bun', 'jq', 'python3'):
+            self.write_executable(self.bun_bin / name, 'echo unexpected >> "$HOME/calls"')
+        self.isolate_startup()
+        result = self.startup_shell('''
+source "$HOME/.zshenv"
+path=("$HOME/.local/share/bun/bin" $path)
+function update-tools() { print mine }
+alias show-package-status="print user"
+source "$ZDOTDIR/.zshrc" || exit 91
+for hook in $precmd_functions; do "$hook"; done
+update-packages || exit 92
+update-tools
+print -r -- "$aliases[show-package-status]"
+''', flags='-dfic')
+        self.assertEqual(result.stdout.splitlines()[-2:], ['mine', 'print user'])
+        self.assertIn('Homebrew is unavailable', result.stderr)
+        self.assertFalse(self.calls.exists())
+
+    def test_completion_failures_preserve_user_definitions(self):
+        """Issue #81 / T11. Failed generation cannot remove a user mapping."""
+        for output in ('#compdef bunx\n_bun() { :; }', '#compdef bun\n_bun() {',
+                       '#compdef bun\n_bun() { _bun "$@"; }',
+                       '#compdef bun\n_bun() { __dotfiles_bun_complete "$@"; }',
+                       '#compdef bun\n: # missing', '#compdef bun\n__dotfiles_bun_complete'):
+            self.write_executable(self.bun, 'echo gen >> "$HOME/calls"\nprintf "%s\\n" ' + shlex.quote(output))
+            self.calls.unlink(missing_ok=True)
+            self.startup_shell(self.start + '''
+typeset -A _comps
+compdef() { _comps[$2]=$1 }
+source "$ZDOTDIR/runtime/integrations/bun.zsh"
+__dotfiles_bun_complete
+(( ! $+_comps[bun] )) || exit 82
+_comps[bun]=mine
+__dotfiles_bun_complete
+[[ $_comps[bun] == mine ]]
+''', flags='-dfic')
+            self.assertEqual(self.calls.read_text(), 'gen\n')

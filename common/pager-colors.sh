@@ -27,7 +27,7 @@ planner_available()
     python=$(command -v python3) || return 1
     mise=$(command -v mise) || mise=
     case $python in
-        */shims/*) return 1 ;;
+        */shims/*|"$HOME/.local/share/bun/bin/"*|"${BUN_INSTALL_BIN:-$HOME/.bun/bin}/"*) return 1 ;;
         /*) ;;
         *) return 1 ;;
     esac

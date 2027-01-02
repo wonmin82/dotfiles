@@ -5,9 +5,9 @@ function __dotfiles_python_environment()
 
 	# Set only unset interpreters, and look up python3 once for them. Values
 	# that are set, including empty ones, stay unchanged.
-	local python
+	local python REPLY
 	if (( ! ${+VIRTUALENV_PYTHON} || ! ${+VIRTUALENVWRAPPER_PYTHON} )); then
-		python=${commands[python3]-}
+		(( $+functions[__dotfiles_auto_tool] )) && __dotfiles_auto_tool python3 && python=$REPLY
 		if [[ -n $python ]]; then
 			(( ${+VIRTUALENV_PYTHON} )) || export VIRTUALENV_PYTHON=$python
 			(( ${+VIRTUALENVWRAPPER_PYTHON} )) || export VIRTUALENVWRAPPER_PYTHON=$python

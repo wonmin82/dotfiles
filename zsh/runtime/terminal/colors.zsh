@@ -23,6 +23,7 @@ function __dotfiles_theme_tool()
 		[[ $directory == /* && $directory != */shims(|/) ]] || continue
 		tool=$directory/$name
 		[[ -f $tool && -x $tool ]] || continue
+		if (( $+functions[__dotfiles_bun_package] )) && __dotfiles_bun_package "$tool"; then continue; fi
 		real=${tool:A}
 		[[ ${directory:A} != ${user_shims:A} && ${directory:A} != ${system_shims:A} &&
 		   $real != */shims/* && ${real:t} != mise(|-*|.*) ]] || continue

@@ -237,8 +237,8 @@ fi
         )}
         sources = ROOT / 'zsh/runtime'
         self.assertEqual({category.name: len(list(category.glob('*.zsh'))) for category in sources.iterdir()}, {
-            'environment': 2, 'plugins': 7, 'completion': 5, 'maintenance': 1, 'terminal': 4,
-            'shell': 3, 'integrations': 7, 'commands': 4,
+            'environment': 3, 'plugins': 7, 'completion': 5, 'maintenance': 3, 'terminal': 4,
+            'shell': 3, 'integrations': 8, 'commands': 4,
         })
         macos_modules = {runtime / name for name in (
             'integrations/homebrew.zsh', 'integrations/iterm2.zsh',
@@ -250,6 +250,7 @@ fi
         }
         iterm_command = self.home / '.local/libexec/dotfiles/iterm2_apply_colors.py'
         runtime_files = {runtime / path.relative_to(sources) for path in sources.glob('*/*.zsh')}
+        runtime_files.add(runtime / 'maintenance/metadata.py')
         # The generic Linux classification avoids host account lookups on macOS runners.
         for installer, kernel, distro in (
             ('zsh', 'Darwin', 'linux'), ('mac', 'Darwin', 'linux'),
@@ -566,3 +567,64 @@ fi
         self.run_installer('vim', '--force')
         self.assertTrue(existing.is_file())
         self.assertEqual(other.read_text(), 'original text')
+
+    def test_package_templates_and_preexisting_layouts(self):
+        """Issue #81 / T01–T03. Keep user files across every publication mode."""
+        self.simulate_platform('Darwin')
+        templates = ('.config/uv/uv.toml', '.config/mise/config.toml', '.bunfig.toml', '.Brewfile')
+        self.assertTrue(all(line.startswith('#') for line in
+                            (ROOT / 'common/.config/mise/config.toml').read_text().splitlines()))
+        before = snapshot_tree(self.home)
+        self.run_installer('mac', '--dry-run', '--force')
+        self.assertEqual(before, snapshot_tree(self.home))
+        self.run_installer('mac')
+        for relative in templates:
+            self.assert_file_matches(self.home / relative, 'common/' + relative)
+            (self.home / relative).write_text('personal')
+        pip = self.home / '.config/pip/pip.conf'
+        pip.write_text('[global]\nno-cache-dir = false\n')
+        self.run_installer('mac')
+        self.assertIn('no-cache-dir', pip.read_text())
+        self.run_installer('mac', '--force')
+        self.assert_file_matches(pip, 'common/.config/pip/pip.conf')
+        self.assertIn('no-cache-dir', (self.backup_runs()[0] / 'home/.config/pip/pip.conf').read_text())
+        for relative in templates:
+            self.assertEqual((self.home / relative).read_text(), 'personal')
+        bun = self.home / '.bunfig.toml'
+        bun.unlink()
+        legacy = self.home / '.bun/install/global/node_modules'
+        legacy.mkdir(parents=True)
+        (legacy / 'example').mkdir()
+        self.run_installer('zsh', '--force')
+        self.assertFalse(bun.exists())
+        (legacy / 'example').rmdir()
+        self.run_installer('zsh')
+        self.assertTrue(bun.exists())
+        bun.unlink()
+        bun.symlink_to('missing')
+        self.run_installer('zsh', '--force')
+        self.assertTrue(bun.is_symlink())
+
+    def test_package_setting_conflicts_even_when_skipped(self):
+        """Issue #81 / T02. One reservation policy for static and dynamic entries."""
+        self.simulate_platform('Darwin')
+        brew = self.home / '.config/homebrew/Brewfile'
+        brew.parent.mkdir(parents=True)
+        brew.write_text('personal')
+        for key, name in (('UV_CONFIG_FILE', '.bunfig.toml'), ('UV_CONFIG_FILE', '.config/pip/pip.conf'),
+                          ('MISE_GLOBAL_CONFIG_FILE', '.zshenv'), ('BAT_CONFIG_PATH', '.config/.bunfig.toml'),
+                          ('BAT_CONFIG_PATH', '.config/homebrew/Brewfile')):
+            with self.subTest(key=key, name=name):
+                self.env[key] = str(self.home / name)
+                if key == 'BAT_CONFIG_PATH':
+                    self.env['XDG_CONFIG_HOME'] = str(self.home / '.config')
+                before = snapshot_tree(self.home)
+                self.run_installer('mac', '-f', '-n', code=1)
+                self.run_installer('mac', '-f', code=1)
+                self.assertEqual(before, snapshot_tree(self.home))
+                del self.env[key]
+        self.run_installer('mac')
+        self.assertFalse((self.home / '.bunfig.toml').exists())
+        self.assertFalse((self.home / '.Brewfile').exists())
+        self.assertTrue((self.home / '.config/mise/config.toml').exists())
+        self.assertTrue((self.home / '.config/uv/uv.toml').exists())
